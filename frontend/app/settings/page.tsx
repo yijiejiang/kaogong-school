@@ -3,7 +3,9 @@
 import {
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
   Copy,
+  Info,
   Loader2,
   QrCode,
   RefreshCw,
@@ -12,10 +14,11 @@ import {
   SlidersHorizontal,
   UserRound,
   Wifi,
+  X,
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ROLE_OPTIONS } from "@/lib/agents";
 import {
@@ -33,6 +36,7 @@ import type {
   SettingsPayload,
 } from "@/lib/types";
 import { normalizeUserId, setUserId, useUserId } from "@/lib/user";
+import { cn } from "@/lib/utils";
 
 const emptyRole: RoleModelConfig = {
   model: "",
@@ -55,6 +59,10 @@ const PROVIDER_PRESETS = [
   { label: "OpenAI", base: "https://api.openai.com/v1" },
   { label: "DeepSeek", base: "https://api.deepseek.com/v1" },
   {
+    label: "OpenCode Go（订阅制）",
+    base: "https://opencode.ai/inference/go/openai/v1",
+  },
+  {
     label: "硅基流动 SiliconFlow",
     base: "https://api.siliconflow.cn/v1",
   },
@@ -74,6 +82,153 @@ const PROVIDER_PRESETS = [
 
 const fieldClass =
   "w-full rounded-xl border border-line bg-white px-3 py-2.5 text-sm text-ink outline-none transition placeholder:text-[#b3aa9c] focus:border-[#cfc4b5] focus:ring-2 focus:ring-[#efe7da]";
+
+function ModelPicker({
+  value,
+  placeholder,
+  options,
+  loading,
+  onChange,
+  onFetch,
+  fetchTitle,
+}: {
+  value: string;
+  placeholder?: string;
+  options: string[];
+  loading: boolean;
+  onChange: (value: string) => void;
+  onFetch: () => void;
+  fetchTitle?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [filter, setFilter] = useState("");
+  const [focusFilter, setFocusFilter] = useState(false);
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: MouseEvent) => {
+      if (
+        wrapperRef.current &&
+        !wrapperRef.current.contains(event.target as Node)
+      ) {
+        setOpen(false);
+      }
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const keyword = filter.trim().toLowerCase();
+  const filtered = keyword
+    ? options.filter((item) => item.toLowerCase().includes(keyword))
+    : options;
+
+  return (
+    <div className="flex gap-2">
+      <div className="relative min-w-0 flex-1" ref={wrapperRef}>
+        <input
+          className={`${fieldClass} pr-9`}
+          value={value}
+          placeholder={placeholder}
+          onChange={(event) => onChange(event.target.value)}
+          onClick={() => {
+            if (options.length > 0) {
+              setFilter("");
+              setFocusFilter(false);
+              setOpen(true);
+            }
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowDown" && options.length > 0) {
+              event.preventDefault();
+              setFilter("");
+              setFocusFilter(true);
+              setOpen(true);
+            }
+          }}
+        />
+        {options.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              setFilter("");
+              setFocusFilter(true);
+              setOpen((prev) => !prev);
+            }}
+            aria-label="展开模型列表"
+            title={`展开全部 ${options.length} 个模型`}
+            className="absolute right-2 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted transition hover:bg-[#f3eee4] hover:text-ink"
+          >
+            <ChevronDown
+              className={cn("h-4 w-4 transition", open && "rotate-180")}
+            />
+          </button>
+        )}
+        {open && (
+          <div className="absolute left-0 right-0 top-full z-30 mt-1 overflow-hidden rounded-xl border border-line bg-white shadow-xl">
+            <div className="border-b border-line bg-[#faf7f1] px-2 py-2">
+              <input
+                autoFocus={focusFilter}
+                value={filter}
+                onChange={(event) => setFilter(event.target.value)}
+                placeholder={`筛选 ${options.length} 个模型`}
+                className="w-full rounded-lg border border-line bg-white px-2.5 py-1.5 text-xs outline-none focus:border-[#cfc4b5]"
+              />
+            </div>
+            <div className="scrollbar-thin max-h-64 overflow-y-auto">
+              {filtered.length === 0 ? (
+                <div className="px-3 py-4 text-center text-[11px] text-muted">
+                  没有匹配的模型
+                </div>
+              ) : (
+                filtered.map((model) => (
+                  <button
+                    key={model}
+                    type="button"
+                    onClick={() => {
+                      onChange(model);
+                      setOpen(false);
+                    }}
+                    className={cn(
+                      "block w-full truncate px-3 py-2 text-left text-xs transition hover:bg-[#faf7f1]",
+                      model === value
+                        ? "bg-[#fbf4ef] font-medium text-ink"
+                        : "text-[#4a4640]",
+                    )}
+                  >
+                    {model}
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+      <button
+        type="button"
+        onClick={onFetch}
+        disabled={loading}
+        title={fetchTitle ?? "从当前 Base URL 获取模型列表"}
+        className="inline-flex h-[42px] shrink-0 items-center gap-1 self-end rounded-xl border border-line bg-white px-3 text-[11px] font-medium text-ink transition hover:border-[#cfc4b5] disabled:opacity-60"
+      >
+        {loading ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        ) : (
+          <RefreshCw className="h-3.5 w-3.5" />
+        )}
+        获取
+      </button>
+    </div>
+  );
+}
 
 export default function SettingsPage() {
   const userId = useUserId();
@@ -112,14 +267,20 @@ export default function SettingsPage() {
     {},
   );
   const [modelLoading, setModelLoading] = useState<string | null>(null);
-  const [modelNotice, setModelNotice] = useState<string | null>(null);
   const [connectInfo, setConnectInfo] = useState<ConnectInfo | null>(null);
   const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState<{
-    kind: "success" | "error";
+    kind: "success" | "error" | "info";
     text: string;
   } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  // 错误留着让用户看清；成功和信息类提示自动消失
+  useEffect(() => {
+    if (!notice || notice.kind === "error") return;
+    const timer = setTimeout(() => setNotice(null), 4500);
+    return () => clearTimeout(timer);
+  }, [notice]);
 
   const applyBundle = useCallback((data: SettingsBundle) => {
     setBundle(data);
@@ -269,20 +430,22 @@ export default function SettingsPage() {
     payload: { api_base?: string; api_key?: string; role?: string },
   ) => {
     setModelLoading(scope);
-    setModelNotice(null);
+    setNotice(null);
     try {
       const result = await fetchModels(payload);
       setModelOptions((prev) => ({
         ...prev,
         [scope]: result.models.map((item) => item.id),
       }));
-      setModelNotice(
-        `已从 ${result.base_url} 获取 ${result.count} 个模型，可在模型输入框下拉选择。`,
-      );
+      setNotice({
+        kind: "info",
+        text: `已从 ${result.base_url} 获取 ${result.count} 个模型，点模型输入框右侧的箭头可展开全部。`,
+      });
     } catch (error) {
-      setModelNotice(
-        error instanceof Error ? error.message : "获取模型列表失败",
-      );
+      setNotice({
+        kind: "error",
+        text: error instanceof Error ? error.message : "获取模型列表失败",
+      });
     } finally {
       setModelLoading(null);
     }
@@ -327,23 +490,6 @@ export default function SettingsPage() {
         {loadError && (
           <div className="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
             {loadError}
-          </div>
-        )}
-
-        {notice && (
-          <div
-            className={`mb-5 flex items-start gap-2 rounded-xl border px-4 py-3 text-sm ${
-              notice.kind === "success"
-                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                : "border-red-200 bg-red-50 text-red-800"
-            }`}
-          >
-            {notice.kind === "success" ? (
-              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
-            ) : (
-              <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
-            )}
-            <span>{notice.text}</span>
           </div>
         )}
 
@@ -572,12 +718,6 @@ export default function SettingsPage() {
               </div>
             )}
 
-            {modelNotice && (
-              <div className="mb-4 rounded-xl border border-[#f0d9a8] bg-[#fffaf0] px-3 py-2.5 text-[11px] leading-5 text-[#8a6a24]">
-                {modelNotice}
-              </div>
-            )}
-
             <label className="mb-4 block">
               <span className="mb-1.5 block text-xs font-medium text-ink">
                 平台预设
@@ -607,6 +747,23 @@ export default function SettingsPage() {
                 OpenAI 兼容端点。
               </span>
             </label>
+
+            {llm.api_base.includes("opencode.ai") && (
+              <div className="mb-4 rounded-xl border border-[#d9e4e0] bg-[#eef5f2] px-3 py-2.5 text-[11px] leading-5 text-[#2f5d50]">
+                OpenCode Go：Key 以 <code>oc_sk_</code> 开头，在{" "}
+                <a
+                  href="https://opencode.ai/console"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="underline"
+                >
+                  opencode.ai/console
+                </a>{" "}
+                订阅后创建。本应用会自动附带网关要求的{" "}
+                <code>x-opencode-session</code> 请求头；点「默认模型」右侧的
+                「获取」按钮可直接拉取 Go 模型目录。
+              </div>
+            )}
 
             <div className="grid gap-4 sm:grid-cols-2">
               <label className="block sm:col-span-2">
@@ -645,41 +802,21 @@ export default function SettingsPage() {
                 <span className="mb-1.5 block text-xs font-medium text-ink">
                   默认模型
                 </span>
-                <div className="flex gap-2">
-                  <input
-                    list="models-global"
-                    className={fieldClass}
-                    value={llm.default_model}
-                    onChange={(event) =>
-                      setLlm({ ...llm, default_model: event.target.value })
-                    }
-                    placeholder="gpt-4o-mini / deepseek-chat"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleFetchModels("global", {
-                        api_base: llm.api_base,
-                        api_key: llm.api_key,
-                      })
-                    }
-                    disabled={modelLoading === "global"}
-                    title="从当前 Base URL 获取模型列表"
-                    className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-line bg-white px-3 text-[11px] font-medium text-ink transition hover:border-[#cfc4b5] disabled:opacity-60"
-                  >
-                    {modelLoading === "global" ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <RefreshCw className="h-3.5 w-3.5" />
-                    )}
-                    获取
-                  </button>
-                </div>
-                <datalist id="models-global">
-                  {(modelOptions.global ?? []).map((model) => (
-                    <option key={model} value={model} />
-                  ))}
-                </datalist>
+                <ModelPicker
+                  value={llm.default_model}
+                  placeholder="gpt-4o-mini / deepseek-chat"
+                  options={modelOptions.global ?? []}
+                  loading={modelLoading === "global"}
+                  onChange={(value) =>
+                    setLlm({ ...llm, default_model: value })
+                  }
+                  onFetch={() =>
+                    void handleFetchModels("global", {
+                      api_base: llm.api_base,
+                      api_key: llm.api_key,
+                    })
+                  }
+                />
               </div>
             </div>
 
@@ -688,41 +825,22 @@ export default function SettingsPage() {
                 <span className="mb-1.5 block text-xs font-medium text-ink">
                   Embedding 模型（可选）
                 </span>
-                <div className="flex gap-2">
-                  <input
-                    list="models-embedding"
-                    className={fieldClass}
-                    value={llm.embedding_model}
-                    onChange={(event) =>
-                      setLlm({ ...llm, embedding_model: event.target.value })
-                    }
-                    placeholder="留空使用本地哈希向量；可填 text-embedding-3-small / bge-m3"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleFetchModels("embedding", {
-                        api_base: llm.embedding_api_base || llm.api_base,
-                        api_key: llm.embedding_api_key,
-                      })
-                    }
-                    disabled={modelLoading === "embedding"}
-                    title="获取模型列表"
-                    className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-line bg-white px-3 text-[11px] font-medium text-ink transition hover:border-[#cfc4b5] disabled:opacity-60"
-                  >
-                    {modelLoading === "embedding" ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <RefreshCw className="h-3.5 w-3.5" />
-                    )}
-                    获取
-                  </button>
-                </div>
-                <datalist id="models-embedding">
-                  {(modelOptions.embedding ?? []).map((model) => (
-                    <option key={model} value={model} />
-                  ))}
-                </datalist>
+                <ModelPicker
+                  value={llm.embedding_model}
+                  placeholder="留空使用本地哈希向量；可填 text-embedding-3-small / bge-m3"
+                  options={modelOptions.embedding ?? []}
+                  loading={modelLoading === "embedding"}
+                  onChange={(value) =>
+                    setLlm({ ...llm, embedding_model: value })
+                  }
+                  onFetch={() =>
+                    void handleFetchModels("embedding", {
+                      api_base: llm.embedding_api_base || llm.api_base,
+                      api_key: llm.embedding_api_key,
+                    })
+                  }
+                  fetchTitle="获取模型列表"
+                />
               </div>
               <label className="block">
                 <span className="mb-1.5 block text-xs font-medium text-ink">
@@ -767,41 +885,20 @@ export default function SettingsPage() {
                 <span className="mb-1.5 block text-xs font-medium text-ink">
                   语音转写模型（可选）
                 </span>
-                <div className="flex gap-2">
-                  <input
-                    list="models-asr"
-                    className={fieldClass}
-                    value={llm.asr_model}
-                    onChange={(event) =>
-                      setLlm({ ...llm, asr_model: event.target.value })
-                    }
-                    placeholder="whisper-1 / FunAudioLLM/SenseVoiceSmall"
-                  />
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void handleFetchModels("asr", {
-                        api_base: llm.asr_api_base || llm.api_base,
-                        api_key: llm.asr_api_key,
-                      })
-                    }
-                    disabled={modelLoading === "asr"}
-                    title="获取模型列表"
-                    className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-line bg-white px-3 text-[11px] font-medium text-ink transition hover:border-[#cfc4b5] disabled:opacity-60"
-                  >
-                    {modelLoading === "asr" ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <RefreshCw className="h-3.5 w-3.5" />
-                    )}
-                    获取
-                  </button>
-                </div>
-                <datalist id="models-asr">
-                  {(modelOptions.asr ?? []).map((model) => (
-                    <option key={model} value={model} />
-                  ))}
-                </datalist>
+                <ModelPicker
+                  value={llm.asr_model}
+                  placeholder="whisper-1 / FunAudioLLM/SenseVoiceSmall"
+                  options={modelOptions.asr ?? []}
+                  loading={modelLoading === "asr"}
+                  onChange={(value) => setLlm({ ...llm, asr_model: value })}
+                  onFetch={() =>
+                    void handleFetchModels("asr", {
+                      api_base: llm.asr_api_base || llm.api_base,
+                      api_key: llm.asr_api_key,
+                    })
+                  }
+                  fetchTitle="获取模型列表"
+                />
               </div>
               <label className="block">
                 <span className="mb-1.5 block text-xs font-medium text-ink">
@@ -956,57 +1053,43 @@ export default function SettingsPage() {
                       config.top_p ||
                       config.temperature !== 0.3,
                   );
+                  // 角色没单独配端点时，直接复用全局拉到的模型列表，
+                  // 不必每个角色再点一次「获取」
+                  const roleOptions =
+                    modelOptions[role.key] ??
+                    (config.api_base.trim()
+                      ? []
+                      : (modelOptions.global ?? []));
                   return (
                     <div
                       key={role.key}
                       className="rounded-xl border border-line bg-white p-3"
                     >
                       <div className="flex flex-wrap items-end gap-2">
-                        <div className="flex min-w-0 flex-1 items-end gap-2">
-                          <label className="block min-w-0 flex-1">
-                            <span className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted">
-                              <span className="font-medium text-ink">
-                                {role.label}
-                              </span>
-                              <span>{role.hint}</span>
+                        <div className="min-w-0 flex-1">
+                          <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted">
+                            <span className="font-medium text-ink">
+                              {role.label}
                             </span>
-                            <input
-                              list={`models-role-${role.key}`}
-                              className={fieldClass}
-                              value={config.model}
-                              onChange={(event) =>
-                                updateRole(role.key, {
-                                  model: event.target.value,
-                                })
-                              }
-                              placeholder="留空则使用默认模型"
-                            />
-                            <datalist id={`models-role-${role.key}`}>
-                              {(modelOptions[role.key] ?? []).map((model) => (
-                                <option key={model} value={model} />
-                              ))}
-                            </datalist>
-                          </label>
-                          <button
-                            type="button"
-                            onClick={() =>
+                            <span>{role.hint}</span>
+                          </div>
+                          <ModelPicker
+                            value={config.model}
+                            placeholder="留空则使用默认模型"
+                            options={roleOptions}
+                            loading={modelLoading === role.key}
+                            onChange={(value) =>
+                              updateRole(role.key, { model: value })
+                            }
+                            onFetch={() =>
                               void handleFetchModels(role.key, {
                                 api_base: config.api_base,
                                 api_key: config.api_key,
                                 role: role.key,
                               })
                             }
-                            disabled={modelLoading === role.key}
-                            title={`获取 ${role.label} 的模型列表`}
-                            className="inline-flex h-[42px] shrink-0 items-center gap-1 rounded-xl border border-line bg-white px-3 text-[11px] font-medium text-ink transition hover:border-[#cfc4b5] disabled:opacity-60"
-                          >
-                            {modelLoading === role.key ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <RefreshCw className="h-3.5 w-3.5" />
-                            )}
-                            获取
-                          </button>
+                            fetchTitle={`获取 ${role.label} 的模型列表`}
+                          />
                         </div>
                         <button
                           type="button"
@@ -1219,6 +1302,38 @@ export default function SettingsPage() {
           </section>
         </div>
       </main>
+
+      {notice && (
+        <div
+          role="status"
+          className={cn(
+            "fixed inset-x-4 bottom-5 z-[60] mx-auto flex max-w-md items-start gap-2.5 rounded-2xl border px-4 py-3 text-sm shadow-xl backdrop-blur md:left-auto md:right-6 md:mx-0",
+            notice.kind === "success" &&
+              "border-emerald-200 bg-emerald-50/95 text-emerald-800",
+            notice.kind === "error" &&
+              "border-red-200 bg-red-50/95 text-red-800",
+            notice.kind === "info" &&
+              "border-[#f0d9a8] bg-[#fffaf0]/95 text-[#8a6a24]",
+          )}
+        >
+          {notice.kind === "success" ? (
+            <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+          ) : notice.kind === "error" ? (
+            <XCircle className="mt-0.5 h-4 w-4 shrink-0" />
+          ) : (
+            <Info className="mt-0.5 h-4 w-4 shrink-0" />
+          )}
+          <span className="flex-1 leading-6">{notice.text}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            aria-label="关闭提示"
+            className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-md opacity-60 transition hover:bg-black/5 hover:opacity-100"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }

@@ -25,7 +25,7 @@ from app.exams.grading import grade_attempt
 from app.schemas.settings import LlmSettings
 from app.services.llm import role_model_config
 from app.services.skill_matching import load_skill_index, match_skills
-from app.services.usage import record_usage
+from app.services.usage import record_service_usage, record_usage
 
 logger = logging.getLogger(__name__)
 
@@ -113,6 +113,16 @@ async def generate_exam(
                         completion_tokens=result.completion_tokens,
                         llm=llm,
                         api_base=role_model_config(llm, "examiner").api_base,
+                    )
+                if result.sources:
+                    await record_service_usage(
+                        db,
+                        user_id=user_id,
+                        service="search",
+                        provider="deepseek",
+                        units=1,
+                        llm=llm,
+                        note="出卷时联网检索最新时政",
                     )
                 await db.commit()
             except AiGenerationError as exc:

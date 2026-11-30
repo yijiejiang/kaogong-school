@@ -18,6 +18,7 @@ from app.schemas.settings import (
     SettingsUpdate,
 )
 from app.services.llm import role_model_config
+from app.services.opencode import catalog_url, extra_headers, fetch_catalog, is_opencode_base
 from app.services.settings_service import (
     llm_configured,
     load_llm_settings,
@@ -184,6 +185,21 @@ async def list_models(
             status_code=400, detail="不允许访问云元数据地址。"
         )
 
+    # OpenCode 的模型目录不在 {base}/models，单独走它自己的公开目录
+    if is_opencode_base(api_base):
+        try:
+            models = await fetch_catalog(api_base)
+        except Exception as exc:  # surface provider errors
+            raise HTTPException(
+                status_code=400,
+                detail=f"获取 OpenCode 模型目录失败：{str(exc)[:200]}",
+            ) from exc
+        return {
+            "models": models,
+            "count": len(models),
+            "base_url": catalog_url(api_base),
+        }
+
     headers = {}
     if api_key and "••••" not in api_key:
         headers["Authorization"] = f"Bearer {api_key}"
@@ -272,6 +288,7 @@ async def test_llm(
                 messages=[{"role": "user", "content": "只回复：OK"}],
                 max_tokens=8,
                 temperature=0,
+                extra_headers=extra_headers(api_base, "settings-test") or None,
             ),
             timeout=45,
         )

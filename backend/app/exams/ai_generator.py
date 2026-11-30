@@ -5,14 +5,23 @@ import logging
 import re
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import litellm
 
 from app.config import get_settings
 from app.schemas.settings import LlmSettings
+from app.services.deepseek_tools import DeepSeekError, resolve_config, search
 from app.services.llm import normalize_model, role_model_config
+from app.services.opencode import extra_headers
 
 logger = logging.getLogger(__name__)
+
+BEIJING = ZoneInfo("Asia/Shanghai")
+# 这些科目的题依赖最新事实，命题前先联网检索；其它模块按普通知识命题
+WEB_MODULE_KEYWORDS = ("常识", "时政", "政治", "申论")
+MAX_WEB_SOURCES = 4
 
 
 class AiGenerationError(RuntimeError):
@@ -25,6 +34,7 @@ class AiGenerationResult:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     model: str = ""
+    sources: list[dict] = field(default_factory=list)
 
 
 DIFFICULTY_HINTS = {
@@ -176,6 +186,7 @@ def _normalize_question(
     kp_options: list[dict],
     difficulty: str,
     index: int,
+    sources: list[dict] | None = None,
 ) -> dict | None:
     stem = str(raw.get("stem") or raw.get("question") or "").strip()
     options = _normalize_options(raw.get("options"))
@@ -210,6 +221,18 @@ def _normalize_question(
         return None
     kp_name = allowed.get(kp_id, kp_name or "综合")
 
+    explanation = str(raw.get("explanation") or "").strip()[:2000]
+    if sources:
+        try:
+            source_index = int(raw.get("source_index") or 0)
+        except (TypeError, ValueError):
+            source_index = 0
+        if 1 <= source_index <= len(sources):
+            source = sources[source_index - 1]
+            explanation = (
+                f"{explanation}\n\n参考来源：{source['title']}（{source['url']}）"
+            ).strip()[:2400]
+
     return {
         "id": f"ai-{uuid.uuid4().hex[:16]}",
         "type": "single",
@@ -221,11 +244,69 @@ def _normalize_question(
         "options_json": json.dumps(options, ensure_ascii=False),
         "answer_json": json.dumps({"value": answer}, ensure_ascii=False),
         "rubric_json": "[]",
-        "explanation": str(raw.get("explanation") or "").strip()[:2000],
+        "explanation": explanation,
         "difficulty": _difficulty_value(difficulty, index),
         "source": "ai",
         "quality_status": "approved",
     }
+
+
+def needs_web(subject: str, module: str, kp_options: list[dict]) -> bool:
+    """常识/时政/申论类题目依赖最新事实，命题前值得先查一轮。"""
+    text = f"{subject}{module}" + "".join(
+        str(item.get("name") or "") for item in kp_options
+    )
+    return any(keyword in text for keyword in WEB_MODULE_KEYWORDS)
+
+
+async def _search_sources(
+    llm: LlmSettings,
+    subject: str,
+    module: str,
+    kp_options: list[dict],
+) -> list[dict]:
+    config = resolve_config(llm)
+    if not config.ready:
+        return []
+    now = datetime.now(BEIJING)
+    focus = " ".join(
+        str(item.get("name") or "") for item in kp_options[:6]
+    ).strip()
+    query = (
+        f"{now.year}年{now.month}月 {module} {focus} 最新政策 时政热点"
+    ).strip()
+    try:
+        results = await search(config, query, count=5, need_content=True)
+    except DeepSeekError:
+        logger.warning("examiner web search failed", exc_info=True)
+        return []
+
+    sources: list[dict] = []
+    for item in results:
+        title = str(item.get("title") or "").strip()
+        url = str(item.get("url") or "").strip()
+        if not title or not url:
+            continue
+        digest = str(
+            item.get("summary")
+            or item.get("snippet")
+            or item.get("content")
+            or ""
+        ).strip()
+        # 搜索结果常带 Markdown 标记和成片换行，压成一段再进提示词
+        digest = re.sub(r"[#*`>]+", " ", digest)
+        digest = re.sub(r"\s+", " ", digest).strip()
+        sources.append(
+            {
+                "title": title,
+                "url": url,
+                "date": str(item.get("date") or "").strip()[:10],
+                "digest": digest[:300],
+            }
+        )
+        if len(sources) >= MAX_WEB_SOURCES:
+            break
+    return sources
 
 
 def _build_prompt(
@@ -234,14 +315,35 @@ def _build_prompt(
     count: int,
     difficulty: str,
     kp_options: list[dict],
+    sources: list[dict] | None = None,
 ) -> str:
     kp_lines = "\n".join(
         f"- {item['id']}：{item['name']}" for item in kp_options
     )
+    source_block = ""
+    source_field = ""
+    if sources:
+        lines = []
+        for index, item in enumerate(sources, start=1):
+            date = f"（{item['date']}）" if item.get("date") else ""
+            lines.append(
+                f"[{index}] {item['title']}{date}\n"
+                f"    {item['url']}\n"
+                f"    {item.get('digest') or ''}"
+            )
+        source_block = (
+            "\n\n【联网检索到的最新资料】\n"
+            + "\n".join(lines)
+            + "\n命制时政/常识题时，优先使用这些资料里的事实，不要编造日期、"
+            "会议或文件名称。用到了哪一条，就在该题 JSON 里加 "
+            '"source_index": 序号（从 1 开始）；没用到就不要加。'
+        )
+        source_field = '"source_index": 1, '
     return (
         f"你是公务员考试命题专家。请为「{subject}·{module}」命制 {count} 道单项选择题。\n"
         f"难度：{DIFFICULTY_HINTS.get(difficulty, DIFFICULTY_HINTS['medium'])}。\n"
-        f"知识点只能从下面选择，并原样填写 id：\n{kp_lines}\n\n"
+        f"知识点只能从下面选择，并原样填写 id：\n{kp_lines}\n"
+        f"{source_block}\n\n"
         "要求：\n"
         "1. 题干完整、无歧义，四个选项 A/B/C/D 中只有一个正确答案。\n"
         "2. answer 必须是 A/B/C/D 之一。\n"
@@ -249,7 +351,7 @@ def _build_prompt(
         "4. 不要照抄常见原题，数字和情境可以自拟。\n"
         '5. 只输出 JSON 对象：{"questions": [{"stem": "...", '
         '"options": [{"key": "A", "text": "..."}, ...], "answer": "A", '
-        '"explanation": "...", "knowledge_point_id": "...", '
+        f'"explanation": "...", {source_field}"knowledge_point_id": "...", '
         '"knowledge_point_name": "..."}]}\n'
         "不要输出 Markdown 代码块或任何解释性文字。"
     )
@@ -275,6 +377,11 @@ async def generate_ai_questions(
     if not endpoint.model:
         raise AiGenerationError("还没有配置出卷老师的模型，无法生成 AI 原创题。")
 
+    # 常识/时政/申论类题目先联网查一轮，避免用几年前的旧事实命题
+    sources: list[dict] = []
+    if needs_web(subject, module, kp_options):
+        sources = await _search_sources(llm, subject, module, kp_options)
+
     messages = [
         {
             "role": "system",
@@ -285,7 +392,7 @@ async def generate_ai_questions(
         {
             "role": "user",
             "content": _build_prompt(
-                subject, module, count, difficulty, kp_options
+                subject, module, count, difficulty, kp_options, sources
             ),
         },
     ]
@@ -300,6 +407,11 @@ async def generate_ai_questions(
         kwargs["api_base"] = endpoint.api_base
     if endpoint.api_key:
         kwargs["api_key"] = endpoint.api_key
+    headers = extra_headers(
+        endpoint.api_base, f"exam-gen:{subject}:{module}:{difficulty}"
+    )
+    if headers:
+        kwargs["extra_headers"] = headers
     if 0 < endpoint.top_p <= 1:
         kwargs["top_p"] = endpoint.top_p
 
@@ -359,6 +471,7 @@ async def generate_ai_questions(
                 kp_options=kp_options,
                 difficulty=difficulty,
                 index=index,
+                sources=sources,
             )
             if normalized is not None:
                 questions.append(normalized)
@@ -381,4 +494,5 @@ async def generate_ai_questions(
         prompt_tokens=prompt_tokens,
         completion_tokens=completion_tokens,
         model=endpoint.model,
+        sources=sources,
     )

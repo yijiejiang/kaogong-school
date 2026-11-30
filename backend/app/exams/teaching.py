@@ -19,6 +19,7 @@ import litellm
 from app.config import get_settings
 from app.schemas.settings import LlmSettings
 from app.services.llm import normalize_model, role_model_config
+from app.services.opencode import extra_headers
 
 logger = logging.getLogger(__name__)
 
@@ -183,6 +184,11 @@ async def generate_teaching(
         kwargs["api_base"] = endpoint.api_base
     if endpoint.api_key:
         kwargs["api_key"] = endpoint.api_key
+    headers = extra_headers(
+        endpoint.api_base, f"teaching:{getattr(question, 'id', '')}"
+    )
+    if headers:
+        kwargs["extra_headers"] = headers
 
     response = None
     # 批量批改时并发调用容易被限流，空响应多半是暂时性的，重试一次

@@ -90,6 +90,14 @@ export default function CostPage() {
     (item) => item.billing_mode !== "monthly",
   );
 
+  const goCatalog = billing?.price_catalog.opencode_go as
+    | {
+        plans?: Record<string, string>;
+        note?: string;
+        models?: string;
+      }
+    | undefined;
+
   return (
     <main className="min-h-screen bg-[#f7f4ee] text-ink">
       <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
@@ -365,6 +373,39 @@ export default function CostPage() {
                   </div>
                   <p className="mt-2 text-[10px] leading-5 text-[#a59d90]">
                     高峰时段：北京时间周一至周五 9:00–12:00、14:00–18:00，其余为空闲时段。价格以 DeepSeek 官网为准。
+                  </p>
+                </section>
+              )}
+
+              {goCatalog && (
+                <section className="mt-6 rounded-2xl border border-[#e5ded1] bg-white/70 p-4">
+                  <h2 className="flex items-center gap-2 text-sm font-semibold">
+                    <BadgeDollarSign className="h-4 w-4 text-[#b08244]" />
+                    OpenCode Go 订阅
+                  </h2>
+                  <div className="mt-3 grid gap-2 text-[11px] sm:grid-cols-2">
+                    {Object.entries(goCatalog.plans ?? {}).map(
+                      ([label, value]) => (
+                        <div
+                          key={label}
+                          className="flex justify-between gap-3 rounded-lg border border-[#ece6da] bg-white px-3 py-2"
+                        >
+                          <span className="text-[#6b6459]">{label}</span>
+                          <span className="font-medium">{value}</span>
+                        </div>
+                      ),
+                    )}
+                    {goCatalog.models && (
+                      <div className="flex justify-between gap-3 rounded-lg border border-[#ece6da] bg-white px-3 py-2 sm:col-span-2">
+                        <span className="text-[#6b6459]">模型目录</span>
+                        <span className="truncate font-medium">
+                          {goCatalog.models}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                  <p className="mt-2 text-[10px] leading-5 text-[#a59d90]">
+                    {goCatalog.note} 套餐内用量不产生单次费用，价格以 OpenCode 官网为准。
                   </p>
                 </section>
               )}

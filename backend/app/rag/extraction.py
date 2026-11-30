@@ -16,6 +16,7 @@ from app.rag.evidence import check_evidence
 from app.schemas.settings import LlmSettings
 from app.services.extract_scopes import build_scopes, scope_chunk_ids
 from app.services.llm import normalize_model, role_model_config
+from app.services.opencode import extra_headers
 from app.services.usage import record_usage
 
 logger = logging.getLogger(__name__)
@@ -403,6 +404,10 @@ async def _llm_units(
         kwargs["api_base"] = endpoint.api_base
     if endpoint.api_key:
         kwargs["api_key"] = endpoint.api_key
+    material_hint = chunks[0].material_id if chunks else ""
+    headers = extra_headers(endpoint.api_base, f"knowledge:{material_hint}")
+    if headers:
+        kwargs["extra_headers"] = headers
 
     response = await litellm.acompletion(**kwargs)
     try:

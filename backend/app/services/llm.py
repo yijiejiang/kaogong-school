@@ -2,6 +2,7 @@ from dataclasses import dataclass
 
 from app.config import get_settings
 from app.schemas.settings import LlmSettings
+from app.services.opencode import extra_headers
 
 
 class LlmNotConfigured(RuntimeError):
@@ -50,7 +51,7 @@ def normalize_model(model: str) -> str:
     return model if "/" in model else f"openai/{model}"
 
 
-def build_model(role: str, llm: LlmSettings):
+def build_model(role: str, llm: LlmSettings, session_hint: str = ""):
     """Return an ADK model for a role, or None when no model is configured."""
     if get_settings().mock_llm:
         from app.agents.mock_llm import MockLlm
@@ -72,4 +73,7 @@ def build_model(role: str, llm: LlmSettings):
         kwargs["max_tokens"] = endpoint.max_tokens
     if 0 < endpoint.top_p <= 1:
         kwargs["top_p"] = endpoint.top_p
+    headers = extra_headers(endpoint.api_base, session_hint)
+    if headers:
+        kwargs["extra_headers"] = headers
     return LiteLlm(model=normalize_model(endpoint.model), **kwargs)

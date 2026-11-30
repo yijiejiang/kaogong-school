@@ -312,6 +312,7 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
             llm,
             attempt_id=req.attempt_id or "",
             continue_with=req.continue_with or "",
+            session_hint=session_id,
         )
         runner = RootFirstRunner(
             agent=root_agent, app_name=APP_NAME, session_service=session_service

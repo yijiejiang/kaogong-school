@@ -9,6 +9,7 @@ from litellm import aembedding
 from app.config import get_settings
 from app.rag.text import tokenize
 from app.schemas.settings import LlmSettings
+from app.services.opencode import extra_headers
 
 
 class EmbeddingError(RuntimeError):
@@ -78,6 +79,8 @@ class ApiEmbeddingService(EmbeddingService):
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
         vectors: list[list[float]] = []
         batch_size = 32
+        # 向量请求不需要会话头，但 OpenCode 仍要求客户端表明身份
+        headers = extra_headers(self.api_base, session=False)
         for start in range(0, len(texts), batch_size):
             batch = list(texts[start : start + batch_size])
             try:
@@ -86,6 +89,7 @@ class ApiEmbeddingService(EmbeddingService):
                     input=batch,
                     api_base=self.api_base or None,
                     api_key=self.api_key or None,
+                    extra_headers=headers or None,
                 )
             except Exception as exc:
                 raise EmbeddingError(str(exc)) from exc

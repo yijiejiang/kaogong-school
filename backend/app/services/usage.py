@@ -405,6 +405,22 @@ async def build_billing_overview(db: AsyncSession, user_id: str) -> dict:
                 "asr": "0.39 元 / 小时（限时 5 折）",
                 "tts": "3 元 / 万字符（限时 5 折 1.5 元）",
                 "source": "https://api-docs.deepseek.com/zh-cn/quick_start/pricing",
-            }
+            },
+            "opencode_go": {
+                "currency": "USD",
+                "plans": {
+                    "Go": "US$10 / 月",
+                    "Go Plus": "US$40 / 月",
+                    "Go Teams": "US$20 / 人 / 月（2 人起）",
+                },
+                "note": "订阅制，套餐内用量不按 token 单独计费。",
+                "models": "https://opencode.ai/inference/go/v1/models",
+                "source": "https://opencode.ai/docs/console/go/",
+            },
+            "opencode": {
+                "currency": "USD",
+                "note": "按量计费，价格以 OpenCode Console 为准；需要计成本可在设置里填自定义单价。",
+                "source": "https://opencode.ai/docs/console/models/",
+            },
         },
     }

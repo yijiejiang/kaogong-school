@@ -71,6 +71,9 @@ def provider_from_base(base: str) -> str:
         return "unknown"
     if "deepseek.com" in host:
         return "deepseek"
+    if "opencode.ai" in host:
+        path = (urlparse(base or "").path or "").lower()
+        return "opencode_go" if "/inference/go" in path else "opencode"
     if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
         return "local"
     return host
@@ -79,6 +82,8 @@ def provider_from_base(base: str) -> str:
 def provider_label(provider: str) -> str:
     labels = {
         "deepseek": "DeepSeek 官方",
+        "opencode_go": "OpenCode Go",
+        "opencode": "OpenCode（按量）",
         "local": "本地模型",
         "unknown": "未识别服务",
     }
@@ -90,6 +95,10 @@ def default_mode(provider: str) -> str:
         return "payg"
     if provider == "local":
         return "free"
+    if provider == "opencode_go":
+        return "monthly"
+    if provider == "opencode":
+        return "payg"
     # 平台接入默认按月付费，不单独计算单次费用
     return DEFAULT_BILLING
 
@@ -102,7 +111,12 @@ def resolve_mode(provider: str, billing: dict | None) -> str:
         if mode in MODES:
             return mode
     mode = str(billing.get("default") or "")
-    if mode in MODES and provider not in {"deepseek", "local"}:
+    if mode in MODES and provider not in {
+        "deepseek",
+        "local",
+        "opencode",
+        "opencode_go",
+    }:
         return mode
     return default_mode(provider)
 

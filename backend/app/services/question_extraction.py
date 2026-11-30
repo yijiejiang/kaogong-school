@@ -20,6 +20,7 @@ from app.schemas.settings import LlmSettings
 from app.services.extract_scopes import build_scopes, scope_chunk_ids
 from app.services.llm import normalize_model, role_model_config
 from app.services.material_classifier import detect_answer_key
+from app.services.opencode import extra_headers
 from app.services.question_validation import check_question
 
 logger = logging.getLogger(__name__)
@@ -438,6 +439,7 @@ async def _llm_questions(
     blocks: list[str],
     llm: LlmSettings,
     skill_names: list[str] | None = None,
+    session_hint: str = "",
 ) -> list[dict]:
     if get_settings().mock_llm:
         raise QuestionExtractError("mock mode")
@@ -470,6 +472,9 @@ async def _llm_questions(
         kwargs["api_base"] = endpoint.api_base
     if endpoint.api_key:
         kwargs["api_key"] = endpoint.api_key
+    headers = extra_headers(endpoint.api_base, session_hint)
+    if headers:
+        kwargs["extra_headers"] = headers
 
     if len(blocks) > 1:
         try:
@@ -479,8 +484,12 @@ async def _llm_questions(
                 raise
             middle = len(blocks) // 2
             logger.info("splitting question batch of %s after truncation", len(blocks))
-            first = await _llm_questions(db, blocks[:middle], llm, skill_names)
-            second = await _llm_questions(db, blocks[middle:], llm, skill_names)
+            first = await _llm_questions(
+                db, blocks[:middle], llm, skill_names, session_hint
+            )
+            second = await _llm_questions(
+                db, blocks[middle:], llm, skill_names, session_hint
+            )
             for item in second:
                 item["chunk_index"] = item.get("chunk_index", 0) + middle
             return first + second
@@ -771,7 +780,9 @@ async def extract_questions(
         batch_blocks = blocks[start:end]
         async with semaphore:
             try:
-                items_out = await _llm_questions(db, batch_blocks, llm, skill_names)
+                items_out = await _llm_questions(
+                    db, batch_blocks, llm, skill_names, f"questions:{material_id}"
+                )
                 items_out = _fill_missing(batch_blocks, items_out)
             except Exception as exc:  # noqa: BLE001 - keep going with rules
                 logger.warning("question batch %s failed: %s", index, exc)

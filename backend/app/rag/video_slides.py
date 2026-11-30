@@ -28,6 +28,7 @@ from app.rag.video import (
 )
 from app.schemas.settings import LlmSettings
 from app.services.llm import normalize_model, role_model_config
+from app.services.opencode import extra_headers
 
 logger = logging.getLogger(__name__)
 
@@ -421,6 +422,9 @@ async def _summarize_batch(
         kwargs["api_base"] = endpoint.api_base
     if endpoint.api_key:
         kwargs["api_key"] = endpoint.api_key
+    headers = extra_headers(endpoint.api_base, f"video:{video_title}")
+    if headers:
+        kwargs["extra_headers"] = headers
     response = await litellm.acompletion(**kwargs)
     choice = response.choices[0]
     if getattr(choice, "finish_reason", "") == "length":
