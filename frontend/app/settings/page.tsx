@@ -933,8 +933,9 @@ export default function SettingsPage() {
                 />
               </label>
               <span className="text-[10px] leading-4 text-muted sm:col-span-2">
-                复用独立端点调用 /audio/transcriptions；留空时如果有
-                faster-whisper 会退回本地转写。
+                配了 DeepSeek 官方 Key 时优先用官方 ASR；否则走这里的 OpenAI
+                兼容端点（/audio/transcriptions）；都没有再退回 faster-whisper
+                本地转写。
               </span>
             </div>
 

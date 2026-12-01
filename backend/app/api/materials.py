@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 from typing import Annotated
@@ -14,7 +15,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import DATA_DIR
+from app.config import DATA_DIR, UPLOAD_DIR
 from app.db.models import Chunk, Job, Material
 from app.db.session import get_db
 from app.rag.embeddings import get_embedding_service
@@ -115,6 +116,18 @@ async def get_material(
             labels = json.loads(chunk.labels_json or "[]")
         except json.JSONDecodeError:
             labels = []
+        try:
+            figure_paths = json.loads(chunk.figure_paths_json or "[]")
+        except json.JSONDecodeError:
+            figure_paths = []
+        if not isinstance(figure_paths, list):
+            figure_paths = []
+        figure_urls = [
+            f"/api/materials/{chunk.material_id}/figures/"
+            f"{Path(str(name)).name}"
+            for name in figure_paths
+            if name
+        ]
         chunks.append(
             ChunkOut(
                 id=chunk.id,
@@ -129,6 +142,13 @@ async def get_material(
                     if chunk.frame_path
                     else ""
                 ),
+                page_image_url=(
+                    f"/api/materials/{chunk.material_id}/page-images/{chunk.page}"
+                    if chunk.page
+                    and material.filename.lower().endswith(".pdf")
+                    else ""
+                ),
+                figure_urls=figure_urls,
                 heading=chunk.heading,
                 heading_path=chunk.heading_path,
                 chunk_type=chunk.chunk_type,
@@ -160,6 +180,64 @@ async def get_material_frame(
     if frames_root not in path.parents or not path.is_file():
         raise HTTPException(status_code=404, detail="关键帧不存在。")
     return FileResponse(path)
+
+
+@router.get("/materials/{material_id}/page-images/{page}")
+async def get_material_page_image(
+    material_id: str,
+    page: int,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> FileResponse:
+    """按需把 PDF 的某一页渲染成 PNG，已经渲染过就直接用缓存。"""
+    material = await db.get(Material, material_id)
+    if material is None:
+        raise HTTPException(status_code=404, detail="资料不存在。")
+    if page < 1 or page > 5000:
+        raise HTTPException(status_code=400, detail="页码不合法。")
+    if not material.filename.lower().endswith(".pdf"):
+        raise HTTPException(status_code=404, detail="这份资料没有原页图。")
+
+    source = (DATA_DIR / material.file_path).resolve()
+    if DATA_DIR.resolve() not in source.parents or not source.is_file():
+        raise HTTPException(status_code=404, detail="原始文件不存在。")
+
+    out_dir = UPLOAD_DIR / material.id / "pages"
+    target = out_dir / f"p{page:04d}.png"
+    if not target.is_file():
+        from app.rag.page_images import render_pages
+
+        rendered = await asyncio.to_thread(
+            render_pages, source, [page], out_dir
+        )
+        if not rendered:
+            raise HTTPException(status_code=404, detail="这一页不存在。")
+    return FileResponse(
+        target,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@router.get("/materials/{material_id}/figures/{filename}")
+async def get_material_figure(
+    material_id: str,
+    filename: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> FileResponse:
+    material = await db.get(Material, material_id)
+    if material is None:
+        raise HTTPException(status_code=404, detail="资料不存在。")
+    if not filename or Path(filename).name != filename:
+        raise HTTPException(status_code=400, detail="文件名不合法。")
+
+    root = (UPLOAD_DIR / material.id / "figures").resolve()
+    path = (root / filename).resolve()
+    if root not in path.parents or not path.is_file():
+        raise HTTPException(status_code=404, detail="图形不存在。")
+    return FileResponse(
+        path,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @router.post("/materials/{material_id}/reindex", response_model=MaterialOut)

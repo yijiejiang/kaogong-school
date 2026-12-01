@@ -29,7 +29,7 @@ final class AppStore: ObservableObject {
         do {
             settings = try await APIClient.shared.settings()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.friendlyError(error)
         }
     }
 
@@ -37,7 +37,7 @@ final class AppStore: ObservableObject {
         do {
             sessions = try await APIClient.shared.sessions()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.friendlyError(error)
         }
     }
 
@@ -65,7 +65,7 @@ final class AppStore: ObservableObject {
             )
             await loadSessions()
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.friendlyError(error)
         }
     }
 
@@ -76,7 +76,7 @@ final class AppStore: ObservableObject {
             messages = try await APIClient.shared.messages(sessionId: session.id)
             activeAuthor = messages.last(where: { $0.role == .assistant })?.author ?? "counselor"
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = Self.friendlyError(error)
         }
     }
 
@@ -129,7 +129,7 @@ final class AppStore: ObservableObject {
                 }
             } catch {
                 if !Task.isCancelled {
-                    errorMessage = error.localizedDescription
+                    errorMessage = Self.friendlyError(error)
                 }
             }
             isStreaming = false
@@ -269,6 +269,34 @@ final class AppStore: ObservableObject {
                     messages[index].trace[stepIndex].status = .done
                 }
             }
+        }
+    }
+
+    nonisolated static func friendlyError(_ error: Error) -> String {
+        guard let urlError = error as? URLError else {
+            return error.localizedDescription
+        }
+        let base = APIClient.shared.baseURLString
+        switch urlError.code {
+        case .cannotFindHost:
+            return "找不到服务器（\(base)）。Tailscale 域名需要 iPad 先登录同一个 Tailscale；"
+                + "同一 Wi-Fi 下可以改用 Mac 的局域网地址，并用 make backend-lan 启动后端。"
+        case .cannotConnectToHost:
+            return "连不上服务器（\(base)）。确认后端已启动、端口一致；"
+                + "局域网访问需要 make backend-lan。"
+        case .notConnectedToInternet:
+            return "设备没有联网。"
+        case .timedOut:
+            return "连接超时（\(base)），检查网络或后端是否卡住。"
+        case .networkConnectionLost:
+            return "网络连接中断，稍后再试。"
+        case .secureConnectionFailed, .serverCertificateUntrusted,
+             .serverCertificateHasBadDate, .serverCertificateNotYetValid,
+             .serverCertificateHasUnknownRoot, .clientCertificateRejected:
+            return "安全连接失败（\(base)）。如果是 Tailscale 或反向代理地址，"
+                + "检查 https 证书是否有效、Tailscale 是否在线。"
+        default:
+            return "\(error.localizedDescription)（\(base)）"
         }
     }
 

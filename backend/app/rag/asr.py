@@ -17,6 +17,7 @@ from app.schemas.settings import LlmSettings
 from app.services.deepseek_tools import (
     DeepSeekConfig,
     DeepSeekError,
+    resolve_config,
     transcribe_audio,
 )
 
@@ -98,14 +99,20 @@ def local_available() -> bool:
 
 
 def asr_ready(llm: LlmSettings) -> bool:
-    return api_configured(llm) or local_available()
+    return (
+        api_configured(llm)
+        or local_available()
+        or resolve_config(llm).ready
+    )
 
 
 def asr_status(llm: LlmSettings) -> dict:
+    deepseek = resolve_config(llm)
     return {
         "ready": asr_ready(llm),
         "api_configured": api_configured(llm),
         "local_available": local_available(),
+        "deepseek_configured": deepseek.ready,
         "model": resolve_asr_model(llm),
     }
 

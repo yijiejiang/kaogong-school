@@ -131,6 +131,48 @@ actor APIClient {
         )
     }
 
+    func transcribeAudio(
+        data: Data,
+        filename: String,
+        mimeType: String
+    ) async throws -> String {
+        struct Response: Decodable {
+            let text: String
+        }
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var body = Data()
+        func append(_ text: String) {
+            body.append(Data(text.utf8))
+        }
+        append("--\(boundary)\r\n")
+        append(
+            "Content-Disposition: form-data; name=\"file\"; "
+                + "filename=\"\(filename)\"\r\n"
+        )
+        append("Content-Type: \(mimeType)\r\n\r\n")
+        body.append(data)
+        append("\r\n--\(boundary)--\r\n")
+
+        var request = URLRequest(
+            url: try url("/api/asr/transcribe", query: ["user_id": userId])
+        )
+        request.httpMethod = "POST"
+        request.timeoutInterval = 180
+        request.setValue(
+            "multipart/form-data; boundary=\(boundary)",
+            forHTTPHeaderField: "Content-Type"
+        )
+        request.httpBody = body
+        let (responseData, response) = try await URLSession.shared.data(for: request)
+        try check(response, data: responseData)
+        do {
+            let decoded = try decoder.decode(Response.self, from: responseData)
+            return decoded.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        } catch {
+            throw APIError.message("语音转写返回无法解析：\(error.localizedDescription)")
+        }
+    }
+
     func sessions() async throws -> [SessionSummary] {
         try await get(
             "/api/chat/sessions",

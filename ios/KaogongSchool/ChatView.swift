@@ -40,14 +40,86 @@ final class SpeechReader: NSObject, ObservableObject, AVSpeechSynthesizerDelegat
     }
 }
 
+@MainActor
+final class VoiceRecorder: NSObject, ObservableObject {
+    @Published var isRecording = false
+    @Published var isTranscribing = false
+    @Published var error: String?
+
+    private var recorder: AVAudioRecorder?
+    private var fileURL: URL?
+
+    func start() async {
+        error = nil
+        let granted = await withCheckedContinuation { continuation in
+            AVAudioApplication.requestRecordPermission { allowed in
+                continuation.resume(returning: allowed)
+            }
+        }
+        guard granted else {
+            error = "没有麦克风权限，请到系统设置里允许考公私塾使用麦克风。"
+            return
+        }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.record, mode: .default)
+            try session.setActive(true)
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("voice-\(UUID().uuidString).m4a")
+            let settings: [String: Any] = [
+                AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+                AVSampleRateKey: 16000,
+                AVNumberOfChannelsKey: 1,
+                AVEncoderAudioQualityKey: AVAudioQuality.high.rawValue,
+            ]
+            let recorder = try AVAudioRecorder(url: url, settings: settings)
+            recorder.record()
+            self.recorder = recorder
+            fileURL = url
+            isRecording = true
+        } catch {
+            self.error = "无法开始录音：\(error.localizedDescription)"
+        }
+    }
+
+    func stop() -> URL? {
+        recorder?.stop()
+        recorder = nil
+        isRecording = false
+        try? AVAudioSession.sharedInstance().setActive(
+            false,
+            options: .notifyOthersOnDeactivation
+        )
+        let url = fileURL
+        fileURL = nil
+        return url
+    }
+
+    func cancel() {
+        recorder?.stop()
+        recorder = nil
+        isRecording = false
+        if let url = fileURL {
+            try? FileManager.default.removeItem(at: url)
+        }
+        fileURL = nil
+        try? AVAudioSession.sharedInstance().setActive(
+            false,
+            options: .notifyOthersOnDeactivation
+        )
+    }
+}
+
 struct ChatView: View {
     @EnvironmentObject private var store: AppStore
     @StateObject private var speech = SpeechReader()
+    @StateObject private var voice = VoiceRecorder()
     @State private var input = ""
     @State private var showSessions = false
     @State private var showImporter = false
     @State private var uploading = false
     @State private var uploadError: String?
+    @State private var voiceError: String?
 
     private let quickPrompts = [
         "我最近学得怎么样？帮我看看学情。",
@@ -119,6 +191,19 @@ struct ChatView: View {
                 Button("好", role: .cancel) {}
             } message: {
                 Text(uploadError ?? "")
+            }
+            .alert("语音输入失败", isPresented: Binding(
+                get: { voiceError != nil },
+                set: { if !$0 { voiceError = nil } }
+            )) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(voiceError ?? "")
+            }
+            .onDisappear {
+                if voice.isRecording {
+                    voice.cancel()
+                }
             }
         }
     }
@@ -275,66 +360,132 @@ struct ChatView: View {
     }
 
     private var inputBar: some View {
-        HStack(alignment: .bottom, spacing: 8) {
-            Button {
-                showImporter = true
-            } label: {
-                Group {
-                    if uploading {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "paperclip")
-                    }
+        VStack(spacing: 6) {
+            if voice.isRecording {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: 6, height: 6)
+                    Text("正在录音，再点一次麦克风结束")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
+                    Spacer()
                 }
-                .frame(width: 36, height: 40)
-                .foregroundStyle(Theme.muted)
+                .padding(.horizontal)
             }
-            .disabled(uploading)
 
-            TextField("问辅导员，或者说出你想做的事…", text: $input, axis: .vertical)
-                .lineLimit(1...4)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(Theme.paper)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16).stroke(Theme.line)
+            HStack(alignment: .bottom, spacing: 8) {
+                Button {
+                    showImporter = true
+                } label: {
+                    Group {
+                        if uploading {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "paperclip")
+                        }
+                    }
+                    .frame(width: 36, height: 40)
+                    .foregroundStyle(Theme.muted)
+                }
+                .disabled(uploading)
+
+                Button {
+                    Task { await toggleVoice() }
+                } label: {
+                    Group {
+                        if voice.isTranscribing {
+                            ProgressView()
+                        } else {
+                            Image(
+                                systemName: voice.isRecording
+                                    ? "stop.circle.fill" : "mic"
+                            )
+                        }
+                    }
+                    .frame(width: 36, height: 40)
+                    .foregroundStyle(
+                        voice.isRecording ? Color.red : Theme.muted
+                    )
+                }
+                .disabled(voice.isTranscribing)
+
+                TextField("问辅导员，或者说出你想做的事…", text: $input, axis: .vertical)
+                    .lineLimit(1...4)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(Theme.paper)
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16).stroke(Theme.line)
+                    )
+
+                if store.isStreaming {
+                    Button {
+                        store.stop()
+                    } label: {
+                        Image(systemName: "stop.fill")
+                            .frame(width: 40, height: 40)
+                            .background(Theme.solid)
+                            .foregroundStyle(Theme.onSolid)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                    }
+                } else {
+                    Button {
+                        let text = input
+                        input = ""
+                        store.send(text)
+                    } label: {
+                        Image(systemName: "arrow.up")
+                            .frame(width: 40, height: 40)
+                            .background(
+                                input.trimmingCharacters(in: .whitespaces).isEmpty
+                                    ? Theme.line : Theme.accent
+                            )
+                            .foregroundStyle(
+                                input.trimmingCharacters(in: .whitespaces).isEmpty
+                                    ? Theme.muted : Theme.onAccent
+                            )
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                    }
+                    .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 8)
+        }
+        .background(Theme.paper)
+    }
+
+    private func toggleVoice() async {
+        if voice.isRecording {
+            guard let url = voice.stop() else { return }
+            voice.isTranscribing = true
+            defer {
+                voice.isTranscribing = false
+                try? FileManager.default.removeItem(at: url)
+            }
+            do {
+                let data = try Data(contentsOf: url)
+                let text = try await APIClient.shared.transcribeAudio(
+                    data: data,
+                    filename: url.lastPathComponent,
+                    mimeType: "audio/m4a"
                 )
-
-            if store.isStreaming {
-                Button {
-                    store.stop()
-                } label: {
-                    Image(systemName: "stop.fill")
-                        .frame(width: 40, height: 40)
-                        .background(Theme.solid)
-                        .foregroundStyle(Theme.onSolid)
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                guard !text.isEmpty else {
+                    voiceError = "没有识别到语音内容，再说一次试试。"
+                    return
                 }
-            } else {
-                Button {
-                    let text = input
-                    input = ""
-                    store.send(text)
-                } label: {
-                    Image(systemName: "arrow.up")
-                        .frame(width: 40, height: 40)
-                        .background(
-                            input.trimmingCharacters(in: .whitespaces).isEmpty
-                                ? Theme.line : Theme.accent
-                        )
-                        .foregroundStyle(
-                            input.trimmingCharacters(in: .whitespaces).isEmpty
-                                ? Theme.muted : Theme.onAccent
-                        )
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                }
-                .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
+                input = input.isEmpty ? text : "\(input) \(text)"
+            } catch {
+                voiceError = AppStore.friendlyError(error)
+            }
+        } else {
+            await voice.start()
+            if let error = voice.error {
+                voiceError = error
             }
         }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
-        .background(Theme.paper)
     }
 
     private func upload(_ url: URL) async {

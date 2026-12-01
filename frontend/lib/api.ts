@@ -578,10 +578,13 @@ export async function transcribeAudio(
 ): Promise<{ text: string; provider: string; model: string; chars: number }> {
   const form = new FormData();
   form.append("file", file);
-  const response = await fetch(`${API_BASE}/api/asr/transcribe`, {
-    method: "POST",
-    body: form,
-  });
+  const response = await fetch(
+    `${API_BASE}/api/asr/transcribe?user_id=${encodeURIComponent(getUserId())}`,
+    {
+      method: "POST",
+      body: form,
+    },
+  );
   if (!response.ok) {
     let detail = "";
     try {

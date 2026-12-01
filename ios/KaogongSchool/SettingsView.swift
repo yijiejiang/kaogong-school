@@ -380,8 +380,9 @@ struct SettingsView: View {
                 userId: userId
             )
         } catch {
-            connectionState = .failed(error.localizedDescription)
-            notice = error.localizedDescription
+            let message = AppStore.friendlyError(error)
+            connectionState = .failed(message)
+            notice = message
             noticeIsError = true
         }
     }
@@ -481,8 +482,9 @@ struct SettingsView: View {
             notice = "已保存。"
             noticeIsError = false
         } catch {
-            connectionState = .failed(error.localizedDescription)
-            notice = error.localizedDescription
+            let message = AppStore.friendlyError(error)
+            connectionState = .failed(message)
+            notice = message
             noticeIsError = true
         }
     }

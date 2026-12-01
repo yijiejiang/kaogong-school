@@ -2,7 +2,7 @@ import tempfile
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.session import get_db
@@ -11,10 +11,13 @@ from app.rag.asr import (
     AsrError,
     AsrUnavailable,
     asr_status,
+    drain_asr_seconds,
     transcribe_file,
 )
 from app.rag.parsers import sanitize_filename
+from app.services.deepseek_tools import resolve_config
 from app.services.settings_service import load_llm_settings
+from app.services.usage import record_service_usage
 
 router = APIRouter(prefix="/api/asr", tags=["asr"])
 
@@ -33,6 +36,7 @@ async def status(
 async def transcribe(
     file: Annotated[UploadFile, File(...)],
     db: Annotated[AsyncSession, Depends(get_db)],
+    user_id: str = Query("local-user"),
 ) -> dict:
     filename = sanitize_filename(file.filename or "audio.m4a")
     suffix = Path(filename).suffix.lower()
@@ -53,11 +57,30 @@ async def transcribe(
         path = Path(temp_dir) / filename
         path.write_bytes(data)
         try:
-            result = await transcribe_file(path, llm, filename=filename)
+            result = await transcribe_file(
+                path,
+                llm,
+                filename=filename,
+                deepseek=resolve_config(llm),
+            )
         except AsrUnavailable as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         except AsrError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    # DeepSeek ASR 按音频时长计费；drain 同时清掉全局累计，避免下次入库重复计
+    seconds = drain_asr_seconds()
+    if result.provider == "deepseek" and seconds > 0:
+        await record_service_usage(
+            db,
+            user_id=user_id,
+            service="asr",
+            provider="deepseek",
+            units=seconds,
+            llm=llm,
+            note="对话语音输入",
+        )
+        await db.commit()
 
     return {
         "text": result.text,

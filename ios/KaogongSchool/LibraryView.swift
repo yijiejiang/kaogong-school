@@ -849,6 +849,39 @@ private struct ChunkDetailSheet: View {
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
+                    if let path = chunk.pageImageURL,
+                       let url = APIClient.shared.frameURL(path) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("第 \(chunk.page ?? 0) 页原图")
+                                .font(.caption.bold())
+                            AsyncImage(url: url) { image in
+                                image.resizable().scaledToFit()
+                            } placeholder: {
+                                RoundedRectangle(cornerRadius: 10)
+                                    .fill(Theme.line.opacity(0.3))
+                                    .frame(height: 220)
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                        }
+                    }
+                    if let figures = chunk.figureURLs, !figures.isEmpty {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("资料内图形（\(figures.count)）")
+                                .font(.caption.bold())
+                            ForEach(figures, id: \.self) { path in
+                                if let url = APIClient.shared.frameURL(path) {
+                                    AsyncImage(url: url) { image in
+                                        image.resizable().scaledToFit()
+                                    } placeholder: {
+                                        RoundedRectangle(cornerRadius: 10)
+                                            .fill(Theme.line.opacity(0.3))
+                                            .frame(height: 160)
+                                    }
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                }
+                            }
+                        }
+                    }
                     MarkdownText(content: chunk.content)
                         .font(.subheadline)
                         .padding(12)

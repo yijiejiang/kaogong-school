@@ -40,6 +40,8 @@ class ChunkOut(BaseModel):
     time_start: float | None = None
     time_end: float | None = None
     frame_url: str = ""
+    page_image_url: str = ""
+    figure_urls: list[str] = Field(default_factory=list)
     heading: str = ""
     heading_path: str = ""
     chunk_type: str = "summary"

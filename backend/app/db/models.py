@@ -68,6 +68,8 @@ class Chunk(Base):
     frame_path: Mapped[str] = mapped_column(String(512), default="")
     # 扫描页/图表页的原页图片，供需要视觉识别的场景回看
     page_image_path: Mapped[str] = mapped_column(String(512), default="")
+    # 从文字版 PDF 里抽出的题图/图表文件名
+    figure_paths_json: Mapped[str] = mapped_column(Text, default="[]")
     heading: Mapped[str] = mapped_column(String(255), default="")
     heading_path: Mapped[str] = mapped_column(String(512), default="")
     chunk_type: Mapped[str] = mapped_column(String(16), default="summary", index=True)

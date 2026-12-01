@@ -721,6 +721,16 @@ function MaterialChunks({ detail }: { detail: MaterialDetail | null }) {
     );
   }
 
+  // 同一页的多个分块共用一个页图/题图，只在每页第一个分块上显示缩略图
+  const firstOfPage = new Set<string>();
+  let lastPage: number | null | undefined;
+  for (const chunk of detail.chunks) {
+    if (chunk.page !== lastPage) {
+      firstOfPage.add(chunk.id);
+      lastPage = chunk.page;
+    }
+  }
+
   return (
     <div className="border-t border-line bg-[#faf7f1] px-4 py-3">
       <div className="mb-2 flex items-center justify-between text-[10px] text-muted">
@@ -773,6 +783,11 @@ function MaterialChunks({ detail }: { detail: MaterialDetail | null }) {
                   +{chunk.labels.length - 1} 个候选标签
                 </span>
               )}
+              {chunk.page_image_url && (
+                <span className="rounded-full bg-[#eef5f2] px-1.5 py-0.5 text-[#2f5d50]">
+                  含原页
+                </span>
+              )}
             </div>
             <div className="mt-1 flex gap-3">
               {chunk.frame_url && (
@@ -781,6 +796,14 @@ function MaterialChunks({ detail }: { detail: MaterialDetail | null }) {
                   alt="视频关键帧"
                   loading="lazy"
                   className="h-16 w-28 shrink-0 rounded-md border border-line object-cover"
+                />
+              )}
+              {chunk.figure_urls.length > 0 && firstOfPage.has(chunk.id) && (
+                <img
+                  src={`${API_BASE}${chunk.figure_urls[0]}`}
+                  alt="资料内图形"
+                  loading="lazy"
+                  className="h-16 w-20 shrink-0 rounded-md border border-line bg-white object-contain"
                 />
               )}
               <div className="min-w-0 flex-1">
@@ -881,6 +904,63 @@ function ChunkDetailModal({
             <X className="h-4 w-4" />
           </button>
         </div>
+
+        {chunk.page_image_url && (
+          <div className="mt-4">
+            <div className="flex items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8a8475]">
+              <span>第 {chunk.page} 页原图</span>
+              <a
+                href={`${API_BASE}${chunk.page_image_url}`}
+                target="_blank"
+                rel="noreferrer"
+                className="normal-case tracking-normal text-[#3f5f7f] underline"
+              >
+                打开大图
+              </a>
+            </div>
+            <a
+              href={`${API_BASE}${chunk.page_image_url}`}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-1.5 block"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={`${API_BASE}${chunk.page_image_url}`}
+                alt={`第 ${chunk.page} 页原图`}
+                loading="lazy"
+                className="max-h-[60vh] w-full rounded-xl border border-line bg-white object-contain"
+              />
+            </a>
+          </div>
+        )}
+
+        {chunk.figure_urls.length > 0 && (
+          <div className="mt-4">
+            <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8a8475]">
+              资料内图形（{chunk.figure_urls.length}）
+            </div>
+            <div className="mt-2 grid gap-3 sm:grid-cols-2">
+              {chunk.figure_urls.map((url) => (
+                <a
+                  key={url}
+                  href={`${API_BASE}${url}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="block"
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={`${API_BASE}${url}`}
+                    alt="资料内图形"
+                    loading="lazy"
+                    className="w-full rounded-lg border border-line bg-white object-contain"
+                  />
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
 
         <div className="mt-4 grid gap-4 sm:grid-cols-[minmax(0,1fr)_220px]">
           <div className="min-w-0">

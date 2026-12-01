@@ -5,7 +5,7 @@ import json
 import logging
 import shutil
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from urllib.parse import urlparse
@@ -83,6 +83,7 @@ class RawChunk:
     time_end: float | None = None
     frame_path: str = ""
     page_image_path: str = ""
+    figure_paths: list[str] = field(default_factory=list)
 
 
 def resolve_upload_path(relative: str) -> Path:
@@ -355,6 +356,23 @@ async def run_ingestion_job(job_id: str, material_id: str) -> None:
                                 "render sparse pages failed", exc_info=True
                             )
 
+            # 文字版 PDF 里夹的题图/图表：抽成独立图片，扫描页整页图不算
+            page_figures: dict[int, list[str]] = {}
+            if material.kind == "file" and parsed.pages:
+                src = resolve_upload_path(material.file_path)
+                if src.suffix.lower() == ".pdf" and src.exists():
+                    from app.rag.page_figures import extract_figures
+
+                    out_dir = UPLOAD_DIR / material.id / "figures"
+                    try:
+                        page_figures = await asyncio.to_thread(
+                            extract_figures, src, out_dir
+                        )
+                    except Exception:
+                        logger.warning(
+                            "extract page figures failed", exc_info=True
+                        )
+
             job.progress = 0.3
             job.message = "切分内容"
             await db.commit()
@@ -385,9 +403,13 @@ async def run_ingestion_job(job_id: str, material_id: str) -> None:
                                 heading_path=item.heading_path,
                                 page=page_number,
                                 page_image_path=page_images.get(page_number, ""),
+                                figure_paths=page_figures.get(page_number, []),
                             )
                         )
             else:
+                single_page = (
+                    parsed.pages[0][0] if len(parsed.pages) == 1 else None
+                )
                 for item in chunk_text(
                     parsed.text, settings.chunk_size, settings.chunk_overlap
                 ):
@@ -396,7 +418,16 @@ async def run_ingestion_job(job_id: str, material_id: str) -> None:
                             content=item.content,
                             heading=item.heading,
                             heading_path=item.heading_path,
-                            page=item.page,
+                            page=(
+                                item.page
+                                if item.page is not None
+                                else single_page
+                            ),
+                            figure_paths=(
+                                page_figures.get(single_page, [])
+                                if single_page
+                                else []
+                            ),
                         )
                     )
 
@@ -439,6 +470,7 @@ async def run_ingestion_job(job_id: str, material_id: str) -> None:
                     time_end=item.time_end,
                     frame_path=item.frame_path,
                     page_image_path=item.page_image_path,
+                    figure_paths=item.figure_paths,
                     tag=tag_text_multi(
                         item.content,
                         prepared,

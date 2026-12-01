@@ -4,7 +4,7 @@ import hashlib
 import json
 import uuid
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -32,6 +32,7 @@ class TaggedChunk:
     time_end: float | None = None
     frame_path: str = ""
     page_image_path: str = ""
+    figure_paths: list[str] = field(default_factory=list)
 
 
 async def replace_chunks(
@@ -68,6 +69,9 @@ async def replace_chunks(
                 time_end=chunk.time_end,
                 frame_path=chunk.frame_path,
                 page_image_path=chunk.page_image_path,
+                figure_paths_json=json.dumps(
+                    chunk.figure_paths, ensure_ascii=False
+                ),
                 heading=chunk.heading,
                 heading_path=chunk.heading_path,
                 chunk_type=chunk.tag.chunk_type,

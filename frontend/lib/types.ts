@@ -146,6 +146,8 @@ export type MaterialChunk = {
   time_start: number | null;
   time_end: number | null;
   frame_url: string;
+  page_image_url: string;
+  figure_urls: string[];
   heading: string;
   heading_path: string;
   chunk_type: string;

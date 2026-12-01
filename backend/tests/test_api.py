@@ -173,6 +173,44 @@ def test_session_pin_and_archive() -> None:
         assert sessions[0]["archived"] is False
 
 
+def test_asr_prefers_deepseek(tmp_path, monkeypatch) -> None:
+    import asyncio
+
+    from app.rag import asr
+    from app.schemas.settings import LlmSettings
+    from app.services.deepseek_tools import DeepSeekConfig
+
+    async def fake_transcribe(config, path, filename=None):
+        return "测试转写", 3.0
+
+    monkeypatch.setattr(asr, "transcribe_audio", fake_transcribe)
+    asr.drain_asr_seconds()
+    audio = tmp_path / "voice.m4a"
+    audio.write_bytes(b"fake-audio")
+    result = asyncio.run(
+        asr.transcribe_file(
+            audio,
+            LlmSettings(),
+            filename="voice.m4a",
+            deepseek=DeepSeekConfig(
+                api_base="https://api.deepseek.com", api_key="k"
+            ),
+        )
+    )
+    assert result.provider == "deepseek"
+    assert result.text == "测试转写"
+    assert asr.drain_asr_seconds() == 3.0
+
+
+def test_asr_status_reports_deepseek() -> None:
+    from app.rag.asr import asr_status
+    from app.schemas.settings import LlmSettings
+
+    status = asr_status(LlmSettings(deepseek_api_key="k"))
+    assert status["deepseek_configured"] is True
+    assert status["ready"] is True
+
+
 def test_ingest_sample_and_search() -> None:
     with TestClient(app) as client:
         material = _seed_sample(client)
@@ -470,6 +508,83 @@ def test_image_ocr_ingestion() -> None:
         detail = client.get(f"/api/materials/{material['id']}").json()
         text = " ".join(chunk["content"] for chunk in detail["chunks"]).upper()
         assert "OCR" in text
+
+
+def test_material_page_image_endpoint(tmp_path) -> None:
+    import pymupdf
+
+    pdf = tmp_path / "figure_page.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text(
+        (72, 72),
+        "Figure reasoning question: choose the correct shape from the options.",
+    )
+    doc.save(pdf)
+    doc.close()
+
+    with TestClient(app) as client:
+        with pdf.open("rb") as handle:
+            response = client.post(
+                "/api/materials/upload",
+                files={"file": ("figure_page.pdf", handle, "application/pdf")},
+            )
+        assert response.status_code == 200
+        material = response.json()
+        ready = _wait_until_ready(client, material["id"])
+        assert ready.get("status") == "ready", ready
+
+        detail = client.get(f"/api/materials/{material['id']}").json()
+        assert detail["chunks"]
+        chunk = detail["chunks"][0]
+        assert chunk["page"] == 1
+        url = chunk["page_image_url"]
+        assert url.endswith("/page-images/1")
+
+        image = client.get(url)
+        assert image.status_code == 200
+        assert image.headers["content-type"] == "image/png"
+        assert image.content[:8] == b"\x89PNG\r\n\x1a\n"
+
+
+def test_material_figure_extraction(tmp_path) -> None:
+    import pymupdf
+    from PIL import Image, ImageDraw
+
+    figure = tmp_path / "figure.png"
+    image = Image.new("RGB", (400, 300), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((20, 20, 380, 280), outline="black", width=4)
+    draw.ellipse((120, 80, 280, 220), outline="black", width=4)
+    image.save(figure)
+
+    pdf = tmp_path / "figure_page.pdf"
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text(
+        (72, 60), "Choose the correct shape from the options below."
+    )
+    page.insert_image(pymupdf.Rect(72, 90, 312, 270), filename=str(figure))
+    doc.save(pdf)
+    doc.close()
+
+    with TestClient(app) as client:
+        with pdf.open("rb") as handle:
+            response = client.post(
+                "/api/materials/upload",
+                files={"file": ("figure_page.pdf", handle, "application/pdf")},
+            )
+        assert response.status_code == 200
+        material = response.json()
+        ready = _wait_until_ready(client, material["id"])
+        assert ready.get("status") == "ready", ready
+
+        detail = client.get(f"/api/materials/{material['id']}").json()
+        chunk = detail["chunks"][0]
+        assert chunk["figure_urls"], chunk
+        figure_response = client.get(chunk["figure_urls"][0])
+        assert figure_response.status_code == 200
+        assert figure_response.content[:8] == b"\x89PNG\r\n\x1a\n"
 
 
 def test_video_helpers() -> None:

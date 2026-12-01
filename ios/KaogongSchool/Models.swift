@@ -804,6 +804,8 @@ struct MaterialChunk: Decodable, Identifiable {
     let timeStart: Double?
     let timeEnd: Double?
     let frameURL: String
+    let pageImageURL: String?
+    let figureURLs: [String]?
     let heading: String
     let headingPath: String
     let chunkType: String
@@ -822,6 +824,8 @@ struct MaterialChunk: Decodable, Identifiable {
         case timeStart = "time_start"
         case timeEnd = "time_end"
         case frameURL = "frame_url"
+        case pageImageURL = "page_image_url"
+        case figureURLs = "figure_urls"
         case heading
         case headingPath = "heading_path"
         case chunkType = "chunk_type"

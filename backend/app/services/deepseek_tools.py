@@ -244,6 +244,48 @@ def ocr_file_sync(
     return pages
 
 
+DEEPSEEK_AUDIO_SUFFIXES = {".wav", ".ogg", ".opus"}
+MAX_DEEPSEEK_AUDIO_BYTES = 25 * 1024 * 1024
+
+
+def _convert_for_deepseek(path: Path) -> Path | None:
+    """DeepSeek ASR 只收 16-bit PCM WAV 或 Ogg Opus，其它格式先转 WAV。"""
+    if path.suffix.lower() in DEEPSEEK_AUDIO_SUFFIXES:
+        return None
+    target = path.with_name(f"{path.stem}.deepseek.wav")
+    try:
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(path),
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-sample_fmt",
+                "s16",
+                str(target),
+            ],
+            capture_output=True,
+            check=True,
+            timeout=180,
+        )
+    except Exception:  # noqa: BLE001 - ffmpeg is optional
+        target.unlink(missing_ok=True)
+        return None
+    if not target.exists() or target.stat().st_size == 0:
+        target.unlink(missing_ok=True)
+        return None
+    if target.stat().st_size > MAX_DEEPSEEK_AUDIO_BYTES:
+        target.unlink(missing_ok=True)
+        raise DeepSeekError("音频转换后超过 25 MB，DeepSeek ASR 无法处理。")
+    return target
+
+
 async def transcribe_audio(
     config: DeepSeekConfig,
     path: Path,
@@ -253,17 +295,27 @@ async def transcribe_audio(
     if not config.ready:
         raise DeepSeekError("未配置 DeepSeek API Key。")
     name = filename or path.name
-    mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    converted = _convert_for_deepseek(path)
+    send_path = converted or path
+    send_name = f"{Path(name).stem}.wav" if converted else name
+    mime = (
+        "audio/wav"
+        if converted
+        else (mimetypes.guess_type(name)[0] or "application/octet-stream")
+    )
     try:
         async with httpx.AsyncClient(timeout=300.0) as client:
-            with path.open("rb") as handle:
+            with send_path.open("rb") as handle:
                 response = await client.post(
                     config.url("/tools/asr"),
                     headers=config.headers,
-                    files={"file": (name, handle, mime)},
+                    files={"file": (send_name, handle, mime)},
                 )
     except httpx.HTTPError as exc:
         raise DeepSeekError(f"DeepSeek 语音识别连接失败：{exc}") from exc
+    finally:
+        if converted is not None:
+            converted.unlink(missing_ok=True)
     if response.status_code >= 400:
         raise _error(response)
     try:
