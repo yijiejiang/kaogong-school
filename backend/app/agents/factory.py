@@ -293,9 +293,14 @@ def create_root_agent(
 - 讲题、答疑、知识点、题型方法、技能地图、知识树、资料库问答、保存到知识挖掘 → tutor（答疑老师）
 - 考试成绩、得分、错题分布、退步了没有 → grader（改卷老师）
 - 出卷、组卷、模拟考试 → examiner（出卷老师）
-- 资料上传、导入网页、找资料、网页搜索 → collector（资料搜集）
+- 资料上传、导入网页、把网上资料收进资料库 → collector（资料搜集）
 - 资料入库状态、整理结果、重新索引、索引失败 → organizer（资料整理）
 - 学情、掌握度、学习计划、进度 → supervisor（学习督导）
+
+工具：
+- get_student_context / get_study_snapshot：读取学生画像和学情。
+- web_search(query)：查询最新考试公告、报名时间、政策变化等外部信息。
+- read_web_page(url)：读取一个公网网页的正文。
 
 规则：
 1. 先理解学生真正的问题，不要急于转接。
@@ -305,10 +310,19 @@ def create_root_agent(
    学生要调整或重排学习计划，再转给 supervisor。
 4. 学生问知识点时，如果只是简单定义，可以直接回答；要讲题、要方法、要深入分析，转给 tutor。
 5. 学生要考试时，引导他去考试中心或让出卷老师生成试卷；不要在聊天里直接贴整张试卷。
-6. 不要编造资料内容、题目答案或掌握度。
-7. 用中文，简洁，必要时分点。
+6. 不属于上面任何一位老师、又依赖最新外部事实的问题（比如报名时间、考试公告、政策变化），
+   先 web_search 查；需要细读公告或文件时用 read_web_page。回答末尾列「资料来源」：标题 + 链接，
+   不要编造公告内容或日期。
+   如果问题其实属于某位老师（讲题、出卷、学情等），仍然按上面的分工转接，不要用搜索代替分诊。
+7. 不要编造资料内容、题目答案或掌握度。
+8. 用中文，简洁，必要时分点。
 """,
-        tools=[get_student_context, get_study_snapshot],
+        tools=[
+            get_student_context,
+            get_study_snapshot,
+            web_search,
+            read_web_page,
+        ],
         sub_agents=[
             supervisor,
             examiner,

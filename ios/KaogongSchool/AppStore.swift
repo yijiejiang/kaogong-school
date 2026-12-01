@@ -18,6 +18,7 @@ final class AppStore: ObservableObject {
 
     private var streamTask: Task<Void, Never>?
     private var pendingUI: [String: UIComponent] = [:]
+    private var traceMessageId: String?
 
     func bootstrap() async {
         await loadSettings()
@@ -47,7 +48,25 @@ final class AppStore: ObservableObject {
         messages = []
         activeAuthor = "counselor"
         pendingUI = [:]
+        traceMessageId = nil
         errorMessage = nil
+    }
+
+    func setSessionFlag(
+        _ session: SessionSummary,
+        pinned: Bool? = nil,
+        archived: Bool? = nil
+    ) async {
+        do {
+            try await APIClient.shared.updateSessionFlags(
+                sessionId: session.id,
+                pinned: pinned,
+                archived: archived
+            )
+            await loadSessions()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     func open(session: SessionSummary) async {
@@ -65,9 +84,7 @@ final class AppStore: ObservableObject {
         streamTask?.cancel()
         streamTask = nil
         isStreaming = false
-        for index in messages.indices {
-            messages[index].streaming = false
-        }
+        finishStreamingMessages()
     }
 
     func send(_ text: String) {
@@ -94,6 +111,7 @@ final class AppStore: ObservableObject {
         }
         errorMessage = nil
         pendingUI = [:]
+        traceMessageId = nil
         messages.append(ChatMessage(role: .user, author: "user", content: trimmed))
         isStreaming = true
         activeAuthor = "counselor"
@@ -115,9 +133,7 @@ final class AppStore: ObservableObject {
                 }
             }
             isStreaming = false
-            for index in messages.indices where messages[index].streaming {
-                messages[index].streaming = false
-            }
+            finishStreamingMessages()
             await loadSessions()
         }
     }
@@ -145,14 +161,30 @@ final class AppStore: ObservableObject {
         case "transfer":
             if let to = event.to {
                 activeAuthor = to
-                messages.append(
-                    ChatMessage(
-                        role: .system,
-                        author: "system",
-                        content: "已转接给 \(Self.agentName(to))"
-                    )
-                )
+                var step = TraceStep(id: UUID().uuidString, kind: .transfer)
+                step.from = event.from ?? "counselor"
+                step.to = to
+                step.status = .done
+                pushTrace(step)
             }
+        case "tool_call":
+            guard let name = event.name, !name.isEmpty else { return }
+            let callId = event.callId ?? ""
+            var step = TraceStep(
+                id: callId.isEmpty ? UUID().uuidString : callId,
+                kind: .tool
+            )
+            step.name = name
+            step.detail = event.detail ?? ""
+            pushTrace(step)
+        case "tool_result":
+            guard let name = event.name, !name.isEmpty else { return }
+            finishTrace(
+                callId: event.callId ?? "",
+                name: name,
+                status: event.status ?? "done",
+                summary: event.summary ?? ""
+            )
         case "ui":
             if let component = event.component {
                 let author = event.author ?? "counselor"
@@ -177,6 +209,67 @@ final class AppStore: ObservableObject {
         message.ui = pendingUI.removeValue(forKey: author)
         messages.append(message)
         return messages.count - 1
+    }
+
+    private func ensureTraceMessage() -> Int {
+        if let id = traceMessageId,
+           let index = messages.lastIndex(where: { $0.id == id }) {
+            return index
+        }
+        let message = ChatMessage(
+            role: .trace,
+            author: "system",
+            content: "",
+            streaming: true
+        )
+        traceMessageId = message.id
+        messages.append(message)
+        return messages.count - 1
+    }
+
+    private func pushTrace(_ step: TraceStep) {
+        let index = ensureTraceMessage()
+        messages[index].trace.append(step)
+    }
+
+    private func finishTrace(
+        callId: String,
+        name: String,
+        status: String,
+        summary: String
+    ) {
+        let index = ensureTraceMessage()
+        let stepStatus: TraceStep.Status = status == "error" ? .error : .done
+        if let stepIndex = messages[index].trace.firstIndex(where: { step in
+            step.kind == .tool && step.status == .running &&
+                (callId.isEmpty ? step.name == name : step.id == callId)
+        }) {
+            messages[index].trace[stepIndex].status = stepStatus
+            messages[index].trace[stepIndex].summary = summary
+        } else {
+            var step = TraceStep(
+                id: callId.isEmpty ? UUID().uuidString : callId,
+                kind: .tool
+            )
+            step.name = name
+            step.summary = summary
+            step.status = stepStatus
+            messages[index].trace.append(step)
+        }
+    }
+
+    private func finishStreamingMessages() {
+        for index in messages.indices {
+            if messages[index].streaming {
+                messages[index].streaming = false
+            }
+            if messages[index].role == .trace {
+                for stepIndex in messages[index].trace.indices
+                where messages[index].trace[stepIndex].status == .running {
+                    messages[index].trace[stepIndex].status = .done
+                }
+            }
+        }
     }
 
     static func agentName(_ key: String) -> String {

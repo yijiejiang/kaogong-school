@@ -86,3 +86,20 @@ def test_invalid_source_index_leaves_explanation_clean():
     )
     assert question is not None
     assert "参考来源" not in question["explanation"]
+
+
+def test_web_tools_only_on_expected_agents():
+    from app.agents.factory import create_root_agent
+    from app.schemas.settings import LlmSettings
+
+    root = create_root_agent(LlmSettings(default_model="gpt-4o"))
+    agents = {agent.name: agent for agent in [root, *root.sub_agents]}
+
+    def tool_names(agent) -> set[str]:
+        return {getattr(tool, "__name__", "") for tool in (agent.tools or [])}
+
+    for name in ("counselor", "tutor", "examiner", "collector"):
+        assert {"web_search", "read_web_page"} <= tool_names(agents[name])
+
+    for name in ("grader", "supervisor", "organizer"):
+        assert "web_search" not in tool_names(agents[name])

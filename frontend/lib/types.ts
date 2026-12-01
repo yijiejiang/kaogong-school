@@ -1,10 +1,22 @@
+export type TraceStep = {
+  id: string;
+  kind: "transfer" | "tool";
+  name?: string;
+  detail?: string;
+  summary?: string;
+  status: "running" | "done" | "error";
+  from?: string;
+  to?: string;
+};
+
 export type ChatMessage = {
   id: string;
-  role: "user" | "assistant" | "system";
+  role: "user" | "assistant" | "system" | "trace";
   author: string;
   content: string;
   streaming?: boolean;
   ui?: UiPayload | null;
+  trace?: TraceStep[];
   createdAt?: string;
 };
 
@@ -22,6 +34,8 @@ export type SessionSummary = {
   id: string;
   title: string;
   updated_at?: string | number | null;
+  pinned?: boolean;
+  archived?: boolean;
 };
 
 export type RoleModelConfig = {

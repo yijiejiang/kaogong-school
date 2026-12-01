@@ -132,7 +132,31 @@ actor APIClient {
     }
 
     func sessions() async throws -> [SessionSummary] {
-        try await get("/api/chat/sessions", query: ["user_id": userId])
+        try await get(
+            "/api/chat/sessions",
+            query: ["user_id": userId, "include_archived": "true"]
+        )
+    }
+
+    func updateSessionFlags(
+        sessionId: String,
+        pinned: Bool? = nil,
+        archived: Bool? = nil
+    ) async throws {
+        struct Response: Decodable {
+            let session_id: String
+            let pinned: Bool
+            let archived: Bool
+        }
+        var payload: [String: Any] = [:]
+        if let pinned { payload["pinned"] = pinned }
+        if let archived { payload["archived"] = archived }
+        let _: Response = try await send(
+            "/api/chat/sessions/\(sessionId)",
+            method: "PATCH",
+            query: ["user_id": userId],
+            json: payload
+        )
     }
 
     func messages(sessionId: String) async throws -> [ChatMessage] {

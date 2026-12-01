@@ -68,7 +68,23 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 export async function fetchSessions(
   userId = getUserId(),
 ): Promise<SessionSummary[]> {
-  return request(`/api/chat/sessions?user_id=${encodeURIComponent(userId)}`);
+  return request(
+    `/api/chat/sessions?user_id=${encodeURIComponent(userId)}&include_archived=true`,
+  );
+}
+
+export async function updateSessionFlags(
+  sessionId: string,
+  flags: { pinned?: boolean; archived?: boolean },
+  userId = getUserId(),
+): Promise<{ session_id: string; pinned: boolean; archived: boolean }> {
+  return request(
+    `/api/chat/sessions/${encodeURIComponent(sessionId)}?user_id=${encodeURIComponent(userId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(flags),
+    },
+  );
 }
 
 export async function fetchMessages(

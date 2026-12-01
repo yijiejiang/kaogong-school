@@ -369,6 +369,9 @@ private struct MessageRow: View {
 
     var body: some View {
         switch message.role {
+        case .trace:
+            TraceCardView(message: message)
+                .padding(.leading, 40)
         case .system:
             Text(message.content)
                 .font(.caption2)
@@ -446,6 +449,129 @@ private struct MessageRow: View {
     }
 }
 
+private struct TraceCardView: View {
+    let message: ChatMessage
+    @State private var expanded = true
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(message.trace) { step in
+                    TraceStepRow(step: step)
+                }
+            }
+            .padding(.top, 6)
+        } label: {
+            HStack(spacing: 6) {
+                if message.streaming {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(Theme.accent)
+                }
+                Text("执行过程")
+                    .font(.caption2.bold())
+                Text("\(message.trace.count) 步")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .padding(10)
+        .background(Theme.paper)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.line))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .onChange(of: message.streaming) { _, streaming in
+            if !streaming {
+                expanded = false
+            }
+        }
+    }
+}
+
+private struct TraceStepRow: View {
+    let step: TraceStep
+
+    private static let labels: [String: String] = [
+        "web_search": "联网搜索",
+        "read_web_page": "读取网页",
+        "import_url": "导入网页",
+        "search_materials": "检索资料库",
+        "search_knowledge": "检索知识库",
+        "list_materials": "查看资料",
+        "reindex_material": "重新索引",
+        "generate_exam": "生成试卷",
+        "get_latest_attempt_report": "读取试卷报告",
+        "get_study_snapshot": "读取学情",
+        "generate_study_plan": "生成学习计划",
+        "get_student_context": "读取学生画像",
+        "list_skill_catalog": "查看技能目录",
+        "find_skills": "查找技能",
+        "get_skill_detail": "读取技能",
+        "load_module_skills": "读取模块技能",
+        "get_skill_overview": "查看技能掌握度",
+        "get_knowledge_card": "查看知识卡片",
+        "list_knowledge_tree": "查看知识树",
+        "save_knowledge": "保存知识",
+        "save_skill": "保存技能",
+    ]
+
+    private static let webTools: Set<String> = [
+        "web_search", "read_web_page", "import_url",
+    ]
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            if step.kind == .transfer {
+                Image(systemName: "arrow.right")
+                    .foregroundStyle(Theme.muted)
+                Text("\(AppStore.agentName(step.from)) → \(AppStore.agentName(step.to))")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+            } else {
+                Image(
+                    systemName: Self.webTools.contains(step.name)
+                        ? "globe" : "wrench.and.screwdriver"
+                )
+                .foregroundStyle(Theme.muted)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Text(Self.labels[step.name] ?? step.name)
+                            .font(.caption2.bold())
+                        if !step.detail.isEmpty {
+                            Text("· \(step.detail)")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.muted)
+                                .lineLimit(1)
+                        }
+                    }
+                    if !step.summary.isEmpty {
+                        Text(step.summary)
+                            .font(.caption2)
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+            }
+            Spacer(minLength: 4)
+            statusIcon
+        }
+    }
+
+    @ViewBuilder private var statusIcon: some View {
+        switch step.status {
+        case .running:
+            ProgressView().controlSize(.mini)
+        case .done:
+            Image(systemName: "checkmark")
+                .font(.caption2)
+                .foregroundStyle(Theme.accent)
+        case .error:
+            Image(systemName: "exclamationmark.circle")
+                .font(.caption2)
+                .foregroundStyle(.red)
+        }
+    }
+}
+
 private struct ExamCardView: View {
     let ui: UIComponent
 
@@ -484,6 +610,14 @@ private struct SessionsSheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
 
+    private var activeSessions: [SessionSummary] {
+        store.sessions.filter { !$0.archived }
+    }
+
+    private var archivedSessions: [SessionSummary] {
+        store.sessions.filter { $0.archived }
+    }
+
     var body: some View {
         NavigationStack {
             List {
@@ -493,19 +627,22 @@ private struct SessionsSheet: View {
                 } label: {
                     Label("新对话", systemImage: "plus.circle.fill")
                 }
-                ForEach(store.sessions) { session in
-                    Button {
-                        Task {
-                            await store.open(session: session)
-                            dismiss()
-                        }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(session.title.isEmpty ? "新会话" : session.title)
-                                .font(.subheadline)
-                            Text(session.id)
-                                .font(.caption2)
-                                .foregroundStyle(Theme.muted)
+
+                Section("最近对话") {
+                    if activeSessions.isEmpty {
+                        Text("没有进行中的对话")
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                    }
+                    ForEach(activeSessions) { session in
+                        sessionRow(session)
+                    }
+                }
+
+                if !archivedSessions.isEmpty {
+                    Section("已归档（\(archivedSessions.count)）") {
+                        ForEach(archivedSessions) { session in
+                            sessionRow(session)
                         }
                     }
                 }
@@ -516,6 +653,94 @@ private struct SessionsSheet: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") { dismiss() }
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func sessionRow(_ session: SessionSummary) -> some View {
+        Button {
+            Task {
+                await store.open(session: session)
+                dismiss()
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: session.pinned ? "pin.fill" : "message")
+                    .font(.caption)
+                    .foregroundStyle(session.pinned ? Theme.accent : Theme.muted)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(session.title.isEmpty ? "新会话" : session.title)
+                        .font(.subheadline)
+                    Text(session.archived ? "已归档" : session.id)
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            if session.archived {
+                Button {
+                    Task { await store.setSessionFlag(session, archived: false) }
+                } label: {
+                    Label("取消归档", systemImage: "archivebox")
+                }
+                .tint(Theme.accent)
+            } else {
+                Button {
+                    Task { await store.setSessionFlag(session, archived: true) }
+                } label: {
+                    Label("归档", systemImage: "archivebox")
+                }
+                .tint(.orange)
+            }
+        }
+        .swipeActions(edge: .leading) {
+            if !session.archived {
+                Button {
+                    Task {
+                        await store.setSessionFlag(
+                            session,
+                            pinned: !session.pinned
+                        )
+                    }
+                } label: {
+                    Label(
+                        session.pinned ? "取消置顶" : "置顶",
+                        systemImage: session.pinned ? "pin.slash" : "pin"
+                    )
+                }
+                .tint(Theme.accent)
+            }
+        }
+        .contextMenu {
+            if !session.archived {
+                Button {
+                    Task {
+                        await store.setSessionFlag(
+                            session,
+                            pinned: !session.pinned
+                        )
+                    }
+                } label: {
+                    Label(
+                        session.pinned ? "取消置顶" : "置顶",
+                        systemImage: session.pinned ? "pin.slash" : "pin"
+                    )
+                }
+            }
+            Button {
+                Task {
+                    await store.setSessionFlag(
+                        session,
+                        archived: !session.archived
+                    )
+                }
+            } label: {
+                Label(
+                    session.archived ? "取消归档" : "归档",
+                    systemImage: "archivebox"
+                )
             }
         }
     }

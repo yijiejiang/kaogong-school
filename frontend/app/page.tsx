@@ -22,10 +22,16 @@ import {
   fetchSessions,
   fetchSettings,
   streamChat,
+  updateSessionFlags,
   uploadMaterial,
   type StreamEvent,
 } from "@/lib/api";
-import type { ChatMessage, SessionSummary, SettingsBundle } from "@/lib/types";
+import type {
+  ChatMessage,
+  SessionSummary,
+  SettingsBundle,
+  TraceStep,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useUserId } from "@/lib/user";
 
@@ -81,6 +87,7 @@ function ChatWorkspace() {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const activeAssistantIdRef = useRef<string | null>(null);
   const activeAuthorRef = useRef<string | null>(null);
+  const traceIdRef = useRef<string | null>(null);
   const pendingUiRef = useRef<
     Record<string, NonNullable<ChatMessage["ui"]>>
   >({});
@@ -92,6 +99,20 @@ function ChatWorkspace() {
       // The session list is useful but not required to keep chatting.
     }
   }, [userId]);
+
+  const toggleSessionFlag = useCallback(
+    async (id: string, flags: { pinned?: boolean; archived?: boolean }) => {
+      try {
+        await updateSessionFlags(id, flags, userId);
+        await refreshSessions();
+      } catch (caught) {
+        setError(
+          caught instanceof Error ? caught.message : "更新会话失败",
+        );
+      }
+    },
+    [refreshSessions, userId],
+  );
 
   useEffect(() => {
     setActiveSessionId(null);
@@ -177,6 +198,82 @@ function ChatWorkspace() {
     activeAuthorRef.current = null;
   }, []);
 
+  const ensureTrace = useCallback(() => {
+    if (traceIdRef.current) return traceIdRef.current;
+    const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    traceIdRef.current = id;
+    setMessages((prev) => [
+      ...prev,
+      {
+        id,
+        role: "trace",
+        author: "system",
+        content: "",
+        streaming: true,
+        trace: [],
+      },
+    ]);
+    return id;
+  }, []);
+
+  const pushTrace = useCallback(
+    (step: TraceStep) => {
+      const id = ensureTrace();
+      setMessages((prev) =>
+        prev.map((message) =>
+          message.id === id
+            ? { ...message, trace: [...(message.trace ?? []), step] }
+            : message,
+        ),
+      );
+    },
+    [ensureTrace],
+  );
+
+  const finishTrace = useCallback(
+    (
+      callId: string,
+      name: string,
+      status: "done" | "error",
+      summary: string,
+    ) => {
+      const id = ensureTrace();
+      setMessages((prev) =>
+        prev.map((message) => {
+          if (message.id !== id) return message;
+          const steps = message.trace ?? [];
+          const index = steps.findIndex(
+            (step) =>
+              step.kind === "tool" &&
+              step.status === "running" &&
+              (callId ? step.id === callId : step.name === name),
+          );
+          if (index >= 0) {
+            const next = [...steps];
+            next[index] = { ...next[index], status, summary };
+            return { ...message, trace: next };
+          }
+          return {
+            ...message,
+            trace: [
+              ...steps,
+              {
+                id:
+                  callId ||
+                  `tool_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                kind: "tool",
+                name,
+                status,
+                summary,
+              },
+            ],
+          };
+        }),
+      );
+    },
+    [ensureTrace],
+  );
+
   const send = useCallback(
     async (raw?: string, explicitTarget?: string) => {
       const text = (raw ?? input).trim();
@@ -188,6 +285,7 @@ function ChatWorkspace() {
       setError(null);
       setStreaming(true);
       resetActiveAssistant();
+      traceIdRef.current = null;
       pendingUiRef.current = {};
       setHeaderAuthor(target ?? "counselor");
       // 自己发消息时总要看得到，哪怕之前翻到了上面
@@ -251,18 +349,42 @@ function ChatWorkspace() {
               }
               case "transfer": {
                 const to = String(event.to ?? "specialist");
-                const meta = agentMeta(to);
+                const from = String(event.from ?? "counselor");
                 resetActiveAssistant();
                 setHeaderAuthor(to);
-                setMessages((prev) => [
-                  ...prev,
-                  {
-                    id: `s_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-                    role: "system",
-                    author: "system",
-                    content: `已转接给 ${meta.name}`,
-                  },
-                ]);
+                pushTrace({
+                  id: `transfer_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  kind: "transfer",
+                  from,
+                  to,
+                  status: "done",
+                });
+                break;
+              }
+              case "tool_call": {
+                const name = String(event.name ?? "");
+                if (!name) break;
+                const callId = String(event.call_id ?? "");
+                pushTrace({
+                  id:
+                    callId ||
+                    `tool_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  kind: "tool",
+                  name,
+                  detail: String(event.detail ?? ""),
+                  status: "running",
+                });
+                break;
+              }
+              case "tool_result": {
+                const name = String(event.name ?? "");
+                if (!name) break;
+                finishTrace(
+                  String(event.call_id ?? ""),
+                  name,
+                  event.status === "error" ? "error" : "done",
+                  String(event.summary ?? ""),
+                );
                 break;
               }
               case "ui": {
@@ -289,9 +411,21 @@ function ChatWorkspace() {
         );
 
         setMessages((prev) =>
-          prev.map((message) =>
-            message.streaming ? { ...message, streaming: false } : message,
-          ),
+          prev.map((message) => {
+            if (!message.streaming) return message;
+            if (message.role === "trace") {
+              return {
+                ...message,
+                streaming: false,
+                trace: (message.trace ?? []).map((step) =>
+                  step.status === "running"
+                    ? { ...step, status: "done" as const }
+                    : step,
+                ),
+              };
+            }
+            return { ...message, streaming: false };
+          }),
         );
         flushPendingUi();
         await refreshSessions();
@@ -302,13 +436,26 @@ function ChatWorkspace() {
           );
         }
         setMessages((prev) =>
-          prev.map((message) =>
-            message.streaming ? { ...message, streaming: false } : message,
-          ),
+          prev.map((message) => {
+            if (!message.streaming) return message;
+            if (message.role === "trace") {
+              return {
+                ...message,
+                streaming: false,
+                trace: (message.trace ?? []).map((step) =>
+                  step.status === "running"
+                    ? { ...step, status: "done" as const }
+                    : step,
+                ),
+              };
+            }
+            return { ...message, streaming: false };
+          }),
         );
       } finally {
         setStreaming(false);
         resetActiveAssistant();
+        traceIdRef.current = null;
         abortRef.current = null;
       }
     },
@@ -317,8 +464,10 @@ function ChatWorkspace() {
       attemptId,
       continueWith,
       ensureAssistant,
+      finishTrace,
       flushPendingUi,
       input,
+      pushTrace,
       refreshSessions,
       resetActiveAssistant,
       streaming,
@@ -449,6 +598,10 @@ function ChatWorkspace() {
         activeSessionId={activeSessionId}
         onSelect={(id) => void selectSession(id)}
         onNew={newChat}
+        onTogglePin={(id, pinned) => void toggleSessionFlag(id, { pinned })}
+        onToggleArchive={(id, archived) =>
+          void toggleSessionFlag(id, { archived })
+        }
         settings={settings}
         open={sidebarOpen}
         onClose={() => setSidebarOpen(false)}

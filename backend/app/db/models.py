@@ -471,6 +471,20 @@ class Notification(Base):
     )
 
 
+class ChatSessionFlag(Base):
+    """侧栏会话的置顶/归档状态，与会话内容分开存。"""
+
+    __tablename__ = "chat_session_flags"
+
+    session_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), index=True)
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    archived: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
 class LlmUsage(Base):
     __tablename__ = "llm_usage"
 

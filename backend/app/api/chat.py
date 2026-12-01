@@ -9,9 +9,11 @@ from fastapi.responses import StreamingResponse
 from google.adk.agents.run_config import RunConfig, StreamingMode
 from google.genai import types
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from app.agents.factory import create_root_agent
 from app.config import get_settings
+from app.db.models import ChatSessionFlag
 from app.db.session import SessionLocal
 from app.schemas.settings import ROLE_KEYS, LlmSettings
 from app.services.adk_runtime import RootFirstRunner, get_session_service
@@ -41,6 +43,11 @@ class ChatRequest(BaseModel):
     continue_with: str | None = None
 
 
+class SessionFlagUpdate(BaseModel):
+    pinned: bool | None = None
+    archived: bool | None = None
+
+
 def _sse(payload: dict) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
@@ -53,6 +60,79 @@ def _event_text(event) -> str:
         for part in event.content.parts
         if getattr(part, "text", None) and not getattr(part, "thought", False)
     )
+
+
+# 工具参数只挑可展示的字段，避免把整段资料正文推到前端
+_TOOL_ARG_KEYS: dict[str, tuple[str, ...]] = {
+    "web_search": ("query",),
+    "read_web_page": ("url",),
+    "import_url": ("url",),
+    "search_materials": ("query",),
+    "search_knowledge": ("query",),
+    "find_skills": ("query",),
+    "get_skill_detail": ("skill_id_or_name",),
+    "load_module_skills": ("module",),
+    "get_skill_overview": ("subject", "module"),
+    "save_knowledge": ("title",),
+    "save_skill": ("name",),
+    "generate_exam": ("subject", "module", "question_count"),
+    "reindex_material": ("material_id",),
+    "list_materials": (),
+}
+
+
+def _short_text(value: object, limit: int = 120) -> str:
+    return str(value or "").strip().replace("\n", " ")[:limit]
+
+
+def _tool_detail(name: str, args: object) -> str:
+    if not isinstance(args, dict):
+        return ""
+    keys = _TOOL_ARG_KEYS.get(name)
+    if keys is None:
+        keys = tuple(
+            key
+            for key, value in args.items()
+            if isinstance(value, (str, int, float, bool))
+        )[:2]
+    parts = [
+        _short_text(args.get(key))
+        for key in keys
+        if args.get(key) not in (None, "", [])
+    ]
+    return " · ".join(part for part in parts if part)[:200]
+
+
+def _tool_summary(response: object) -> tuple[str, str]:
+    """把工具返回值压成一句给人看的结果。"""
+    if not isinstance(response, dict):
+        return "done", ""
+    raw_status = str(response.get("status") or "").lower()
+    status = "error" if raw_status in {"error", "unavailable"} else "done"
+    message = _short_text(response.get("message"), 160)
+    if message:
+        return status, message
+    for key, label in (
+        ("results", "条结果"),
+        ("materials", "份资料"),
+        ("skills", "个技能"),
+        ("questions", "道题"),
+        ("items", "条"),
+        ("hits", "条"),
+    ):
+        value = response.get(key)
+        if isinstance(value, list):
+            return status, f"返回 {len(value)} {label}"
+    total = response.get("total")
+    if isinstance(total, int):
+        return status, f"共 {total} 项"
+    if response.get("exam_id"):
+        count = response.get("question_count")
+        return status, f"已生成试卷{f'（{count} 题）' if count else ''}"
+    title = _short_text(response.get("title"), 80)
+    if title:
+        return status, title
+    return status, ""
 
 
 _CJK_RE = re.compile(r"[一-鿿]")
@@ -189,6 +269,7 @@ async def _stream_events(
 ) -> AsyncGenerator[str, None]:
     yield _sse({"type": "session", "session_id": session_id})
     streamed_authors: set[str] = set()
+    seen_calls: set[str] = set()
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     usage_by_author: dict[str, dict] = {}
     leading = _LeadingFilter()
@@ -207,6 +288,54 @@ async def _stream_events(
                 yield _sse(
                     {"type": "transfer", "from": event.author, "to": transfer}
                 )
+
+            # 把工具调用和结果也推给前端，页面显示成一条「执行过程」
+            parts = (event.content.parts if event.content else None) or []
+            for part in parts:
+                call = getattr(part, "function_call", None)
+                if call is not None and getattr(call, "name", ""):
+                    # 转接由专门的 transfer 事件展示，不再重复成工具调用
+                    if call.name == "transfer_to_agent":
+                        continue
+                    # 流式调用会先发 will_continue 的参数分片，等最后一次完整调用
+                    if getattr(call, "will_continue", False) or (
+                        getattr(call, "args", None) is None
+                        and getattr(call, "partial_args", None)
+                    ):
+                        continue
+                    call_id = str(getattr(call, "id", "") or "")
+                    detail = _tool_detail(
+                        call.name, getattr(call, "args", None)
+                    )
+                    key = call_id or f"{event.author}:{call.name}:{detail}"
+                    if key not in seen_calls:
+                        seen_calls.add(key)
+                        yield _sse(
+                            {
+                                "type": "tool_call",
+                                "author": event.author,
+                                "name": call.name,
+                                "detail": detail,
+                                "call_id": call_id,
+                            }
+                        )
+                result = getattr(part, "function_response", None)
+                if result is not None and getattr(result, "name", ""):
+                    if result.name == "transfer_to_agent":
+                        continue
+                    status, summary = _tool_summary(
+                        getattr(result, "response", None)
+                    )
+                    yield _sse(
+                        {
+                            "type": "tool_result",
+                            "author": event.author,
+                            "name": result.name,
+                            "status": status,
+                            "summary": summary,
+                            "call_id": str(getattr(result, "id", "") or ""),
+                        }
+                    )
 
             text = _event_text(event)
             if text:
@@ -303,6 +432,7 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
 
     session_id = req.session_id or f"s_{uuid.uuid4().hex}"
     session_service = get_session_service()
+    await _unarchive_session(user_id, session_id)
 
     try:
         await _ensure_session(
@@ -338,20 +468,98 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
     )
 
 
+def _session_sort_key(item: dict) -> tuple[int, float]:
+    updated = item.get("updated_at") or 0
+    try:
+        stamp = float(updated)
+    except (TypeError, ValueError):
+        stamp = 0.0
+    return (0 if item.get("pinned") else 1, -stamp)
+
+
 @router.get("/sessions")
-async def list_sessions(user_id: str = Query("local-user")) -> list[dict]:
+async def list_sessions(
+    user_id: str = Query("local-user"),
+    include_archived: bool = Query(False),
+) -> list[dict]:
     service = get_session_service()
     response = await service.list_sessions(app_name=APP_NAME, user_id=user_id)
-    sessions = [
-        {
-            "id": session.id,
-            "title": (session.state or {}).get("title") or "新会话",
-            "updated_at": session.last_update_time,
+    async with SessionLocal() as db:
+        flags = {
+            row.session_id: row
+            for row in (
+                await db.execute(
+                    select(ChatSessionFlag).where(
+                        ChatSessionFlag.user_id == user_id
+                    )
+                )
+            ).scalars()
         }
-        for session in (response.sessions or [])
-    ]
-    sessions.sort(key=lambda item: item.get("updated_at") or 0, reverse=True)
+    sessions = []
+    for session in (response.sessions or []):
+        flag = flags.get(session.id)
+        archived = bool(flag and flag.archived)
+        if archived and not include_archived:
+            continue
+        sessions.append(
+            {
+                "id": session.id,
+                "title": (session.state or {}).get("title") or "新会话",
+                "updated_at": session.last_update_time,
+                "pinned": bool(flag and flag.pinned and not archived),
+                "archived": archived,
+            }
+        )
+    sessions.sort(key=_session_sort_key)
     return sessions
+
+
+@router.patch("/sessions/{session_id}")
+async def update_session_flags(
+    session_id: str,
+    payload: SessionFlagUpdate,
+    user_id: str = Query("local-user"),
+) -> dict:
+    service = get_session_service()
+    session = await service.get_session(
+        app_name=APP_NAME, user_id=user_id, session_id=session_id
+    )
+    if session is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    async with SessionLocal() as db:
+        row = await db.get(ChatSessionFlag, session_id)
+        if row is None:
+            row = ChatSessionFlag(session_id=session_id, user_id=user_id)
+            db.add(row)
+        elif row.user_id != user_id:
+            raise HTTPException(status_code=403, detail="无权操作该会话")
+        if payload.archived is not None:
+            row.archived = payload.archived
+            if payload.archived:
+                row.pinned = False
+        if payload.pinned is not None:
+            row.pinned = payload.pinned
+            if payload.pinned:
+                row.archived = False
+        await db.commit()
+        return {
+            "session_id": session_id,
+            "pinned": row.pinned,
+            "archived": row.archived,
+        }
+
+
+async def _unarchive_session(user_id: str, session_id: str) -> None:
+    """继续聊一个已归档的会话时，自动把它放回最近对话。"""
+    try:
+        async with SessionLocal() as db:
+            row = await db.get(ChatSessionFlag, session_id)
+            if row is not None and row.user_id == user_id and row.archived:
+                row.archived = False
+                await db.commit()
+    except Exception:
+        logger.warning("failed to clear archived flag", exc_info=True)
 
 
 @router.get("/sessions/{session_id}/messages")

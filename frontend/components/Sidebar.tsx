@@ -1,11 +1,17 @@
 "use client";
 
 import {
+  Archive,
+  ArchiveRestore,
   BarChart3,
+  ChevronDown,
   FileText,
   Library,
   Map as MapIcon,
   MessageSquare,
+  MoreHorizontal,
+  Pin,
+  PinOff,
   Plus,
   Settings,
   ListChecks,
@@ -14,6 +20,7 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
 
 import type { SessionSummary, SettingsBundle } from "@/lib/types";
 import { cn, formatRelative } from "@/lib/utils";
@@ -23,6 +30,8 @@ type SidebarProps = {
   activeSessionId: string | null;
   onSelect: (id: string) => void;
   onNew: () => void;
+  onTogglePin: (id: string, pinned: boolean) => void;
+  onToggleArchive: (id: string, archived: boolean) => void;
   settings: SettingsBundle | null;
   open: boolean;
   onClose: () => void;
@@ -33,11 +42,40 @@ export function Sidebar({
   activeSessionId,
   onSelect,
   onNew,
+  onTogglePin,
+  onToggleArchive,
   settings,
   open,
   onClose,
 }: SidebarProps) {
   const profile = settings?.profile;
+  const [menuId, setMenuId] = useState<string | null>(null);
+  const [showArchived, setShowArchived] = useState(false);
+  const archivedRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (showArchived) {
+      archivedRef.current?.scrollIntoView({
+        block: "nearest",
+        behavior: "smooth",
+      });
+    }
+  }, [showArchived]);
+
+  const activeSessions = sessions.filter((session) => !session.archived);
+  const archivedSessions = sessions.filter((session) => session.archived);
+
+  const rowProps = {
+    activeSessionId,
+    menuId,
+    onMenu: setMenuId,
+    onSelect: (id: string) => {
+      setMenuId(null);
+      onSelect(id);
+    },
+    onTogglePin,
+    onToggleArchive,
+  };
 
   return (
     <>
@@ -153,45 +191,52 @@ export function Sidebar({
           <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#8a8475]">
             最近对话
           </span>
-          <span className="text-[10px] text-[#a59d90]">{sessions.length}</span>
+          <span className="text-[10px] text-[#a59d90]">
+            {activeSessions.length}
+          </span>
         </div>
 
         <div className="scrollbar-thin mt-2 flex-1 overflow-y-auto px-3 pb-3">
-          {sessions.length === 0 ? (
+          {activeSessions.length === 0 ? (
             <div className="rounded-xl border border-dashed border-[#d8d0c4] px-3 py-4 text-xs leading-5 text-[#8a8475]">
-              还没有对话。问辅导员一个问题，从这里开始。
+              {sessions.length === 0
+                ? "还没有对话。问辅导员一个问题，从这里开始。"
+                : "没有进行中的对话，归档的在下面。"}
             </div>
           ) : (
-            sessions.map((session) => (
+            activeSessions.map((session) => (
+              <SessionRow key={session.id} session={session} {...rowProps} />
+            ))
+          )}
+
+          {archivedSessions.length > 0 && (
+            <div
+              ref={archivedRef}
+              className="mt-2 border-t border-[#e2dbcf] pt-2"
+            >
               <button
-                key={session.id}
                 type="button"
-                onClick={() => onSelect(session.id)}
-                className={cn(
-                  "mb-1 flex w-full items-start gap-2 rounded-lg px-3 py-2 text-left transition",
-                  session.id === activeSessionId
-                    ? "bg-paper shadow-sm"
-                    : "hover:bg-[#e7e1d6]",
-                )}
+                onClick={() => setShowArchived((prev) => !prev)}
+                className="flex w-full items-center gap-1.5 rounded-lg px-3 py-2 text-[10px] text-[#8a8475] transition hover:bg-[#e7e1d6]"
               >
-                <MessageSquare
+                <Archive className="h-3 w-3" />
+                已归档 {archivedSessions.length}
+                <ChevronDown
                   className={cn(
-                    "mt-0.5 h-3.5 w-3.5 shrink-0",
-                    session.id === activeSessionId
-                      ? "text-accent"
-                      : "text-[#a59d90]",
+                    "ml-auto h-3 w-3 transition",
+                    showArchived && "rotate-180",
                   )}
                 />
-                <span className="min-w-0 flex-1">
-                  <span className="block truncate text-xs font-medium text-ink">
-                    {session.title || "新会话"}
-                  </span>
-                  <span className="mt-0.5 block text-[10px] text-[#8a8475]">
-                    {formatRelative(session.updated_at) || "刚刚"}
-                  </span>
-                </span>
               </button>
-            ))
+              {showArchived &&
+                archivedSessions.map((session) => (
+                  <SessionRow
+                    key={session.id}
+                    session={session}
+                    {...rowProps}
+                  />
+                ))}
+            </div>
           )}
         </div>
 
@@ -247,6 +292,116 @@ function NavItem({
         <span className="rounded-full bg-[#e7e1d6] px-1.5 py-0.5 text-[9px] text-[#8a8475]">
           {badge}
         </span>
+      )}
+    </div>
+  );
+}
+
+function SessionRow({
+  session,
+  activeSessionId,
+  menuId,
+  onMenu,
+  onSelect,
+  onTogglePin,
+  onToggleArchive,
+}: {
+  session: SessionSummary;
+  activeSessionId: string | null;
+  menuId: string | null;
+  onMenu: (id: string | null) => void;
+  onSelect: (id: string) => void;
+  onTogglePin: (id: string, pinned: boolean) => void;
+  onToggleArchive: (id: string, archived: boolean) => void;
+}) {
+  const active = session.id === activeSessionId;
+  const open = menuId === session.id;
+
+  return (
+    <div className="group relative mb-1">
+      <button
+        type="button"
+        onClick={() => onSelect(session.id)}
+        className={cn(
+          "flex w-full items-start gap-2 rounded-lg px-3 py-2 pr-8 text-left transition",
+          active ? "bg-paper shadow-sm" : "hover:bg-[#e7e1d6]",
+        )}
+      >
+        {session.pinned ? (
+          <Pin
+            className={cn(
+              "mt-0.5 h-3.5 w-3.5 shrink-0",
+              active ? "text-accent" : "text-[#b08244]",
+            )}
+          />
+        ) : (
+          <MessageSquare
+            className={cn(
+              "mt-0.5 h-3.5 w-3.5 shrink-0",
+              active ? "text-accent" : "text-[#a59d90]",
+            )}
+          />
+        )}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-xs font-medium text-ink">
+            {session.title || "新会话"}
+          </span>
+          <span className="mt-0.5 block text-[10px] text-[#8a8475]">
+            {formatRelative(session.updated_at) || "刚刚"}
+          </span>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        aria-label="会话操作"
+        onClick={(event) => {
+          event.stopPropagation();
+          onMenu(open ? null : session.id);
+        }}
+        className="absolute right-1 top-1.5 flex h-6 w-6 items-center justify-center rounded-md text-[#a59d90] transition hover:bg-[#e7e1d6] hover:text-ink lg:opacity-0 lg:group-hover:opacity-100"
+      >
+        <MoreHorizontal className="h-3.5 w-3.5" />
+      </button>
+
+      {open && (
+        <>
+          <div className="fixed inset-0 z-10" onClick={() => onMenu(null)} />
+          <div className="absolute right-1 top-8 z-20 w-28 overflow-hidden rounded-lg border border-line bg-paper py-1 shadow-xl">
+            {!session.archived && (
+              <button
+                type="button"
+                onClick={() => {
+                  onTogglePin(session.id, !session.pinned);
+                  onMenu(null);
+                }}
+                className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11px] text-[#5f5a4d] transition hover:bg-[#f3eee4]"
+              >
+                {session.pinned ? (
+                  <PinOff className="h-3 w-3" />
+                ) : (
+                  <Pin className="h-3 w-3" />
+                )}
+                {session.pinned ? "取消置顶" : "置顶"}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                onToggleArchive(session.id, !session.archived);
+                onMenu(null);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11px] text-[#5f5a4d] transition hover:bg-[#f3eee4]"
+            >
+              {session.archived ? (
+                <ArchiveRestore className="h-3 w-3" />
+              ) : (
+                <Archive className="h-3 w-3" />
+              )}
+              {session.archived ? "取消归档" : "归档"}
+            </button>
+          </div>
+        </>
       )}
     </div>
   );

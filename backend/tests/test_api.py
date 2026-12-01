@@ -105,6 +105,74 @@ def test_chat_transfers_to_supervisor() -> None:
         assert '"type": "done"' in body
 
 
+def test_session_pin_and_archive() -> None:
+    user = "pytest-flags"
+    session_id = "sess-flags-1"
+    with TestClient(app) as client:
+        with client.stream(
+            "POST",
+            "/api/chat/stream",
+            json={"message": "你好", "user_id": user, "session_id": session_id},
+        ) as response:
+            assert response.status_code == 200
+            list(response.iter_lines())
+
+        sessions = client.get(
+            "/api/chat/sessions", params={"user_id": user}
+        ).json()
+        assert len(sessions) == 1
+        assert sessions[0]["pinned"] is False
+        assert sessions[0]["archived"] is False
+
+        pinned = client.patch(
+            f"/api/chat/sessions/{session_id}",
+            params={"user_id": user},
+            json={"pinned": True},
+        )
+        assert pinned.status_code == 200
+        assert pinned.json()["pinned"] is True
+        sessions = client.get(
+            "/api/chat/sessions", params={"user_id": user}
+        ).json()
+        assert sessions[0]["pinned"] is True
+
+        archived = client.patch(
+            f"/api/chat/sessions/{session_id}",
+            params={"user_id": user},
+            json={"archived": True},
+        )
+        assert archived.status_code == 200
+        assert archived.json()["archived"] is True
+        assert archived.json()["pinned"] is False
+
+        # 默认列表不返回归档会话
+        assert (
+            client.get("/api/chat/sessions", params={"user_id": user}).json()
+            == []
+        )
+        archived_list = client.get(
+            "/api/chat/sessions",
+            params={"user_id": user, "include_archived": True},
+        ).json()
+        assert archived_list[0]["archived"] is True
+
+        # 继续聊会自动取消归档
+        with client.stream(
+            "POST",
+            "/api/chat/stream",
+            json={
+                "message": "再说一句",
+                "user_id": user,
+                "session_id": session_id,
+            },
+        ) as response:
+            list(response.iter_lines())
+        sessions = client.get(
+            "/api/chat/sessions", params={"user_id": user}
+        ).json()
+        assert sessions[0]["archived"] is False
+
+
 def test_ingest_sample_and_search() -> None:
     with TestClient(app) as client:
         material = _seed_sample(client)

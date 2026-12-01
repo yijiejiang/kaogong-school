@@ -7,6 +7,7 @@ import { agentMeta } from "@/lib/agents";
 import type { ChatMessage } from "@/lib/types";
 
 import { ExamCard } from "./ExamCard";
+import { AgentTrace } from "./AgentTrace";
 import { Markdown } from "./Markdown";
 import { MaterialCard } from "./MaterialCard";
 
@@ -30,6 +31,17 @@ export function MessageBubble({
       setCopied(false);
     }
   };
+
+  if (message.role === "trace") {
+    return (
+      <div className="pl-11">
+        <AgentTrace
+          steps={message.trace ?? []}
+          running={Boolean(message.streaming)}
+        />
+      </div>
+    );
+  }
 
   if (message.role === "system") {
     return (

@@ -158,6 +158,45 @@ struct SettingsPayload: Encodable {
 struct SessionSummary: Decodable, Identifiable {
     let id: String
     let title: String
+    let pinned: Bool
+    let archived: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case title
+        case pinned
+        case archived
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        title = (try? container.decode(String.self, forKey: .title)) ?? "新会话"
+        pinned = (try? container.decode(Bool.self, forKey: .pinned)) ?? false
+        archived = (try? container.decode(Bool.self, forKey: .archived)) ?? false
+    }
+}
+
+struct TraceStep: Identifiable, Equatable {
+    enum Kind: String {
+        case transfer
+        case tool
+    }
+
+    enum Status: String {
+        case running
+        case done
+        case error
+    }
+
+    let id: String
+    let kind: Kind
+    var name: String = ""
+    var detail: String = ""
+    var summary: String = ""
+    var status: Status = .running
+    var from: String = ""
+    var to: String = ""
 }
 
 struct ChatMessage: Identifiable, Equatable {
@@ -165,6 +204,7 @@ struct ChatMessage: Identifiable, Equatable {
         case user
         case assistant
         case system
+        case trace
     }
 
     var id = UUID().uuidString
@@ -173,6 +213,7 @@ struct ChatMessage: Identifiable, Equatable {
     var content: String
     var streaming = false
     var ui: UIComponent?
+    var trace: [TraceStep] = []
 }
 
 struct ChatEvent: Decodable {
@@ -180,7 +221,13 @@ struct ChatEvent: Decodable {
     let text: String?
     let author: String?
     let sessionId: String?
+    let from: String?
     let to: String?
+    let name: String?
+    let detail: String?
+    let callId: String?
+    let status: String?
+    let summary: String?
     let message: String?
     let component: UIComponent?
 
@@ -189,7 +236,13 @@ struct ChatEvent: Decodable {
         case text
         case author
         case sessionId = "session_id"
+        case from
         case to
+        case name
+        case detail
+        case callId = "call_id"
+        case status
+        case summary
         case message
         case component
     }
