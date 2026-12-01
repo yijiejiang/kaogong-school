@@ -69,7 +69,7 @@ export default function ExamsPage() {
         fetchExams(),
         fetchAttempts(userId),
       ]);
-      setExams(examList);
+      setExams(examList.filter((exam) => exam.source !== "paper"));
       setAttempts(attemptList);
     } catch (error) {
       setNotice({

@@ -24,6 +24,7 @@ class ExamQuestionOut(BaseModel):
     score: float
     knowledge_point_id: str = ""
     knowledge_point_name: str = ""
+    image_url: str = ""
 
 
 class ExamOut(BaseModel):
@@ -36,6 +37,7 @@ class ExamOut(BaseModel):
     difficulty: str
     ai_generated: int = 0
     warning: str = ""
+    source: str = "generated"
     created_at: str
 
 
@@ -77,6 +79,7 @@ class QuestionFeedback(BaseModel):
     score: float
     max_score: float
     explanation: str = ""
+    image_url: str = ""
     knowledge_point_id: str = ""
     knowledge_point_name: str = ""
     rubric: list[dict] = Field(default_factory=list)

@@ -80,6 +80,17 @@ QUESTION_COLUMNS = {
     "skill_name": "VARCHAR(128) NOT NULL DEFAULT ''",
     "tags_json": "TEXT NOT NULL DEFAULT '[]'",
     "material_id": "VARCHAR(36) NOT NULL DEFAULT ''",
+    "image_path": "VARCHAR(512) NOT NULL DEFAULT ''",
+    "content_hash": "VARCHAR(64) NOT NULL DEFAULT ''",
+    "paper_id": "VARCHAR(36) NOT NULL DEFAULT ''",
+}
+
+EXAM_COLUMNS = {
+    "source": "VARCHAR(16) NOT NULL DEFAULT 'generated'",
+}
+
+PAPER_QUESTION_COLUMNS = {
+    "comment": "TEXT NOT NULL DEFAULT ''",
 }
 
 USAGE_COLUMNS = {
@@ -103,6 +114,8 @@ _TABLE_COLUMNS = {
     "knowledge_units": KNOWLEDGE_UNIT_COLUMNS,
     "skills": SKILL_COLUMNS,
     "questions": QUESTION_COLUMNS,
+    "exams": EXAM_COLUMNS,
+    "paper_questions": PAPER_QUESTION_COLUMNS,
     "llm_usage": USAGE_COLUMNS,
     "notifications": NOTIFICATION_COLUMNS,
     "materials": MATERIAL_COLUMNS,

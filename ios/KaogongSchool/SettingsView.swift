@@ -22,6 +22,10 @@ struct SettingsView: View {
     @State private var asrApiBase = ""
     @State private var asrApiKey = ""
     @State private var asrKeySet = false
+    @State private var visionModel = ""
+    @State private var visionApiBase = ""
+    @State private var visionApiKey = ""
+    @State private var visionKeySet = false
     @State private var deepseekApiBase = ""
     @State private var deepseekApiKey = ""
     @State private var deepseekKeySet = false
@@ -243,6 +247,20 @@ struct SettingsView: View {
                         asrKeySet ? "语音 Key 已配置" : "语音转写 API Key（可选）",
                         text: $asrApiKey
                     )
+                    TextField("多模态模型（纸卷批改，可选）", text: $visionModel)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    TextField("多模态 Base URL（可选）", text: $visionApiBase)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    SecureField(
+                        visionKeySet ? "多模态 Key 已配置" : "多模态 API Key（可选）",
+                        text: $visionApiKey
+                    )
+                    Text("纸卷批改需要一个支持图片输入的模型，例如 deepseek-flash 或 gpt-4o。")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
                     TextField("DeepSeek 官方 Base URL（可选）", text: $deepseekApiBase)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -358,6 +376,10 @@ struct SettingsView: View {
             asrApiBase = bundle.llm.asrApiBase
             asrApiKey = ""
             asrKeySet = bundle.llm.asrApiKeySet
+            visionModel = bundle.llm.visionModel
+            visionApiBase = bundle.llm.visionApiBase
+            visionApiKey = ""
+            visionKeySet = bundle.llm.visionApiKeySet
             deepseekApiBase = bundle.llm.deepseekApiBase
             deepseekApiKey = ""
             deepseekKeySet = bundle.llm.deepseekApiKeySet
@@ -433,6 +455,9 @@ struct SettingsView: View {
                     asrModel: asrModel,
                     asrApiBase: asrApiBase,
                     asrApiKey: asrApiKey,
+                    visionModel: visionModel,
+                    visionApiBase: visionApiBase,
+                    visionApiKey: visionApiKey,
                     deepseekApiBase: deepseekApiBase,
                     deepseekApiKey: deepseekApiKey,
                     inputPricePerM: inputPrice,

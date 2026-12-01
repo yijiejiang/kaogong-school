@@ -240,6 +240,11 @@ class Question(Base):
     # 细化标签，例如 牛吃草 / 概率 / 新闻类 / 说理类
     tags_json: Mapped[str] = mapped_column(Text, default="[]")
     material_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    # 纸卷批改抽出的题目原图
+    image_path: Mapped[str] = mapped_column(String(512), default="")
+    # 题干指纹，用来跨资料/纸卷去重
+    content_hash: Mapped[str] = mapped_column(String(64), default="", index=True)
+    paper_id: Mapped[str] = mapped_column(String(36), default="", index=True)
     quality_status: Mapped[str] = mapped_column(String(16), default="approved")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow
@@ -259,6 +264,8 @@ class Exam(Base):
     config_json: Mapped[str] = mapped_column(Text, default="{}")
     blueprint_json: Mapped[str] = mapped_column(Text, default="{}")
     status: Mapped[str] = mapped_column(String(16), default="ready")
+    # generated=App 组卷，paper=纸质卷批改
+    source: Mapped[str] = mapped_column(String(16), default="generated")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow
     )
@@ -294,6 +301,91 @@ class Attempt(Base):
     score: Mapped[float] = mapped_column(Float, default=0.0)
     total_score: Mapped[float] = mapped_column(Float, default=0.0)
     report_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class PaperGrading(Base):
+    __tablename__ = "paper_gradings"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), default="local-user", index=True)
+    title: Mapped[str] = mapped_column(String(255), default="")
+    subject: Mapped[str] = mapped_column(String(32), default="行测")
+    module: Mapped[str] = mapped_column(String(64), default="")
+    duration_minutes: Mapped[int] = mapped_column(Integer, default=0)
+    # draft|processing|needs_review|committing|committed|failed
+    status: Mapped[str] = mapped_column(String(16), default="draft", index=True)
+    progress: Mapped[float] = mapped_column(Float, default=0.0)
+    message: Mapped[str] = mapped_column(String(255), default="")
+    model: Mapped[str] = mapped_column(String(128), default="")
+    error: Mapped[str] = mapped_column(Text, default="")
+    result_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class PaperPage(Base):
+    __tablename__ = "paper_pages"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    paper_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("paper_gradings.id", ondelete="CASCADE"), index=True
+    )
+    order_index: Mapped[int] = mapped_column(Integer, default=0)
+    original_path: Mapped[str] = mapped_column(String(512), default="")
+    processed_path: Mapped[str] = mapped_column(String(512), default="")
+    width: Mapped[int] = mapped_column(Integer, default=0)
+    height: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    raw_json: Mapped[str] = mapped_column(Text, default="{}")
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow
+    )
+
+
+class PaperQuestion(Base):
+    __tablename__ = "paper_questions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    paper_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("paper_gradings.id", ondelete="CASCADE"), index=True
+    )
+    page_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    order_index: Mapped[int] = mapped_column(Integer, default=0)
+    number: Mapped[str] = mapped_column(String(32), default="")
+    type: Mapped[str] = mapped_column(String(16), default="single")
+    stem: Mapped[str] = mapped_column(Text, default="")
+    options_json: Mapped[str] = mapped_column(Text, default="[]")
+    student_answer_json: Mapped[str] = mapped_column(Text, default="{}")
+    correct_answer_json: Mapped[str] = mapped_column(Text, default="{}")
+    rubric_json: Mapped[str] = mapped_column(Text, default="[]")
+    score: Mapped[float] = mapped_column(Float, default=0.0)
+    max_score: Mapped[float] = mapped_column(Float, default=0.0)
+    comment: Mapped[str] = mapped_column(Text, default="")
+    confidence: Mapped[float] = mapped_column(Float, default=0.0)
+    warnings_json: Mapped[str] = mapped_column(Text, default="[]")
+    bbox_json: Mapped[str] = mapped_column(Text, default="[]")
+    has_figure: Mapped[bool] = mapped_column(Boolean, default=False)
+    crop_path: Mapped[str] = mapped_column(String(512), default="")
+    knowledge_point_id: Mapped[str] = mapped_column(String(64), default="")
+    knowledge_point_name: Mapped[str] = mapped_column(String(128), default="")
+    kp_candidates_json: Mapped[str] = mapped_column(Text, default="[]")
+    module: Mapped[str] = mapped_column(String(64), default="")
+    tags_json: Mapped[str] = mapped_column(Text, default="[]")
+    included: Mapped[bool] = mapped_column(Boolean, default=True)
+    # extracted|edited|committed|skipped
+    status: Mapped[str] = mapped_column(String(16), default="extracted")
+    question_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow
     )

@@ -14,7 +14,12 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { saveAttemptAnswers, startAttempt, submitAttempt } from "@/lib/api";
+import {
+  API_BASE,
+  saveAttemptAnswers,
+  startAttempt,
+  submitAttempt,
+} from "@/lib/api";
 import type { AnswerItem, ExamQuestion, ExamTake } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -307,6 +312,14 @@ export default function ExamPage() {
               <h1 className="mt-5 whitespace-pre-wrap text-base font-medium leading-7 text-ink">
                 {currentQuestion.stem}
               </h1>
+              {currentQuestion.image_url && (
+                /* eslint-disable-next-line @next/next/no-img-element */
+                <img
+                  src={`${API_BASE}${currentQuestion.image_url}`}
+                  alt="题目原图"
+                  className="mt-3 max-h-[420px] w-full rounded-xl border border-line bg-white object-contain"
+                />
+              )}
 
               <div className="mt-6">
                 {currentQuestion.type === "short" ? (

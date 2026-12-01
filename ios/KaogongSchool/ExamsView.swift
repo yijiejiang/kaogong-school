@@ -25,6 +25,27 @@ struct ExamsView: View {
         NavigationStack(path: $path) {
             List {
                 Section {
+                    NavigationLink {
+                        PaperGradingView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: "doc.viewfinder")
+                                .font(.title2)
+                                .foregroundStyle(Theme.accent)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("纸质试卷批改")
+                                    .font(.subheadline.bold())
+                                Text("拍做完的纸卷，识别题目、批改并同步学情")
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.muted)
+                            }
+                            Spacer()
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
+                Section {
                     HStack(spacing: 10) {
                         examStat("试卷", "\(exams.count)")
                         examStat("已批改", "\(graded.count)")
@@ -115,7 +136,7 @@ struct ExamsView: View {
         do {
             async let examTask = APIClient.shared.exams()
             async let attemptTask = APIClient.shared.attempts()
-            exams = try await examTask
+            exams = try await examTask.filter { $0.source != "paper" }
             attempts = try await attemptTask
             error = nil
         } catch {
@@ -598,6 +619,17 @@ private struct ExamPlayerView: View {
             Text(question.stem)
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
+            if let path = question.imageURL,
+               let url = APIClient.shared.frameURL(path) {
+                AsyncImage(url: url) { image in
+                    image.resizable().scaledToFit()
+                } placeholder: {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Theme.line.opacity(0.3))
+                        .frame(height: 160)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
 
             if question.type == "short" {
                 TextEditor(text: binding(for: question.id))
@@ -926,6 +958,17 @@ struct ReportView: View {
             Text(feedback.stem)
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
+            if let path = feedback.imageURL,
+               let url = APIClient.shared.frameURL(path) {
+                AsyncImage(url: url) { image in
+                    image.resizable().scaledToFit()
+                } placeholder: {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Theme.line.opacity(0.3))
+                        .frame(height: 160)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
 
             if feedback.type == "short" {
                 answerBlock("你的答案", feedback.userAnswer?.display ?? "未作答", correct)

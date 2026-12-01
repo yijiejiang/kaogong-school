@@ -16,6 +16,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import {
+  API_BASE,
   deleteQuestion,
   extractQuestions,
   fetchExtractJob,
@@ -415,6 +416,15 @@ function QuestionCard({
           <p className="line-clamp-2 text-xs leading-5 text-[#3f3a32]">
             {question.stem}
           </p>
+          {question.image_url && (
+            /* eslint-disable-next-line @next/next/no-img-element */
+            <img
+              src={`${API_BASE}${question.image_url}`}
+              alt="题目原图"
+              loading="lazy"
+              className="mt-2 max-h-40 rounded-lg border border-line bg-white object-contain"
+            />
+          )}
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             {question.tags.map((item) => (
               <span
@@ -542,6 +552,15 @@ function EditDrawer({
         <p className="mt-2 line-clamp-3 text-[11px] leading-5 text-[#6b6459]">
           {question.stem}
         </p>
+        {question.image_url && (
+          /* eslint-disable-next-line @next/next/no-img-element */
+          <img
+            src={`${API_BASE}${question.image_url}`}
+            alt="题目原图"
+            loading="lazy"
+            className="mt-2 max-h-64 w-full rounded-lg border border-line bg-white object-contain"
+          />
+        )}
 
         <label className="mt-4 block">
           <span className="mb-1 block text-xs font-medium">模块</span>

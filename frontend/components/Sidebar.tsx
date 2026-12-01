@@ -13,6 +13,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  ScanLine,
   Settings,
   ListChecks,
   Sparkles,
@@ -135,6 +136,13 @@ export function Sidebar({
           >
             <FileText className="h-4 w-4" />
             考试中心
+          </Link>
+          <Link
+            href="/paper"
+            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#5f5a4d] transition hover:bg-[#e7e1d6]"
+          >
+            <ScanLine className="h-4 w-4" />
+            纸质批改
           </Link>
           <Link
             href="/library"

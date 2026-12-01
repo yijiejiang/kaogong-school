@@ -2285,3 +2285,140 @@ def test_evidence_accepts_wrong_page_but_real_quote() -> None:
         {"page": 3, "quote": "这句原文整份资料里都没有"}, pages, allowed_pages={3, 7}
     )
     assert not bad.ok
+
+
+def _paper_vision_payload() -> dict:
+    return {
+        "page_warnings": [],
+        "questions": [
+            {
+                "number": "1",
+                "type": "single",
+                "stem": "1+1 等于几？",
+                "options": [
+                    {"key": "A", "text": "1"},
+                    {"key": "B", "text": "2"},
+                ],
+                "student_answer": {"value": "B", "confidence": 0.9},
+                "correct_answer": {"value": "B"},
+                "score": 3,
+                "max_score": 3,
+                "confidence": 0.95,
+                "bbox": [0.1, 0.1, 0.9, 0.3],
+                "comment": "回答正确。",
+                "tags": ["算术"],
+            },
+            {
+                "number": "2",
+                "type": "short",
+                "stem": "简述加法交换律。",
+                "student_answer": {"text": "a+b=b+a"},
+                "correct_answer": {"reference": "a+b=b+a"},
+                "rubric": [
+                    {"point": "写出交换律", "keywords": ["a+b"], "score": 8}
+                ],
+                "score": 6,
+                "max_score": 8,
+                "confidence": 0.8,
+                "bbox": [0.1, 0.4, 0.9, 0.7],
+                "comment": "要点基本完整。",
+            },
+        ],
+    }
+
+
+def test_paper_grading_flow(tmp_path, monkeypatch) -> None:
+    from PIL import Image
+
+    from app.services import paper_grading
+    from app.services.vision import VisionResult
+
+    async def fake_vision_json(*args, **kwargs):
+        return VisionResult(payload=_paper_vision_payload(), model="mock-vision")
+
+    monkeypatch.setattr(paper_grading, "vision_json", fake_vision_json)
+    monkeypatch.setattr(paper_grading, "vision_configured", lambda llm: True)
+
+    image_path = tmp_path / "paper.jpg"
+    Image.new("RGB", (900, 1200), "white").save(image_path)
+
+    user = "pytest-paper"
+    with TestClient(app) as client:
+        paper = client.post(
+            "/api/paper-gradings",
+            json={
+                "user_id": user,
+                "title": "纸卷测试",
+                "subject": "行测",
+                "module": "数量关系",
+                "duration_minutes": 20,
+            },
+        ).json()
+        with image_path.open("rb") as handle:
+            upload = client.post(
+                f"/api/paper-gradings/{paper['id']}/pages",
+                files={"file": ("paper.jpg", handle, "image/jpeg")},
+                data={"order_index": "1"},
+                params={"user_id": user},
+            )
+        assert upload.status_code == 200, upload.text
+        assert client.post(
+            f"/api/paper-gradings/{paper['id']}/process",
+            params={"user_id": user},
+        ).status_code == 200
+
+        payload: dict = {}
+        for _ in range(200):
+            payload = client.get(
+                f"/api/paper-gradings/{paper['id']}",
+                params={"user_id": user},
+            ).json()
+            if payload.get("status") in {"needs_review", "failed"}:
+                break
+            time.sleep(0.2)
+        assert payload.get("status") == "needs_review", payload
+        questions = payload["questions"]
+        assert len(questions) == 2
+        assert questions[0]["crop_url"]
+
+        for question in questions:
+            response = client.patch(
+                f"/api/paper-gradings/{paper['id']}/questions/{question['id']}",
+                params={"user_id": user},
+                json={"knowledge_point_id": "xingce-shuliang-yunsuan"},
+            )
+            assert response.status_code == 200, response.text
+
+        commit = client.post(
+            f"/api/paper-gradings/{paper['id']}/commit",
+            params={"user_id": user},
+        )
+        assert commit.status_code == 200, commit.text
+        for _ in range(200):
+            payload = client.get(
+                f"/api/paper-gradings/{paper['id']}",
+                params={"user_id": user},
+            ).json()
+            if payload.get("status") in {"committed", "failed"}:
+                break
+            time.sleep(0.2)
+        assert payload.get("status") == "committed", payload
+        result = payload["result"]
+        assert result["exam_id"] and result["attempt_id"]
+
+        report = client.get(
+            f"/api/attempts/{result['attempt_id']}/report"
+        ).json()
+        assert report["score"] == 9.0
+        assert report["total_score"] == 11.0
+        assert all(item["image_url"] for item in report["questions"])
+
+        bank = client.get("/api/questions", params={"search": "1+1"}).json()
+        assert any(
+            item["source"] == "paper" and item["image_url"] for item in bank
+        )
+
+        overview = client.get(
+            "/api/analytics/overview", params={"user_id": user}
+        ).json()
+        assert overview["stats"]["attempts"] >= 1

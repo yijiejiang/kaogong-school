@@ -20,6 +20,7 @@ ROLE_LABELS = {
     "knowledge": "知识点整理",
     "grader": "改卷老师",
     "tutor": "问答老师",
+    "paper": "纸卷批改",
 }
 
 
@@ -53,6 +54,9 @@ class LlmSettings(BaseModel):
     asr_model: str = ""
     asr_api_base: str = ""
     asr_api_key: str = ""
+    vision_model: str = ""
+    vision_api_base: str = ""
+    vision_api_key: str = ""
     deepseek_api_base: str = ""
     deepseek_api_key: str = ""
     input_price_per_m: float = 0.0
@@ -74,6 +78,10 @@ class LlmSettingsPublic(BaseModel):
     asr_api_base: str = ""
     asr_api_key: str = ""
     asr_api_key_set: bool = False
+    vision_model: str = ""
+    vision_api_base: str = ""
+    vision_api_key: str = ""
+    vision_api_key_set: bool = False
     deepseek_api_base: str = ""
     deepseek_api_key: str = ""
     deepseek_api_key_set: bool = False

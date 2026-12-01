@@ -34,6 +34,10 @@ struct SettingsBundle: Decodable {
         let asrApiBase: String
         let asrApiKey: String
         let asrApiKeySet: Bool
+        let visionModel: String
+        let visionApiBase: String
+        let visionApiKey: String
+        let visionApiKeySet: Bool
         let deepseekApiBase: String
         let deepseekApiKey: String
         let deepseekApiKeySet: Bool
@@ -54,6 +58,10 @@ struct SettingsBundle: Decodable {
             case asrApiBase = "asr_api_base"
             case asrApiKey = "asr_api_key"
             case asrApiKeySet = "asr_api_key_set"
+            case visionModel = "vision_model"
+            case visionApiBase = "vision_api_base"
+            case visionApiKey = "vision_api_key"
+            case visionApiKeySet = "vision_api_key_set"
             case deepseekApiBase = "deepseek_api_base"
             case deepseekApiKey = "deepseek_api_key"
             case deepseekApiKeySet = "deepseek_api_key_set"
@@ -107,6 +115,9 @@ struct SettingsPayload: Encodable {
         let asrModel: String
         let asrApiBase: String
         let asrApiKey: String
+        let visionModel: String
+        let visionApiBase: String
+        let visionApiKey: String
         let deepseekApiBase: String
         let deepseekApiKey: String
         let inputPricePerM: Double
@@ -123,6 +134,9 @@ struct SettingsPayload: Encodable {
             case asrModel = "asr_model"
             case asrApiBase = "asr_api_base"
             case asrApiKey = "asr_api_key"
+            case visionModel = "vision_model"
+            case visionApiBase = "vision_api_base"
+            case visionApiKey = "vision_api_key"
             case deepseekApiBase = "deepseek_api_base"
             case deepseekApiKey = "deepseek_api_key"
             case inputPricePerM = "input_price_per_m"
@@ -280,6 +294,7 @@ struct ExamSummary: Decodable, Identifiable, Hashable {
     let difficulty: String
     let aiGenerated: Int?
     let warning: String?
+    let source: String?
     let createdAt: String
 
     enum CodingKeys: String, CodingKey {
@@ -292,6 +307,7 @@ struct ExamSummary: Decodable, Identifiable, Hashable {
         case difficulty
         case aiGenerated = "ai_generated"
         case warning
+        case source
         case createdAt = "created_at"
     }
 }
@@ -311,6 +327,7 @@ struct ExamQuestion: Decodable, Identifiable {
     let options: [ExamOption]
     let score: Double
     let knowledgePointName: String
+    let imageURL: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -320,6 +337,7 @@ struct ExamQuestion: Decodable, Identifiable {
         case options
         case score
         case knowledgePointName = "knowledge_point_name"
+        case imageURL = "image_url"
     }
 }
 
@@ -466,6 +484,7 @@ struct QuestionFeedback: Decodable, Identifiable {
     let score: Double
     let maxScore: Double
     let explanation: String
+    let imageURL: String?
     let knowledgePointId: String
     let knowledgePointName: String
     let rubric: [RubricPoint]
@@ -489,6 +508,7 @@ struct QuestionFeedback: Decodable, Identifiable {
         case score
         case maxScore = "max_score"
         case explanation
+        case imageURL = "image_url"
         case knowledgePointId = "knowledge_point_id"
         case knowledgePointName = "knowledge_point_name"
         case rubric
@@ -1416,4 +1436,140 @@ struct ExtractJobState: Decodable {
     let message: String
     let error: String
     let result: Result?
+}
+
+
+struct PaperAnswer: Decodable {
+    let value: String?
+    let text: String?
+    let reference: String?
+    let confidence: Double?
+}
+
+struct PaperKpCandidate: Decodable, Identifiable {
+    let id: String
+    let name: String
+    let score: Double
+}
+
+struct PaperSummaryModel: Decodable, Identifiable {
+    let id: String
+    let title: String
+    let subject: String
+    let module: String
+    let status: String
+    let progress: Double
+    let message: String
+    let pageCount: Int
+    let questionCount: Int
+    let createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, subject, module, status, progress, message
+        case pageCount = "page_count"
+        case questionCount = "question_count"
+        case createdAt = "created_at"
+    }
+}
+
+struct PaperPageModel: Decodable, Identifiable {
+    let id: String
+    let orderIndex: Int
+    let width: Int
+    let height: Int
+    let status: String
+    let error: String
+    let imageURL: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, width, height, status, error
+        case orderIndex = "order_index"
+        case imageURL = "image_url"
+    }
+}
+
+struct PaperQuestionModel: Decodable, Identifiable {
+    let id: String
+    let pageId: String
+    let pageOrder: Int
+    let orderIndex: Int
+    let number: String
+    let type: String
+    let stem: String
+    let options: [ExamOption]
+    let studentAnswer: PaperAnswer
+    let correctAnswer: PaperAnswer
+    let rubric: [RubricPoint]
+    let score: Double
+    let maxScore: Double
+    let comment: String
+    let confidence: Double
+    let warnings: [String]
+    let hasFigure: Bool
+    let cropURL: String
+    let knowledgePointId: String
+    let knowledgePointName: String
+    let kpCandidates: [PaperKpCandidate]
+    let module: String
+    let tags: [String]
+    let included: Bool
+    let status: String
+    let questionId: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, number, type, stem, options, rubric, score, comment
+        case confidence, warnings, module, tags, included, status
+        case pageId = "page_id"
+        case pageOrder = "page_order"
+        case orderIndex = "order_index"
+        case studentAnswer = "student_answer"
+        case correctAnswer = "correct_answer"
+        case maxScore = "max_score"
+        case hasFigure = "has_figure"
+        case cropURL = "crop_url"
+        case knowledgePointId = "knowledge_point_id"
+        case knowledgePointName = "knowledge_point_name"
+        case kpCandidates = "kp_candidates"
+        case questionId = "question_id"
+    }
+}
+
+struct PaperResultModel: Decodable {
+    let examId: String?
+    let attemptId: String?
+    let imported: Int?
+    let duplicates: Int?
+    let skipped: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case examId = "exam_id"
+        case attemptId = "attempt_id"
+        case imported, duplicates, skipped
+    }
+}
+
+struct PaperDetailModel: Decodable, Identifiable {
+    let id: String
+    let title: String
+    let subject: String
+    let module: String
+    let status: String
+    let progress: Double
+    let message: String
+    let model: String
+    let error: String
+    let pageCount: Int
+    let questionCount: Int
+    let pages: [PaperPageModel]
+    let questions: [PaperQuestionModel]
+    let result: PaperResultModel
+    let createdAt: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, subject, module, status, progress, message, model, error
+        case pages, questions, result
+        case pageCount = "page_count"
+        case questionCount = "question_count"
+        case createdAt = "created_at"
+    }
 }

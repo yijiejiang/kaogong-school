@@ -15,7 +15,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import { fetchAttemptReport } from "@/lib/api";
+import { API_BASE, fetchAttemptReport } from "@/lib/api";
 import type {
   AttemptReport,
   ExamOption,
@@ -393,6 +393,15 @@ function FeedbackCard({
       <p className="mt-3 whitespace-pre-wrap text-sm leading-7 text-ink">
         {feedback.stem}
       </p>
+      {feedback.image_url && (
+        /* eslint-disable-next-line @next/next/no-img-element */
+        <img
+          src={`${API_BASE}${feedback.image_url}`}
+          alt="题目原图"
+          loading="lazy"
+          className="mt-3 max-h-[420px] w-full rounded-xl border border-line bg-white object-contain"
+        />
+      )}
 
       {isShort ? (
         <div className="mt-4 grid gap-3 sm:grid-cols-2">

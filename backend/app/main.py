@@ -17,6 +17,7 @@ from app.api import (
     knowledge,
     materials,
     notifications,
+    paper_grading,
     plan,
     questions,
     settings,
@@ -92,6 +93,7 @@ app.include_router(chat.router)
 app.include_router(materials.router)
 app.include_router(knowledge.router)
 app.include_router(questions.router)
+app.include_router(paper_grading.router)
 app.include_router(asr.router)
 app.include_router(exams.router)
 app.include_router(analytics.router)

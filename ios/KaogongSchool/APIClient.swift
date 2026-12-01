@@ -688,4 +688,124 @@ actor APIClient {
     func attemptState(attemptId: String) async throws -> AttemptStart {
         try await get("/api/attempts/\(attemptId)")
     }
+
+    // MARK: - 纸质试卷批改
+
+    func papers() async throws -> [PaperSummaryModel] {
+        try await get(
+            "/api/paper-gradings",
+            query: ["user_id": userId]
+        )
+    }
+
+    func paper(id: String) async throws -> PaperDetailModel {
+        try await get(
+            "/api/paper-gradings/\(id)",
+            query: ["user_id": userId]
+        )
+    }
+
+    func createPaper(
+        title: String,
+        subject: String,
+        module: String,
+        durationMinutes: Int
+    ) async throws -> PaperDetailModel {
+        try await send(
+            "/api/paper-gradings",
+            method: "POST",
+            json: [
+                "user_id": userId,
+                "title": title,
+                "subject": subject,
+                "module": module,
+                "duration_minutes": durationMinutes,
+            ]
+        )
+    }
+
+    func uploadPaperPage(
+        paperId: String,
+        data: Data,
+        filename: String,
+        mimeType: String,
+        orderIndex: Int
+    ) async throws -> PaperPageModel {
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var body = Data()
+        func append(_ text: String) {
+            body.append(Data(text.utf8))
+        }
+        append("--\(boundary)\r\n")
+        append("Content-Disposition: form-data; name=\"order_index\"\r\n\r\n")
+        append("\(orderIndex)\r\n")
+        append("--\(boundary)\r\n")
+        append(
+            "Content-Disposition: form-data; name=\"file\"; "
+                + "filename=\"\(filename)\"\r\n"
+        )
+        append("Content-Type: \(mimeType)\r\n\r\n")
+        body.append(data)
+        append("\r\n--\(boundary)--\r\n")
+
+        var request = URLRequest(
+            url: try url(
+                "/api/paper-gradings/\(paperId)/pages",
+                query: ["user_id": userId]
+            )
+        )
+        request.httpMethod = "POST"
+        request.timeoutInterval = 300
+        request.setValue(
+            "multipart/form-data; boundary=\(boundary)",
+            forHTTPHeaderField: "Content-Type"
+        )
+        request.httpBody = body
+        let (responseData, response) = try await URLSession.shared.data(for: request)
+        try check(response, data: responseData)
+        return try decoder.decode(PaperPageModel.self, from: responseData)
+    }
+
+    func processPaper(id: String) async throws {
+        struct Response: Decodable { let ok: Bool? }
+        let _: Response = try await send(
+            "/api/paper-gradings/\(id)/process",
+            method: "POST",
+            query: ["user_id": userId],
+            json: [:]
+        )
+    }
+
+    func retryPaperPage(paperId: String, pageId: String) async throws {
+        struct Response: Decodable { let ok: Bool? }
+        let _: Response = try await send(
+            "/api/paper-gradings/\(paperId)/pages/\(pageId)/retry",
+            method: "POST",
+            query: ["user_id": userId],
+            json: [:]
+        )
+    }
+
+    func updatePaperQuestion(
+        paperId: String,
+        questionId: String,
+        payload: [String: Any]
+    ) async throws -> PaperQuestionModel {
+        try await send(
+            "/api/paper-gradings/\(paperId)/questions/\(questionId)",
+            method: "PATCH",
+            query: ["user_id": userId],
+            json: payload
+        )
+    }
+
+    func commitPaper(id: String) async throws {
+        struct Response: Decodable { let ok: Bool? }
+        let _: Response = try await send(
+            "/api/paper-gradings/\(id)/commit",
+            method: "POST",
+            query: ["user_id": userId],
+            json: [:]
+        )
+    }
 }

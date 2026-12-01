@@ -5,10 +5,12 @@ from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import UPLOAD_DIR
 from app.db.models import ExtractScope, Job, Material, Question
 from app.db.session import get_db
 from app.services.question_extraction import start_question_extraction
@@ -30,6 +32,7 @@ class QuestionOut(BaseModel):
     difficulty: int = 3
     source: str = ""
     material_id: str = ""
+    image_url: str = ""
     tags: list[str] = Field(default_factory=list)
     created_at: datetime
 
@@ -71,6 +74,9 @@ def _question_out(row: Question) -> QuestionOut:
         difficulty=row.difficulty,
         source=row.source,
         material_id=row.material_id,
+        image_url=(
+            f"/api/questions/{row.id}/image" if row.image_path else ""
+        ),
         tags=_loads(row.tags_json, []),
         created_at=row.created_at,
     )
@@ -131,6 +137,24 @@ async def list_tags(
             )
         ],
     }
+
+
+@router.get("/{question_id}/image")
+async def question_image(
+    question_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> FileResponse:
+    row = await db.get(Question, question_id)
+    if row is None or not row.image_path:
+        raise HTTPException(status_code=404, detail="题目图片不存在。")
+    root = UPLOAD_DIR.resolve()
+    path = (root / row.image_path).resolve()
+    if root not in path.parents or not path.is_file():
+        raise HTTPException(status_code=404, detail="题目图片不存在。")
+    return FileResponse(
+        path,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 
 @router.patch("/{question_id}", response_model=QuestionOut)

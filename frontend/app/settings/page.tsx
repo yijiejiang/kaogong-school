@@ -243,6 +243,9 @@ export default function SettingsPage() {
     asr_model: "",
     asr_api_base: "",
     asr_api_key: "",
+    vision_model: "",
+    vision_api_base: "",
+    vision_api_key: "",
     deepseek_api_base: "",
     deepseek_api_key: "",
     input_price_per_m: 0,
@@ -294,6 +297,9 @@ export default function SettingsPage() {
       asr_model: data.llm.asr_model ?? "",
       asr_api_base: data.llm.asr_api_base ?? "",
       asr_api_key: "",
+      vision_model: data.llm.vision_model ?? "",
+      vision_api_base: data.llm.vision_api_base ?? "",
+      vision_api_key: "",
       deepseek_api_base: data.llm.deepseek_api_base ?? "",
       deepseek_api_key: "",
       input_price_per_m: data.llm.input_price_per_m ?? 0,
@@ -397,15 +403,18 @@ export default function SettingsPage() {
     }
   };
 
-  const handleTest = async (role?: string) => {
+  const handleTest = async (role?: string, kind?: string) => {
     setTesting(true);
     if (role) setTestingRole(role);
     setNotice(null);
-    const who = role
-      ? ROLE_OPTIONS.find((item) => item.key === role)?.label ?? role
-      : "全局默认";
+    const who =
+      kind === "vision"
+        ? "多模态模型"
+        : role
+          ? ROLE_OPTIONS.find((item) => item.key === role)?.label ?? role
+          : "全局默认";
     try {
-      const result = await testLlm(llm, role);
+      const result = await testLlm(llm, role, kind);
       if (result.ok) {
         setNotice({
           kind: "success",
@@ -427,7 +436,12 @@ export default function SettingsPage() {
 
   const handleFetchModels = async (
     scope: string,
-    payload: { api_base?: string; api_key?: string; role?: string },
+    payload: {
+      api_base?: string;
+      api_key?: string;
+      role?: string;
+      kind?: string;
+    },
   ) => {
     setModelLoading(scope);
     setNotice(null);
@@ -937,6 +951,98 @@ export default function SettingsPage() {
                 兼容端点（/audio/transcriptions）；都没有再退回 faster-whisper
                 本地转写。
               </span>
+            </div>
+
+            <div className="mt-4 rounded-xl border border-[#d9e4e0] bg-[#eef5f2] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink">
+                  多模态模型（纸卷批改）
+                </span>
+                <span className="rounded-full bg-white/70 px-2 py-0.5 text-[9px] text-[#2f5d50]">
+                  需支持图片输入
+                </span>
+              </div>
+              <p className="mt-1 text-[10px] leading-4 text-[#4a6b60]">
+                用于识别纸质试卷照片。DeepSeek 填 deepseek-flash 时，Base URL
+                和 Key 留空会自动复用 DeepSeek 官方配置；其它模型填支持图片输入的端点。
+              </p>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <div className="sm:col-span-2">
+                  <span className="mb-1.5 block text-xs font-medium text-ink">
+                    多模态模型
+                  </span>
+                  <ModelPicker
+                    value={llm.vision_model}
+                    placeholder="deepseek-flash / gpt-4o"
+                    options={modelOptions.vision ?? []}
+                    loading={modelLoading === "vision"}
+                    onChange={(value) =>
+                      setLlm({ ...llm, vision_model: value })
+                    }
+                    onFetch={() =>
+                      void handleFetchModels("vision", {
+                        api_base: llm.vision_api_base,
+                        api_key: llm.vision_api_key,
+                        kind: "vision",
+                      })
+                    }
+                    fetchTitle="从多模态模型端点获取模型列表"
+                  />
+                </div>
+                <label className="block">
+                  <span className="mb-1.5 block text-xs font-medium text-ink">
+                    多模态 Base URL（可选）
+                  </span>
+                  <input
+                    className={fieldClass}
+                    value={llm.vision_api_base}
+                    onChange={(event) =>
+                      setLlm({
+                        ...llm,
+                        vision_api_base: event.target.value,
+                      })
+                    }
+                    placeholder="留空沿用默认 Base URL"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-xs font-medium text-ink">
+                    多模态 API Key（可选）
+                  </span>
+                  <input
+                    type="password"
+                    className={fieldClass}
+                    value={llm.vision_api_key}
+                    onChange={(event) =>
+                      setLlm({
+                        ...llm,
+                        vision_api_key: event.target.value,
+                      })
+                    }
+                    placeholder={
+                      bundle?.llm.vision_api_key_set
+                        ? "已配置，留空保持不变"
+                        : "留空沿用默认 API Key"
+                    }
+                    autoComplete="off"
+                  />
+                </label>
+                <div className="flex justify-end sm:col-span-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleTest(undefined, "vision")}
+                    disabled={testing || saving}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#bfd8cc] bg-white px-3 py-2 text-[11px] font-medium text-[#2f5d50] transition hover:border-[#9fc4b1] disabled:opacity-60"
+                  >
+                    {testing ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Wifi className="h-3.5 w-3.5" />
+                    )}
+                    测试识图
+                  </button>
+                </div>
+              </div>
             </div>
 
             <div className="mt-4 rounded-xl border border-line bg-[#faf7f1] p-4">

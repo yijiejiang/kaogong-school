@@ -106,6 +106,13 @@ async def load_llm_settings(db: AsyncSession) -> LlmSettings:
         asr_model=str(data.get("asr_model") or os.getenv("ASR_MODEL") or ""),
         asr_api_base=str(data.get("asr_api_base") or ""),
         asr_api_key=_read_secret(data, "asr_api_key_enc"),
+        vision_model=str(
+            data.get("vision_model") or os.getenv("VISION_MODEL") or ""
+        ),
+        vision_api_base=str(
+            data.get("vision_api_base") or os.getenv("VISION_API_BASE") or ""
+        ),
+        vision_api_key=_read_secret(data, "vision_api_key_enc"),
         deepseek_api_base=str(
             data.get("deepseek_api_base")
             or os.getenv("DEEPSEEK_API_BASE")
@@ -136,6 +143,9 @@ async def save_llm_settings(db: AsyncSession, llm: LlmSettings) -> LlmSettings:
         llm.embedding_api_key, current.embedding_api_key
     )
     asr_key = _merge_secret(llm.asr_api_key, current.asr_api_key)
+    vision_key = _merge_secret(
+        llm.vision_api_key, current.vision_api_key
+    )
     deepseek_key = _merge_secret(
         llm.deepseek_api_key, current.deepseek_api_key
     )
@@ -178,6 +188,9 @@ async def save_llm_settings(db: AsyncSession, llm: LlmSettings) -> LlmSettings:
         "asr_model": llm.asr_model.strip(),
         "asr_api_base": llm.asr_api_base.strip(),
         "asr_api_key_enc": encrypt_secret(asr_key),
+        "vision_model": llm.vision_model.strip(),
+        "vision_api_base": llm.vision_api_base.strip(),
+        "vision_api_key_enc": encrypt_secret(vision_key),
         "deepseek_api_base": deepseek_base,
         "deepseek_api_key_enc": encrypt_secret(deepseek_key),
         "input_price_per_m": llm.input_price_per_m,
@@ -196,6 +209,9 @@ async def save_llm_settings(db: AsyncSession, llm: LlmSettings) -> LlmSettings:
         asr_model=payload["asr_model"],
         asr_api_base=payload["asr_api_base"],
         asr_api_key=asr_key,
+        vision_model=payload["vision_model"],
+        vision_api_base=payload["vision_api_base"],
+        vision_api_key=vision_key,
         deepseek_api_base=payload["deepseek_api_base"],
         deepseek_api_key=deepseek_key,
         input_price_per_m=payload["input_price_per_m"],
@@ -251,6 +267,10 @@ def to_public(llm: LlmSettings) -> LlmSettingsPublic:
         asr_api_base=llm.asr_api_base,
         asr_api_key=mask_secret(llm.asr_api_key),
         asr_api_key_set=bool(llm.asr_api_key),
+        vision_model=llm.vision_model,
+        vision_api_base=llm.vision_api_base,
+        vision_api_key=mask_secret(llm.vision_api_key),
+        vision_api_key_set=bool(llm.vision_api_key),
         deepseek_api_base=llm.deepseek_api_base,
         deepseek_api_key=mask_secret(llm.deepseek_api_key),
         deepseek_api_key_set=bool(llm.deepseek_api_key),

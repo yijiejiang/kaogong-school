@@ -23,6 +23,9 @@ import type {
   ModelListResult,
   NotificationItem,
   NotificationList,
+  PaperDetail,
+  PaperQuestion,
+  PaperSummary,
   PlanTask,
   SearchResponse,
   SessionSummary,
@@ -124,10 +127,15 @@ export type TestResult = {
 export async function testLlm(
   llm: SettingsPayload["llm"],
   role?: string,
+  kind?: string,
 ): Promise<TestResult> {
   return request("/api/settings/test", {
     method: "POST",
-    body: JSON.stringify({ llm, role: role ?? null }),
+    body: JSON.stringify({
+      llm,
+      role: role ?? null,
+      kind: kind ?? null,
+    }),
   });
 }
 
@@ -135,6 +143,7 @@ export async function fetchModels(payload: {
   api_base?: string;
   api_key?: string;
   role?: string;
+  kind?: string;
 }): Promise<ModelListResult> {
   return request("/api/settings/models", {
     method: "POST",
@@ -142,6 +151,7 @@ export async function fetchModels(payload: {
       api_base: payload.api_base ?? "",
       api_key: payload.api_key ?? "",
       role: payload.role ?? null,
+      kind: payload.kind ?? null,
     }),
   });
 }
@@ -732,4 +742,133 @@ export async function streamChat(
   } finally {
     reader.releaseLock();
   }
+}
+
+
+export async function fetchPapers(
+  userId = getUserId(),
+): Promise<PaperSummary[]> {
+  return request(
+    `/api/paper-gradings?user_id=${encodeURIComponent(userId)}`,
+  );
+}
+
+export async function createPaper(
+  payload: {
+    title: string;
+    subject: string;
+    module: string;
+    duration_minutes: number;
+  },
+  userId = getUserId(),
+): Promise<PaperDetail> {
+  return request("/api/paper-gradings", {
+    method: "POST",
+    body: JSON.stringify({ ...payload, user_id: userId }),
+  });
+}
+
+export async function fetchPaper(
+  paperId: string,
+  userId = getUserId(),
+): Promise<PaperDetail> {
+  return request(
+    `/api/paper-gradings/${encodeURIComponent(paperId)}?user_id=${encodeURIComponent(userId)}`,
+  );
+}
+
+export async function updatePaper(
+  paperId: string,
+  payload: {
+    title?: string;
+    subject?: string;
+    module?: string;
+    duration_minutes?: number;
+  },
+  userId = getUserId(),
+): Promise<PaperDetail> {
+  return request(
+    `/api/paper-gradings/${encodeURIComponent(paperId)}?user_id=${encodeURIComponent(userId)}`,
+    { method: "PATCH", body: JSON.stringify(payload) },
+  );
+}
+
+export async function uploadPaperPage(
+  paperId: string,
+  file: File,
+  orderIndex: number,
+  userId = getUserId(),
+): Promise<{ id: string; order_index: number; image_url: string }> {
+  const form = new FormData();
+  form.append("file", file);
+  form.append("order_index", String(orderIndex));
+  const response = await fetch(
+    `${API_BASE}/api/paper-gradings/${encodeURIComponent(paperId)}/pages?user_id=${encodeURIComponent(userId)}`,
+    { method: "POST", body: form },
+  );
+  if (!response.ok) {
+    let detail = "";
+    try {
+      const data = await response.json();
+      detail = data.detail ?? JSON.stringify(data);
+    } catch {
+      detail = await response.text();
+    }
+    throw new Error(detail || `上传失败（${response.status}）`);
+  }
+  return response.json();
+}
+
+export async function deletePaperPage(
+  paperId: string,
+  pageId: string,
+  userId = getUserId(),
+): Promise<void> {
+  await request(
+    `/api/paper-gradings/${encodeURIComponent(paperId)}/pages/${encodeURIComponent(pageId)}?user_id=${encodeURIComponent(userId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export async function processPaper(
+  paperId: string,
+  userId = getUserId(),
+): Promise<void> {
+  await request(
+    `/api/paper-gradings/${encodeURIComponent(paperId)}/process?user_id=${encodeURIComponent(userId)}`,
+    { method: "POST" },
+  );
+}
+
+export async function retryPaperPage(
+  paperId: string,
+  pageId: string,
+  userId = getUserId(),
+): Promise<void> {
+  await request(
+    `/api/paper-gradings/${encodeURIComponent(paperId)}/pages/${encodeURIComponent(pageId)}/retry?user_id=${encodeURIComponent(userId)}`,
+    { method: "POST" },
+  );
+}
+
+export async function updatePaperQuestion(
+  paperId: string,
+  questionId: string,
+  payload: Record<string, unknown>,
+  userId = getUserId(),
+): Promise<PaperQuestion> {
+  return request(
+    `/api/paper-gradings/${encodeURIComponent(paperId)}/questions/${encodeURIComponent(questionId)}?user_id=${encodeURIComponent(userId)}`,
+    { method: "PATCH", body: JSON.stringify(payload) },
+  );
+}
+
+export async function commitPaper(
+  paperId: string,
+  userId = getUserId(),
+): Promise<void> {
+  await request(
+    `/api/paper-gradings/${encodeURIComponent(paperId)}/commit?user_id=${encodeURIComponent(userId)}`,
+    { method: "POST" },
+  );
 }

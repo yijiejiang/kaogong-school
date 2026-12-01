@@ -3,7 +3,6 @@
 import asyncio
 import json
 import logging
-import re
 import uuid
 from typing import Any
 
@@ -25,6 +24,7 @@ from app.db.models import (
 )
 from app.schemas.settings import LlmSettings
 from app.services.llm import normalize_model, role_model_config
+from app.services.llm_json import extract_json as _extract_json
 from app.services.question_validation import is_usable_answer
 from app.services.settings_service import load_llm_settings
 from app.services.skill_matching import load_skill_index, match_skills
@@ -231,20 +231,6 @@ VARIANT_TEMPLATES: dict[str, list[dict]] = {
 }
 
 
-def _extract_json(text: str) -> dict:
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        pass
-    match = re.search(r"\{.*\}", text, re.DOTALL)
-    if match:
-        try:
-            return json.loads(match.group(0))
-        except json.JSONDecodeError:
-            pass
-    return {}
-
-
 def _response_text(response: Any) -> str:
     if response is None:
         return ""
@@ -416,6 +402,9 @@ async def grade_attempt(
     exam: Exam,
     rows: list[tuple[ExamQuestion, Question]],
     answer_rows: list[Answer],
+    *,
+    prescored: dict[str, dict] | None = None,
+    enrich: bool = True,
 ) -> dict:
     llm = await load_llm_settings(db)
     answer_by_question = {row.question_id: row for row in answer_rows}
@@ -464,20 +453,37 @@ async def grade_attempt(
         hit_points: list[dict] = []
         missed_points: list[str] = []
         comment = ""
-        if question.type == "short":
+        override = (prescored or {}).get(question.id)
+        if override is not None:
+            # 纸卷批改：用户在复核页确认过的分数和评语是最终结果，
+            # 不再让模型重新判一遍，避免主观题分数漂移。
+            raw_score = float(override.get("score") or 0.0)
+            score = max(0.0, min(float(link.score or 0.0), raw_score))
+            is_correct = override.get("is_correct")
+            if not isinstance(is_correct, bool):
+                is_correct = score >= float(link.score or 0.0) * 0.6
+            comment = str(override.get("comment") or "")
+            hit_points = override.get("hit_points") or []
+            missed_points = override.get("missed_points") or []
+            correct_answer = answer_data.get(
+                "value", answer_data.get("reference", "")
+            )
+            gradable_question = True
+        elif question.type == "short":
             score, hit_points, missed_points, comment = await _grade_short(
                 question, response, link.score, llm
             )
             is_correct = score >= link.score * 0.6
             correct_answer = answer_data.get("reference", "")
+            gradable_question = True
         else:
             correct_answer = answer_data.get("value")
-            gradable = is_usable_answer(
+            gradable_question = is_usable_answer(
                 question.answer_json, question.options_json
             )
             is_correct = _objective_correct(question, response, correct_answer)
             score = link.score if is_correct else 0.0
-            if not gradable:
+            if not gradable_question:
                 # 题库里遗留的坏题：不计入可评分满分，也不进错题本
                 comment = "这道题缺少有效答案，无法评分。"
                 ungradable_count += 1
@@ -487,9 +493,6 @@ async def grade_attempt(
                 comment = "回答正确。" if is_correct else "回答错误。"
 
         score_total += score
-        gradable_question = question.type == "short" or is_usable_answer(
-            question.answer_json, question.options_json
-        )
         if is_correct:
             correct_count += 1
         elif gradable_question:
@@ -532,6 +535,11 @@ async def grade_attempt(
             "score": round(score, 1),
             "max_score": round(link.score, 1),
             "explanation": question.explanation,
+            "image_url": (
+                f"/api/questions/{question.id}/image"
+                if question.image_path
+                else ""
+            ),
             "knowledge_point_id": question.knowledge_point_id,
             "knowledge_point_name": question.knowledge_point_name,
             "rubric": rubric,
@@ -602,7 +610,8 @@ async def grade_attempt(
     # 错题的讲解和变式交给老师模型现场生成：读题干、正确答案、学生作答和
     # 对应技能，针对这一道题讲清楚。生成失败就保留前面按模块填的模板。
     try:
-        await _enrich_with_teaching(db, feedbacks, rows, answer_rows, llm)
+        if enrich:
+            await _enrich_with_teaching(db, feedbacks, rows, answer_rows, llm)
     except BaseException:
         # 生成是锦上添花，任何异常都不该让交卷失败
         logger.exception("teaching enrich aborted")

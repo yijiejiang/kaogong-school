@@ -63,6 +63,10 @@ export type SettingsBundle = {
     asr_api_base: string;
     asr_api_key: string;
     asr_api_key_set: boolean;
+    vision_model: string;
+    vision_api_base: string;
+    vision_api_key: string;
+    vision_api_key_set: boolean;
     deepseek_api_base: string;
     deepseek_api_key: string;
     deepseek_api_key_set: boolean;
@@ -95,6 +99,9 @@ export type SettingsPayload = {
     asr_model: string;
     asr_api_base: string;
     asr_api_key: string;
+    vision_model: string;
+    vision_api_base: string;
+    vision_api_key: string;
     deepseek_api_base: string;
     deepseek_api_key: string;
     input_price_per_m: number;
@@ -389,6 +396,7 @@ export type BankQuestion = {
   difficulty: number;
   source: string;
   material_id: string;
+  image_url?: string;
   tags: string[];
   created_at: string;
 };
@@ -428,6 +436,7 @@ export type ExamSummary = {
   difficulty: string;
   ai_generated?: number;
   warning?: string;
+  source?: string;
   created_at: string;
 };
 
@@ -440,6 +449,7 @@ export type ExamQuestion = {
   score: number;
   knowledge_point_id: string;
   knowledge_point_name: string;
+  image_url?: string;
 };
 
 export type ExamTake = ExamSummary & {
@@ -495,6 +505,7 @@ export type QuestionFeedback = {
   score: number;
   max_score: number;
   explanation: string;
+  image_url?: string;
   knowledge_point_id: string;
   knowledge_point_name: string;
   rubric: RubricPoint[];
@@ -805,4 +816,97 @@ export type ExtractJob = {
     warning?: string;
     skipped?: string;
   };
+};
+
+export type PaperStatus =
+  | "draft"
+  | "processing"
+  | "needs_review"
+  | "committing"
+  | "committed"
+  | "failed";
+
+export type PaperPage = {
+  id: string;
+  order_index: number;
+  width: number;
+  height: number;
+  status: string;
+  error: string;
+  image_url: string;
+};
+
+export type PaperAnswer = {
+  value?: string;
+  text?: string;
+  reference?: string;
+  confidence?: number;
+};
+
+export type PaperKpCandidate = {
+  id: string;
+  name: string;
+  score: number;
+};
+
+export type PaperQuestion = {
+  id: string;
+  page_id: string;
+  page_order: number;
+  order_index: number;
+  number: string;
+  type: ExamQuestionType;
+  stem: string;
+  options: ExamOption[];
+  student_answer: PaperAnswer;
+  correct_answer: PaperAnswer;
+  rubric: RubricPoint[];
+  score: number;
+  max_score: number;
+  comment: string;
+  confidence: number;
+  warnings: string[];
+  bbox: number[];
+  has_figure: boolean;
+  crop_url: string;
+  knowledge_point_id: string;
+  knowledge_point_name: string;
+  kp_candidates: PaperKpCandidate[];
+  module: string;
+  tags: string[];
+  included: boolean;
+  status: string;
+  question_id: string;
+};
+
+export type PaperResult = {
+  exam_id?: string;
+  attempt_id?: string;
+  imported?: number;
+  duplicates?: number;
+  skipped?: number;
+};
+
+export type PaperSummary = {
+  id: string;
+  title: string;
+  subject: string;
+  module: string;
+  status: PaperStatus;
+  progress: number;
+  message: string;
+  page_count: number;
+  question_count: number;
+  result: PaperResult;
+  created_at: string;
+};
+
+export type PaperDetail = PaperSummary & {
+  user_id: string;
+  duration_minutes: number;
+  model: string;
+  error: string;
+  updated_at: string;
+  pages: PaperPage[];
+  questions: PaperQuestion[];
 };

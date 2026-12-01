@@ -283,6 +283,7 @@ def exam_summary(exam: Exam) -> dict:
         "difficulty": exam.difficulty,
         "ai_generated": int(blueprint.get("ai_generated") or 0),
         "warning": str(blueprint.get("ai_warning") or ""),
+        "source": exam.source or "generated",
         "created_at": exam.created_at.isoformat(),
     }
 
@@ -316,6 +317,11 @@ async def get_exam_take(db: AsyncSession, exam_id: str) -> dict:
                 "score": link.score,
                 "knowledge_point_id": question.knowledge_point_id,
                 "knowledge_point_name": question.knowledge_point_name,
+                "image_url": (
+                    f"/api/questions/{question.id}/image"
+                    if question.image_path
+                    else ""
+                ),
             }
             for link, question in rows
         ],
@@ -339,6 +345,8 @@ async def start_attempt(db: AsyncSession, exam_id: str, user_id: str) -> dict:
     exam = await db.get(Exam, exam_id)
     if exam is None:
         raise ExamError("试卷不存在。")
+    if (exam.source or "generated") == "paper":
+        raise ExamError("这是纸卷批改生成的试卷，只能查看报告，不能重新作答。")
 
     existing = (
         await db.execute(
