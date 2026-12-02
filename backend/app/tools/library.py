@@ -34,6 +34,7 @@ from app.services.deepseek_tools import (
 )
 from app.services.ingestion import create_url_material
 from app.services.ingestion import reindex_material as reindex_service
+from app.services.knowledge_deck import generate_unit_deck
 from app.services.settings_service import load_llm_settings
 from app.services.usage import record_service_usage
 
@@ -589,6 +590,27 @@ async def save_knowledge(
 
             point = await db.get(KnowledgePoint, knowledge_point_id)
 
+        # 演示和知识单元一起保存，前端点开就能播放；生成失败不阻塞入库
+        deck: dict = {}
+        try:
+            llm = await load_llm_settings(db)
+            deck = await generate_unit_deck(
+                db,
+                llm,
+                {
+                    "title": title,
+                    "summary": summary,
+                    "signals": signals or [],
+                    "steps": steps or [],
+                    "pitfalls": pitfalls or [],
+                    "exam_pattern": exam_pattern.strip(),
+                    "variants": [variant] if variant.strip() else [],
+                    "knowledge_point_name": point.name if point else "",
+                },
+            )
+        except Exception as exc:  # noqa: BLE001 - 演示不是保存的前提
+            logger.warning("save_knowledge deck generation failed: %s", exc)
+
         row = KnowledgeUnit(
             id=uuid.uuid4().hex,
             material_id=material_id or "",
@@ -615,6 +637,9 @@ async def save_knowledge(
             confidence=0.9,
             status="approved",
             evidence_json="[]",
+            presentation_json=(
+                json.dumps(deck, ensure_ascii=False) if deck else ""
+            ),
             extraction_model="manual",
         )
         db.add(row)
@@ -622,10 +647,12 @@ async def save_knowledge(
         await db.refresh(row)
         unit_id = row.id
 
+    suffix = "，并生成了全屏演示" if deck else ""
     return {
         "status": "success",
-        "message": f"已保存知识「{title}」到知识挖掘。",
+        "message": f"已保存知识「{title}」到知识挖掘{suffix}。",
         "unit_id": unit_id,
+        "has_presentation": bool(deck),
     }
 
 

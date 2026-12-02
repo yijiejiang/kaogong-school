@@ -18,6 +18,8 @@ struct KnowledgeMiningView: View {
     @State private var selectedUnit: KnowledgeUnitItem?
     @State private var selectedSkill: SkillItem?
     @State private var creating = false
+    @State private var presentationUnit: KnowledgeUnitItem?
+    @State private var presentingId: String?
 
     private struct MiningFilter: Identifiable {
         let value: String
@@ -25,13 +27,26 @@ struct KnowledgeMiningView: View {
         var id: String { value }
     }
 
-    private let filters = [
-        MiningFilter(value: "draft", label: "待审核"),
-        MiningFilter(value: "proposal", label: "新知识点"),
-        MiningFilter(value: "approved", label: "已通过"),
-        MiningFilter(value: "rejected", label: "已驳回"),
-        MiningFilter(value: "", label: "全部"),
-    ]
+    private var filters: [MiningFilter] {
+        var items = [
+            MiningFilter(value: "draft", label: "待审核"),
+            MiningFilter(value: "proposal", label: "新知识点"),
+            MiningFilter(value: "approved", label: "已通过"),
+            MiningFilter(value: "rejected", label: "已驳回"),
+        ]
+        if tab == .units {
+            items.append(MiningFilter(value: "presentation", label: "有演示"))
+        }
+        items.append(MiningFilter(value: "", label: "全部"))
+        return items
+    }
+
+    private var visibleUnits: [KnowledgeUnitItem] {
+        if filter == "presentation" {
+            return units.filter { $0.presentationReady }
+        }
+        return units
+    }
 
     var body: some View {
         List {
@@ -81,20 +96,45 @@ struct KnowledgeMiningView: View {
             if loading {
                 ProgressView("加载中…")
             } else if tab == .units {
-                if units.isEmpty {
+                if visibleUnits.isEmpty {
                     ContentUnavailableView(
-                        "暂无知识笔记",
+                        filter == "presentation" ? "暂无演示" : "暂无知识笔记",
                         systemImage: "sparkles",
-                        description: Text("在对话里让答疑老师分析一道题，再说「保存到知识挖掘」。")
+                        description: Text(
+                            filter == "presentation"
+                                ? "还没有生成演示的知识单元。点知识旁边的「生成演示」即可。"
+                                : "在对话里让答疑老师分析一道题，再说「保存到知识挖掘」。"
+                        )
                     )
                 } else {
-                    ForEach(units) { unit in
-                        Button {
-                            selectedUnit = unit
-                        } label: {
-                            unitRow(unit)
+                    ForEach(visibleUnits) { unit in
+                        HStack(spacing: 8) {
+                            Button {
+                                selectedUnit = unit
+                            } label: {
+                                unitRow(unit)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                Task { await openPresentation(unit) }
+                            } label: {
+                                if presentingId == unit.id {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                } else {
+                                    Label(
+                                        unit.presentationReady ? "演示" : "生成演示",
+                                        systemImage: "play.rectangle"
+                                    )
+                                    .font(.caption.weight(.medium))
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .tint(Theme.accent)
+                            .disabled(presentingId != nil)
                         }
-                        .buttonStyle(.plain)
                         .swipeActions(edge: .leading) {
                             if unit.status != "approved" {
                                 Button("通过") { Task { await setUnit(unit, "approved") } }
@@ -194,6 +234,23 @@ struct KnowledgeMiningView: View {
         }
         .task { await load() }
         .refreshable { await load() }
+        .onChange(of: tab) { _, value in
+            if value == .skills && filter == "presentation" {
+                filter = ""
+                Task { await load() }
+            }
+        }
+        .fullScreenCover(item: $presentationUnit) { unit in
+            if let url = APIClient.shared.knowledgePresentationURL(id: unit.id) {
+                PresentationScreen(url: url)
+            } else {
+                ContentUnavailableView(
+                    "演示地址无效",
+                    systemImage: "exclamationmark.triangle",
+                    description: Text("请检查后端连接地址。")
+                )
+            }
+        }
         .sheet(item: $selectedUnit) { unit in
             UnitDetailSheet(unit: unit) {
                 selectedUnit = nil
@@ -302,13 +359,15 @@ struct KnowledgeMiningView: View {
         loading = true
         defer { loading = false }
         do {
+            let unitStatus = (filter == "proposal" || filter == "presentation")
+                ? nil : filter
+            let skillStatus = (filter == "proposal" || filter == "presentation")
+                ? nil : filter
             async let unitTask = APIClient.shared.knowledgeUnits(
-                status: filter == "proposal" ? nil : filter,
+                status: unitStatus,
                 hasProposal: filter == "proposal"
             )
-            async let skillTask = APIClient.shared.skills(
-                status: filter == "proposal" ? nil : filter
-            )
+            async let skillTask = APIClient.shared.skills(status: skillStatus)
             async let materialTask = APIClient.shared.materials()
             units = try await unitTask
             skills = try await skillTask
@@ -343,6 +402,23 @@ struct KnowledgeMiningView: View {
         }
     }
 
+    private func openPresentation(_ unit: KnowledgeUnitItem) async {
+        if unit.presentationReady {
+            presentationUnit = unit
+            return
+        }
+        guard presentingId == nil else { return }
+        presentingId = unit.id
+        defer { presentingId = nil }
+        do {
+            _ = try await APIClient.shared.generateKnowledgePresentation(id: unit.id)
+            await load()
+            presentationUnit = units.first(where: { $0.id == unit.id }) ?? unit
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
     private func extract(_ material: MaterialItem) async {
         busy = true
         defer { busy = false }
@@ -350,7 +426,9 @@ struct KnowledgeMiningView: View {
             let result = try await APIClient.shared.extractMaterialUnits(
                 materialId: material.id
             )
-            notice = "抽取完成：\(result.units) 个知识单元、\(result.skills) 个技能、\(result.proposals) 个新知识点候选。"
+            let presentationPart = (result.presentations ?? 0) > 0
+                ? "、\(result.presentations ?? 0) 套演示" : ""
+            notice = "抽取完成：\(result.units) 个知识单元、\(result.skills) 个技能\(presentationPart)、\(result.proposals) 个新知识点候选。"
             await load()
         } catch {
             self.error = error.localizedDescription

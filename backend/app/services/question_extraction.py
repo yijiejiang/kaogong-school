@@ -1037,7 +1037,7 @@ async def run_knowledge_extraction_job(job_id: str) -> None:
         material_id = str(payload.get("material_id") or "")
 
         job.status = "processing"
-        job.message = "抽取知识单元"
+        job.message = "抽取知识单元并生成演示"
         await db.commit()
         try:
             from app.rag.extraction import extract_material_units
@@ -1047,7 +1047,10 @@ async def run_knowledge_extraction_job(job_id: str) -> None:
             result = await extract_material_units(db, material_id, llm)
             job.status = "done"
             job.progress = 1.0
-            job.message = f"抽取完成：{result.get('units', 0)} 个知识单元"
+            job.message = (
+                f"抽取完成：{result.get('units', 0)} 个知识单元、"
+                f"{result.get('presentations', 0)} 套演示"
+            )
             job.result_json = json.dumps(result, ensure_ascii=False)
             await db.commit()
         except Exception as exc:

@@ -17,6 +17,7 @@ import type {
   ExamTake,
   ExtractionResult,
   KnowledgeNode,
+  KnowledgePresentation,
   KnowledgeUnit,
   Material,
   MaterialDetail,
@@ -308,6 +309,30 @@ export async function updateKnowledgeUnit(
     method: "PATCH",
     body: JSON.stringify(payload),
   });
+}
+
+export async function fetchKnowledgePresentation(
+  unitId: string,
+): Promise<KnowledgePresentation | null> {
+  const data = await request<{
+    unit_id: string;
+    presentation: KnowledgePresentation | null;
+    model: string;
+  }>(`/api/knowledge/units/${encodeURIComponent(unitId)}/presentation`);
+  return data.presentation;
+}
+
+export async function generateKnowledgePresentation(
+  unitId: string,
+): Promise<KnowledgePresentation | null> {
+  const data = await request<{
+    unit_id: string;
+    presentation: KnowledgePresentation | null;
+    model: string;
+  }>(`/api/knowledge/units/${encodeURIComponent(unitId)}/presentation`, {
+    method: "POST",
+  });
+  return data.presentation;
 }
 
 export async function fetchSkills(options?: {

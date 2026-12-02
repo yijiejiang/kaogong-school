@@ -10,6 +10,7 @@ import {
   Loader2,
   Pencil,
   Plus,
+  Presentation,
   RefreshCw,
   Sparkles,
   X,
@@ -17,18 +18,27 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { KnowledgeDeck } from "@/components/KnowledgeDeck";
+
 import {
   createKnowledgeUnit,
   createPointFromUnit,
   extractMaterialUnits,
   fetchKnowledgeExtractJob,
+  fetchKnowledgePresentation,
   fetchKnowledgeUnits,
   fetchMaterials,
   fetchSkills,
+  generateKnowledgePresentation,
   updateKnowledgeUnit,
   updateSkill,
 } from "@/lib/api";
-import type { KnowledgeUnit, Material, Skill } from "@/lib/types";
+import type {
+  KnowledgePresentation,
+  KnowledgeUnit,
+  Material,
+  Skill,
+} from "@/lib/types";
 import { cn, formatRelative } from "@/lib/utils";
 
 const CHUNK_TYPE_LABEL: Record<string, string> = {
@@ -55,7 +65,8 @@ type StatusFilter =
   | "draft"
   | "approved"
   | "rejected"
-  | "proposal";
+  | "proposal"
+  | "presentation";
 
 export default function KnowledgeMiningPage() {
   const [units, setUnits] = useState<KnowledgeUnit[]>([]);
@@ -68,6 +79,11 @@ export default function KnowledgeMiningPage() {
   const [busyId, setBusyId] = useState("");
   const [extracting, setExtracting] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [deck, setDeck] = useState<{
+    unit: KnowledgeUnit;
+    presentation: KnowledgePresentation | null;
+  } | null>(null);
+  const [deckLoadingId, setDeckLoadingId] = useState("");
   const [notice, setNotice] = useState<{
     kind: "success" | "error";
     text: string;
@@ -119,6 +135,9 @@ export default function KnowledgeMiningPage() {
     if (status === "proposal") {
       return units.filter((unit) => Boolean(unit.proposed_knowledge_point));
     }
+    if (status === "presentation") {
+      return units.filter((unit) => unit.has_presentation);
+    }
     return units.filter((unit) => unit.status === status);
   }, [status, units]);
 
@@ -129,6 +148,40 @@ export default function KnowledgeMiningPage() {
         : skills.filter((skill) => skill.status === status),
     [skills, status],
   );
+
+  const openDeck = async (unit: KnowledgeUnit) => {
+    if (deckLoadingId) return;
+    setDeckLoadingId(unit.id);
+    try {
+      let presentation: KnowledgePresentation | null = null;
+      if (unit.has_presentation) {
+        presentation = await fetchKnowledgePresentation(unit.id);
+      }
+      if (!presentation || presentation.slides.length === 0) {
+        presentation = await generateKnowledgePresentation(unit.id);
+        if (presentation && presentation.slides.length > 0) {
+          setUnits((current) =>
+            current.map((item) =>
+              item.id === unit.id
+                ? { ...item, has_presentation: true }
+                : item,
+            ),
+          );
+        }
+      }
+      if (!presentation || presentation.slides.length === 0) {
+        throw new Error("没有生成可播放的演示");
+      }
+      setDeck({ unit, presentation });
+    } catch (error) {
+      setNotice({
+        kind: "error",
+        text: error instanceof Error ? error.message : "演示生成失败",
+      });
+    } finally {
+      setDeckLoadingId("");
+    }
+  };
 
   const patchUnit = async (
     unit: KnowledgeUnit,
@@ -220,7 +273,9 @@ export default function KnowledgeMiningPage() {
         kind: "success",
         text: `抽取完成：${body?.units ?? 0} 个知识单元、${
           body?.skills ?? 0
-        } 个技能${body?.warning ? `。${body.warning}` : ""}`,
+        } 个技能${
+          body?.presentations ? `、${body.presentations} 套演示` : ""
+        }${body?.warning ? `。${body.warning}` : ""}`,
       });
       await load();
     } catch (error) {
@@ -352,7 +407,12 @@ export default function KnowledgeMiningPage() {
               <button
                 key={value}
                 type="button"
-                onClick={() => setTab(value)}
+                onClick={() => {
+                  setTab(value);
+                  if (value === "skills" && status === "presentation") {
+                    setStatus("all");
+                  }
+                }}
                 className={cn(
                   "rounded-md px-3 py-1.5 font-medium transition",
                   tab === value
@@ -371,8 +431,13 @@ export default function KnowledgeMiningPage() {
                 ["proposal", "新知识点"],
                 ["approved", "已通过"],
                 ["rejected", "已驳回"],
+                ...(tab === "units"
+                  ? ([["presentation", "有演示"]] as Array<
+                      [StatusFilter, string]
+                    >)
+                  : []),
                 ["all", "全部"],
-              ] as const
+              ] as Array<[StatusFilter, string]>
             ).map(([value, label]) => (
               <button
                 key={value}
@@ -413,9 +478,11 @@ export default function KnowledgeMiningPage() {
                   unit={unit}
                   materials={materials}
                   busy={busyId === unit.id}
+                  presenting={deckLoadingId === unit.id}
                   onStatus={(next) => patchUnit(unit, { status: next })}
                   onSave={(payload) => patchUnit(unit, payload)}
                   onCreatePoint={() => void handleCreatePoint(unit)}
+                  onPresent={() => void openDeck(unit)}
                 />
               ))
             )}
@@ -457,6 +524,14 @@ export default function KnowledgeMiningPage() {
           }}
         />
       )}
+
+      {deck && (
+        <KnowledgeDeck
+          unit={deck.unit}
+          presentation={deck.presentation}
+          onClose={() => setDeck(null)}
+        />
+      )}
     </main>
   );
 }
@@ -473,20 +548,24 @@ type UnitCardProps = {
   unit: KnowledgeUnit;
   materials: Material[];
   busy: boolean;
+  presenting: boolean;
   onStatus: (status: string) => void;
   onSave: (
     payload: Parameters<typeof updateKnowledgeUnit>[1],
   ) => void;
   onCreatePoint: () => void;
+  onPresent: () => void;
 };
 
 function UnitCard({
   unit,
   materials,
   busy,
+  presenting,
   onStatus,
   onSave,
   onCreatePoint,
+  onPresent,
 }: UnitCardProps) {
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -596,6 +675,24 @@ function UnitCard({
         </button>
         <span className="flex-1" />
         {busy && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#8a8475]" />}
+        <button
+          type="button"
+          disabled={presenting}
+          onClick={onPresent}
+          title={
+            unit.has_presentation
+              ? "全屏演示这个知识单元"
+              : "用知识模型生成带公式、表格、图形的全屏演示"
+          }
+          className="inline-flex items-center gap-1 rounded-lg border border-[#d8c39a] bg-[#fffaf0] px-2.5 py-1 text-[11px] font-medium text-[#8a6a24] disabled:opacity-40"
+        >
+          {presenting ? (
+            <Loader2 className="h-3 w-3 animate-spin" />
+          ) : (
+            <Presentation className="h-3 w-3" />
+          )}
+          {presenting ? "生成中" : unit.has_presentation ? "演示" : "生成演示"}
+        </button>
         <button
           type="button"
           disabled={busy}
@@ -893,7 +990,9 @@ function CreateUnitDialog({
   onCreate,
 }: {
   onClose: () => void;
-  onCreate: (payload: Parameters<typeof createKnowledgeUnit>[0]) => void;
+  onCreate: (
+    payload: Parameters<typeof createKnowledgeUnit>[0],
+  ) => Promise<void> | void;
 }) {
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
@@ -902,6 +1001,7 @@ function CreateUnitDialog({
   const [pitfalls, setPitfalls] = useState("");
   const [variants, setVariants] = useState("");
   const [kpName, setKpName] = useState("");
+  const [saving, setSaving] = useState(false);
 
   const splitLines = (value: string) =>
     value
@@ -909,17 +1009,22 @@ function CreateUnitDialog({
       .map((line) => line.trim())
       .filter(Boolean);
 
-  const submit = () => {
-    if (!title.trim()) return;
-    onCreate({
-      title: title.trim(),
-      summary: summary.trim(),
-      definition: definition.trim(),
-      steps: splitLines(steps),
-      pitfalls: splitLines(pitfalls),
-      variants: splitLines(variants),
-      knowledge_point_name: kpName.trim(),
-    });
+  const submit = async () => {
+    if (!title.trim() || saving) return;
+    setSaving(true);
+    try {
+      await onCreate({
+        title: title.trim(),
+        summary: summary.trim(),
+        definition: definition.trim(),
+        steps: splitLines(steps),
+        pitfalls: splitLines(pitfalls),
+        variants: splitLines(variants),
+        knowledge_point_name: kpName.trim(),
+      });
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -933,7 +1038,8 @@ function CreateUnitDialog({
         </div>
         <p className="mt-1 text-[11px] leading-5 text-[#8a8475]">
           做题后自己整理的分析可以直接写在这里，不必回对话让答疑老师代劳。
-          列表、陷阱、变式每行一条。
+          列表、陷阱、变式每行一条。保存时会同步生成带公式、表格、图形的
+          全屏演示，可能需要几十秒。
         </p>
 
         <div className="mt-4 space-y-3">
@@ -1017,11 +1123,12 @@ function CreateUnitDialog({
           </button>
           <button
             type="button"
-            onClick={submit}
-            disabled={!title.trim()}
-            className="h-9 rounded-lg bg-ink px-4 text-xs font-medium text-white disabled:opacity-40"
+            onClick={() => void submit()}
+            disabled={!title.trim() || saving}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-ink px-4 text-xs font-medium text-white disabled:opacity-40"
           >
-            保存
+            {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {saving ? "生成演示中" : "保存"}
           </button>
         </div>
       </div>

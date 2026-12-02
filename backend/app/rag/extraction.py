@@ -15,6 +15,7 @@ from app.db.models import Chunk, KnowledgePoint, KnowledgeUnit, Material, Skill
 from app.rag.evidence import check_evidence
 from app.schemas.settings import LlmSettings
 from app.services.extract_scopes import build_scopes, scope_chunk_ids
+from app.services.knowledge_deck import generate_decks
 from app.services.llm import normalize_model, role_model_config
 from app.services.opencode import extra_headers
 from app.services.usage import record_usage
@@ -719,6 +720,7 @@ async def extract_material_units(
             "units": 0,
             "skills": 0,
             "new_skills": 0,
+            "presentations": 0,
             "proposals": 0,
             "model": "",
             "warning": "",
@@ -778,8 +780,17 @@ async def extract_material_units(
         raw["proposed_reason"] = "抽取到现有知识树未覆盖的技能/考点。"
         proposals += 1
 
+    # 随知识单元一起生成全屏演示（公式、表格、流程、示意图），前端点开即播
+    capped_units = units_raw[: MAX_RULE_CHUNKS * MAX_UNITS_PER_CHUNK]
+    decks: dict[int, dict] = {}
+    if model_used != "rule" and not get_settings().mock_llm:
+        try:
+            decks = await generate_decks(db, llm, capped_units)
+        except Exception as exc:  # noqa: BLE001 - 演示失败不影响知识入库
+            logger.warning("knowledge deck generation failed: %s", exc)
+
     unit_rows: list[KnowledgeUnit] = []
-    for raw in units_raw[: MAX_RULE_CHUNKS * MAX_UNITS_PER_CHUNK]:
+    for index, raw in enumerate(capped_units):
         if not raw.get("title") and not raw.get("summary"):
             continue
         skill_label = str(raw.get("skill_name") or "").strip()[:128]
@@ -822,6 +833,9 @@ async def extract_material_units(
             status="draft" if raw.get("evidence_ok", True) else "needs_review",
             evidence_json=json.dumps(raw.get("evidence") or [], ensure_ascii=False),
             evidence_note=str(raw.get("evidence_reason") or "")[:200],
+            presentation_json=json.dumps(
+                decks.get(index) or {}, ensure_ascii=False
+            ),
             extraction_model=raw.get("model", model_used),
         )
         db.add(row)
@@ -835,6 +849,7 @@ async def extract_material_units(
         "units": len(unit_rows),
         "skills": len({row.skill_id for row in unit_rows if row.skill_id}),
         "new_skills": changed_skills,
+        "presentations": len(decks),
         "proposals": len(
             {
                 row.proposed_knowledge_point

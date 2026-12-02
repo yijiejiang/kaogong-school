@@ -62,6 +62,7 @@ KNOWLEDGE_UNIT_COLUMNS = {
     "proposed_parent_id": "VARCHAR(64) NOT NULL DEFAULT ''",
     "proposed_reason": "TEXT NOT NULL DEFAULT ''",
     "evidence_note": "TEXT NOT NULL DEFAULT ''",
+    "presentation_json": "TEXT NOT NULL DEFAULT ''",
 }
 
 SKILL_COLUMNS = {

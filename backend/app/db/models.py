@@ -156,6 +156,8 @@ class KnowledgeUnit(Base):
     evidence_json: Mapped[str] = mapped_column(Text, default="[]")
     # 出处核对结论：为空表示没问题，否则说明页码标错或找不到原文
     evidence_note: Mapped[str] = mapped_column(Text, default="")
+    # 保存知识单元时同步生成的全屏演示（幻灯片 JSON，含公式/表格/图形）
+    presentation_json: Mapped[str] = mapped_column(Text, default="")
     extraction_model: Mapped[str] = mapped_column(String(128), default="")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow

@@ -193,3 +193,18 @@ select {
 .typing-dot {
   animation: pulse-dot 1.1s infinite ease-in-out;
 }
+
+@keyframes deck-slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.deck-slide {
+  animation: deck-slide-in 0.25s ease-out both;
+}

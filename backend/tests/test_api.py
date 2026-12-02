@@ -1306,6 +1306,134 @@ def test_knowledge_extraction_review_flow() -> None:
         assert all(unit["status"] == "draft" for unit in fresh)
 
 
+def test_knowledge_deck_normalization() -> None:
+    from app.services.knowledge_deck import normalize_deck
+
+    deck = normalize_deck(
+        {
+            "slides": [
+                {"layout": "cover", "title": "封面", "subtitle": "摘要"},
+                {
+                    "title": "公式与表格",
+                    "blocks": [
+                        {"type": "formula", "latex": "\\frac{a}{b}"},
+                        {
+                            "type": "table",
+                            "headers": ["方案", "速度"],
+                            "rows": [["甲", "快"], ["乙", "慢"]],
+                        },
+                        {
+                            "type": "svg",
+                            "code": (
+                                '<svg viewBox="0 0 10 10">'
+                                '<rect width="10" height="10"/></svg>'
+                            ),
+                        },
+                        {
+                            "type": "svg",
+                            "code": '<svg onload="alert(1)"></svg>',
+                        },
+                    ],
+                },
+            ]
+        },
+        "test-model",
+    )
+    assert deck is not None
+    assert deck["model"] == "test-model"
+    assert len(deck["slides"]) == 2
+    kinds = [block["type"] for block in deck["slides"][1]["blocks"]]
+    assert kinds == ["formula", "table", "svg"]
+    assert normalize_deck({"slides": []}) is None
+
+
+def test_knowledge_presentation_api() -> None:
+    import asyncio
+
+    from app.db.models import KnowledgeUnit
+    from app.db.session import SessionLocal
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/knowledge/units",
+            json={"title": "演示测试单元", "summary": "摘要"},
+        ).json()
+        assert created["has_presentation"] is False
+
+        empty = client.get(
+            f"/api/knowledge/units/{created['id']}/presentation"
+        )
+        assert empty.status_code == 200
+        assert empty.json()["presentation"] is None
+
+        empty_page = client.get(
+            f"/api/knowledge/units/{created['id']}/presentation.html"
+        )
+        assert empty_page.status_code == 200
+        assert "还没有生成演示" in empty_page.text
+
+        async def save_deck() -> None:
+            async with SessionLocal() as db:
+                row = await db.get(KnowledgeUnit, created["id"])
+                assert row is not None
+                row.presentation_json = json.dumps(
+                    {
+                        "version": 1,
+                        "model": "test-model",
+                        "slides": [
+                            {"layout": "cover", "title": "演示测试单元"},
+                            {
+                                "title": "核心公式",
+                                "blocks": [
+                                    {"type": "formula", "latex": "a+b=c"}
+                                ],
+                            },
+                        ],
+                    },
+                    ensure_ascii=False,
+                )
+                await db.commit()
+
+        asyncio.run(save_deck())
+
+        page = client.get(
+            f"/api/knowledge/units/{created['id']}/presentation.html"
+        )
+        assert page.status_code == 200
+        assert "id='deck'" in page.text
+        assert "知识演示" in page.text
+        assert "default-src 'self'" in page.headers.get(
+            "content-security-policy", ""
+        )
+        asset = client.get("/static/katex/katex.min.js")
+        assert asset.status_code == 200
+
+        listed = client.get(
+            "/api/knowledge/units", params={"limit": 20}
+        ).json()
+        target = next(item for item in listed if item["id"] == created["id"])
+        assert target["has_presentation"] is True
+
+        fetched = client.get(
+            f"/api/knowledge/units/{created['id']}/presentation"
+        ).json()
+        assert fetched["model"] == "test-model"
+        assert len(fetched["presentation"]["slides"]) == 2
+
+        # 改内容后旧演示失效，下次点演示会重新生成
+        patched = client.patch(
+            f"/api/knowledge/units/{created['id']}",
+            json={"summary": "改过的摘要"},
+        ).json()
+        assert patched["has_presentation"] is False
+        assert (
+            client.get(
+                f"/api/knowledge/units/{created['id']}/presentation"
+            ).json()["presentation"]
+            is None
+        )
+
+
 def test_reindex_clears_knowledge_units() -> None:
     with _auto_extraction(), TestClient(app) as client:
         material = _seed_sample(client)

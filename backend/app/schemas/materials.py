@@ -167,9 +167,16 @@ class KnowledgeUnitOut(BaseModel):
     confidence: float = 0.0
     status: str = "draft"
     evidence: list[dict] = Field(default_factory=list)
+    has_presentation: bool = False
     extraction_model: str = ""
     created_at: datetime
     updated_at: datetime
+
+
+class KnowledgePresentationOut(BaseModel):
+    unit_id: str
+    presentation: dict | None = None
+    model: str = ""
 
 
 class KnowledgeUnitCreate(BaseModel):

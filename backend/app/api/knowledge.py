@@ -1,10 +1,12 @@
 import hashlib
 import json
+import logging
 import uuid
 from datetime import UTC, timedelta
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,6 +25,7 @@ from app.rag.index import get_knowledge_card, list_knowledge_tree
 from app.schemas.materials import (
     KnowledgeCardOut,
     KnowledgeNode,
+    KnowledgePresentationOut,
     KnowledgeUnitCreate,
     KnowledgeUnitOut,
     KnowledgeUnitUpdate,
@@ -30,7 +33,18 @@ from app.schemas.materials import (
     SkillUpdate,
 )
 from app.services.analytics import load_mastery_items
+from app.services.knowledge_deck import (
+    DeckNotConfigured,
+    generate_unit_deck,
+)
+from app.services.knowledge_deck_html import (
+    render_empty_presentation_html,
+    render_presentation_html,
+)
 from app.services.question_extraction import start_knowledge_extraction
+from app.services.settings_service import load_llm_settings
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/knowledge", tags=["knowledge"])
 
@@ -45,7 +59,41 @@ def _list(value: str) -> list:
     return parsed if isinstance(parsed, list) else []
 
 
+def _presentation(unit: KnowledgeUnit) -> dict | None:
+    raw = (unit.presentation_json or "").strip()
+    if not raw or raw == "{}":
+        return None
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(payload, dict) and payload.get("slides"):
+        return payload
+    return None
+
+
+def _deck_input(unit: KnowledgeUnit) -> dict:
+    return {
+        "title": unit.title,
+        "summary": unit.summary,
+        "definition": unit.definition,
+        "signals": _list(unit.signals_json),
+        "conditions": _list(unit.conditions_json),
+        "steps": _list(unit.steps_json),
+        "pitfalls": _list(unit.pitfalls_json),
+        "examples": _list(unit.examples_json),
+        "exam_pattern": unit.exam_pattern,
+        "variants": _list(unit.variants_json),
+        "question_design": _list(unit.question_design_json),
+        "connections": _list(unit.connections_json),
+        "knowledge_point_name": unit.knowledge_point_name,
+        "skill_name": unit.skill_name,
+        "evidence": _list(unit.evidence_json),
+    }
+
+
 def _unit_out(unit: KnowledgeUnit) -> KnowledgeUnitOut:
+    presentation_json = (unit.presentation_json or "").strip()
     return KnowledgeUnitOut(
         id=unit.id,
         material_id=unit.material_id,
@@ -73,6 +121,9 @@ def _unit_out(unit: KnowledgeUnit) -> KnowledgeUnitOut:
         confidence=unit.confidence,
         status=unit.status,
         evidence=_list(unit.evidence_json),
+        has_presentation=bool(
+            presentation_json and presentation_json != "{}"
+        ),
         extraction_model=unit.extraction_model,
         created_at=unit.created_at,
         updated_at=unit.updated_at,
@@ -156,6 +207,89 @@ async def knowledge_units(
     return [_unit_out(unit) for unit in rows]
 
 
+@router.get(
+    "/units/{unit_id}/presentation",
+    response_model=KnowledgePresentationOut,
+)
+async def get_unit_presentation(
+    unit_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> KnowledgePresentationOut:
+    unit = await db.get(KnowledgeUnit, unit_id)
+    if unit is None:
+        raise HTTPException(status_code=404, detail="知识单元不存在。")
+    payload = _presentation(unit)
+    return KnowledgePresentationOut(
+        unit_id=unit.id,
+        presentation=payload,
+        model=str(payload.get("model") or "") if payload else "",
+    )
+
+
+_DECK_CSP = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data:; "
+    "font-src 'self'; "
+    "connect-src 'self'; "
+    "base-uri 'none'; "
+    "form-action 'none'"
+)
+
+
+@router.get(
+    "/units/{unit_id}/presentation.html",
+    response_class=HTMLResponse,
+)
+async def unit_presentation_page(
+    unit_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> HTMLResponse:
+    """供 iOS WKWebView 打开的自包含全屏演示页。"""
+    unit = await db.get(KnowledgeUnit, unit_id)
+    if unit is None:
+        raise HTTPException(status_code=404, detail="知识单元不存在。")
+    payload = _presentation(unit)
+    if payload is None:
+        return HTMLResponse(render_empty_presentation_html(unit.title))
+    return HTMLResponse(
+        render_presentation_html(unit.title, payload),
+        headers={"Content-Security-Policy": _DECK_CSP},
+    )
+
+
+@router.post(
+    "/units/{unit_id}/presentation",
+    response_model=KnowledgePresentationOut,
+)
+async def build_unit_presentation(
+    unit_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> KnowledgePresentationOut:
+    """重新生成单个知识单元的演示（旧数据或生成失败时用）。"""
+    unit = await db.get(KnowledgeUnit, unit_id)
+    if unit is None:
+        raise HTTPException(status_code=404, detail="知识单元不存在。")
+    llm = await load_llm_settings(db)
+    try:
+        deck = await generate_unit_deck(db, llm, _deck_input(unit))
+    except DeckNotConfigured as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.warning("unit presentation failed: %s", exc)
+        raise HTTPException(
+            status_code=502, detail=f"演示生成失败：{str(exc)[:200]}"
+        ) from exc
+    unit.presentation_json = json.dumps(deck, ensure_ascii=False)
+    await db.commit()
+    return KnowledgePresentationOut(
+        unit_id=unit.id,
+        presentation=deck,
+        model=str(deck.get("model") or ""),
+    )
+
+
 @router.post("/units", response_model=KnowledgeUnitOut)
 async def create_knowledge_unit(
     payload: KnowledgeUnitCreate,
@@ -169,6 +303,30 @@ async def create_knowledge_unit(
     title = payload.title.strip()
     if not title:
         raise HTTPException(status_code=400, detail="标题不能为空。")
+
+    # 手动录入同样在保存时生成演示；失败不影响这条记录
+    deck: dict = {}
+    try:
+        llm = await load_llm_settings(db)
+        deck = await generate_unit_deck(
+            db,
+            llm,
+            {
+                "title": title,
+                "summary": payload.summary,
+                "definition": payload.definition,
+                "signals": payload.signals,
+                "conditions": payload.conditions,
+                "steps": payload.steps,
+                "pitfalls": payload.pitfalls,
+                "examples": payload.examples,
+                "exam_pattern": payload.exam_pattern,
+                "variants": payload.variants,
+                "knowledge_point_name": payload.knowledge_point_name,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - 演示不是保存的前提
+        logger.warning("manual unit deck generation failed: %s", exc)
 
     unit = KnowledgeUnit(
         id=uuid.uuid4().hex,
@@ -188,6 +346,9 @@ async def create_knowledge_unit(
         knowledge_point_id=payload.knowledge_point_id,
         knowledge_point_name=payload.knowledge_point_name,
         status="draft",
+        presentation_json=(
+            json.dumps(deck, ensure_ascii=False) if deck else ""
+        ),
     )
     db.add(unit)
     await db.commit()
@@ -242,6 +403,10 @@ async def update_knowledge_unit(
         and data["knowledge_point_name"] is not None
     ):
         unit.knowledge_point_name = str(data["knowledge_point_name"])
+
+    if data:
+        # 内容改过，旧演示就过期了；下次点「演示」时按新内容重新生成
+        unit.presentation_json = ""
 
     await db.commit()
     await db.refresh(unit)

@@ -1006,7 +1006,10 @@ struct KnowledgeUnitItem: Decodable, Identifiable {
     let proposedReason: String
     let confidence: Double
     let status: String
+    let hasPresentation: Bool?
     let extractionModel: String
+
+    var presentationReady: Bool { hasPresentation == true }
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -1033,7 +1036,18 @@ struct KnowledgeUnitItem: Decodable, Identifiable {
         case proposedReason = "proposed_reason"
         case confidence
         case status
+        case hasPresentation = "has_presentation"
         case extractionModel = "extraction_model"
+    }
+}
+
+struct KnowledgePresentationResponse: Decodable {
+    let unitId: String
+    let model: String
+
+    enum CodingKeys: String, CodingKey {
+        case unitId = "unit_id"
+        case model
     }
 }
 
@@ -1215,6 +1229,7 @@ struct ExtractionResult: Decodable {
     let units: Int
     let skills: Int
     let newSkills: Int
+    let presentations: Int?
     let proposals: Int
     let model: String
     let warning: String
@@ -1224,6 +1239,7 @@ struct ExtractionResult: Decodable {
         case units
         case skills
         case newSkills = "new_skills"
+        case presentations
         case proposals
         case model
         case warning

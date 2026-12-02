@@ -256,9 +256,63 @@ export type KnowledgeUnit = {
   confidence: number;
   status: string;
   evidence: KnowledgeEvidence[];
+  has_presentation: boolean;
   extraction_model: string;
   created_at: string;
   updated_at: string;
+};
+
+export type DeckBlock =
+  | { type: "text"; text: string }
+  | { type: "bullets"; items: string[] }
+  | { type: "steps"; items: string[] }
+  | { type: "formula"; latex: string; caption?: string }
+  | {
+      type: "table";
+      caption?: string;
+      headers: string[];
+      rows: string[][];
+    }
+  | {
+      type: "callout";
+      tone?: "key" | "tip" | "warn";
+      title?: string;
+      text: string;
+    }
+  | {
+      type: "compare";
+      left: { title?: string; items: string[] };
+      right: { title?: string; items: string[] };
+    }
+  | { type: "example"; question: string; solution?: string }
+  | {
+      type: "flow";
+      direction?: "horizontal" | "vertical";
+      caption?: string;
+      nodes: string[];
+    }
+  | {
+      type: "chart";
+      kind?: "bar" | "line";
+      caption?: string;
+      labels: string[];
+      series: Array<{ name?: string; values: number[] }>;
+    }
+  | { type: "quote"; text: string; source?: string }
+  | { type: "svg"; caption?: string; code: string };
+
+export type DeckSlide = {
+  layout?: "cover" | "section" | "content";
+  eyebrow?: string;
+  title: string;
+  subtitle?: string;
+  blocks?: DeckBlock[];
+};
+
+export type KnowledgePresentation = {
+  version?: number;
+  model?: string;
+  slides: DeckSlide[];
 };
 
 export type Skill = {
@@ -294,6 +348,7 @@ export type ExtractionResult = {
   units: number;
   skills: number;
   new_skills: number;
+  presentations: number;
   proposals: number;
   model: string;
   warning: string;

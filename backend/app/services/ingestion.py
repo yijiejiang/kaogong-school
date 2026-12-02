@@ -494,13 +494,14 @@ async def run_ingestion_job(job_id: str, material_id: str) -> None:
                 "units": 0,
                 "skills": 0,
                 "new_skills": 0,
+                "presentations": 0,
                 "proposals": 0,
                 "model": "",
                 "warning": "",
             }
             if settings.enable_knowledge_extraction:
                 job.progress = 0.9
-                job.message = "抽取知识单元"
+                job.message = "抽取知识单元并生成演示"
                 await db.commit()
                 try:
                     extraction = await extract_material_units(
@@ -547,6 +548,11 @@ async def run_ingestion_job(job_id: str, material_id: str) -> None:
             slide_count = len(slide_items or [])
             job.message = (
                 f"已索引 {count} 个分块，抽取 {extraction['units']} 个知识单元。"
+                + (
+                    f" 生成 {extraction['presentations']} 套全屏演示。"
+                    if extraction.get("presentations")
+                    else ""
+                )
                 + (
                     f" 发现 {extraction['proposals']} 个新知识点候选。"
                     if extraction.get("proposals")

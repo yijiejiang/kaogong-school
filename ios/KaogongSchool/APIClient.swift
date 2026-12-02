@@ -54,11 +54,12 @@ actor APIClient {
         _ path: String,
         method: String = "GET",
         query: [String: String] = [:],
-        body: Data? = nil
+        body: Data? = nil,
+        timeout: TimeInterval = 120
     ) async throws -> T {
         var request = URLRequest(url: try url(path, query: query))
         request.httpMethod = method
-        request.timeoutInterval = 120
+        request.timeoutInterval = timeout
         if let body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -528,6 +529,22 @@ actor APIClient {
             method: "PATCH",
             json: payload
         )
+    }
+
+    func generateKnowledgePresentation(
+        id: String
+    ) async throws -> KnowledgePresentationResponse {
+        let body = try JSONSerialization.data(withJSONObject: [:])
+        return try await perform(
+            "/api/knowledge/units/\(id)/presentation",
+            method: "POST",
+            body: body,
+            timeout: 300
+        )
+    }
+
+    nonisolated func knowledgePresentationURL(id: String) -> URL? {
+        URL(string: baseURLString + "/api/knowledge/units/\(id)/presentation.html")
     }
 
     func createPointFromUnit(id: String) async throws -> CreatePointResponse {
