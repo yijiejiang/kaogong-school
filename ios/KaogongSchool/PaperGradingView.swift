@@ -1,3 +1,4 @@
+import AVFoundation
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -131,7 +132,6 @@ private struct NewPaperSheet: View {
     @State private var duration = 30
     @State private var images: [UIImage] = []
     @State private var photoSource: PaperPhotoSource?
-    @State private var cameraImage: UIImage?
     @State private var creating = false
     @State private var progress = ""
     @State private var error: String?
@@ -154,22 +154,19 @@ private struct NewPaperSheet: View {
                 }
 
                 Section("试卷照片") {
-                    HStack {
-                        Button {
-                            photoSource = .library
-                        } label: {
-                            Label("从相册选择", systemImage: "photo.on.rectangle")
+                    Button {
+                        photoSource = .library
+                    } label: {
+                        Label("从相册选择", systemImage: "photo.on.rectangle")
+                    }
+                    Button {
+                        if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                            photoSource = .camera
+                        } else {
+                            error = "当前设备没有可用相机，请从相册选择。"
                         }
-                        Spacer()
-                        Button {
-                            if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                                photoSource = .camera
-                            } else {
-                                error = "当前设备没有可用相机，请从相册选择。"
-                            }
-                        } label: {
-                            Label("拍照", systemImage: "camera")
-                        }
+                    } label: {
+                        Label("拍照", systemImage: "camera")
                     }
                     if !images.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -236,11 +233,6 @@ private struct NewPaperSheet: View {
                     Button("取消") { dismiss() }
                 }
             }
-            .onChange(of: cameraImage) { _, image in
-                if let image { images.append(image) }
-                cameraImage = nil
-                photoSource = nil
-            }
             .fullScreenCover(item: $photoSource) { source in
                 switch source {
                 case .library:
@@ -253,7 +245,10 @@ private struct NewPaperSheet: View {
                         photoSource = nil
                     }
                 case .camera:
-                    CameraPicker(image: $cameraImage)
+                    FullScreenCameraView { image in
+                        images.append(image)
+                        photoSource = nil
+                    }
                 }
             }
         }
@@ -348,43 +343,172 @@ struct PhotoLibraryPicker: UIViewControllerRepresentable {
     }
 }
 
-struct CameraPicker: UIViewControllerRepresentable {
-    @Binding var image: UIImage?
+final class CameraModel: NSObject, ObservableObject, AVCapturePhotoCaptureDelegate {
+    @Published var error: String?
+    let session = AVCaptureSession()
+    private let output = AVCapturePhotoOutput()
+    private var completion: ((UIImage?) -> Void)?
+    private var configured = false
+
+    func start() async {
+        let granted = await AVCaptureDevice.requestAccess(for: .video)
+        guard granted else {
+            await MainActor.run {
+                self.error = "没有相机权限，请到系统设置里允许考公私塾使用相机。"
+            }
+            return
+        }
+        guard let device = AVCaptureDevice.default(
+            .builtInWideAngleCamera,
+            for: .video,
+            position: .back
+        ) else {
+            await MainActor.run { self.error = "当前设备没有可用相机。" }
+            return
+        }
+        if !configured {
+            do {
+                let input = try AVCaptureDeviceInput(device: device)
+                session.beginConfiguration()
+                session.sessionPreset = .photo
+                if session.canAddInput(input) {
+                    session.addInput(input)
+                }
+                if session.canAddOutput(output) {
+                    session.addOutput(output)
+                }
+                session.commitConfiguration()
+                configured = true
+            } catch {
+                await MainActor.run {
+                    self.error = "相机启动失败：\(error.localizedDescription)"
+                }
+                return
+            }
+        }
+        if let connection = output.connection(with: .video),
+           connection.isVideoRotationAngleSupported(90) {
+            connection.videoRotationAngle = 90
+        }
+        Task.detached(priority: .userInitiated) { [session] in
+            if !session.isRunning {
+                session.startRunning()
+            }
+        }
+    }
+
+    func stop() {
+        Task.detached(priority: .background) { [session] in
+            if session.isRunning {
+                session.stopRunning()
+            }
+        }
+    }
+
+    func capture(completion: @escaping (UIImage?) -> Void) {
+        self.completion = completion
+        output.capturePhoto(with: AVCapturePhotoSettings(), delegate: self)
+    }
+
+    func photoOutput(
+        _ output: AVCapturePhotoOutput,
+        didFinishProcessingPhoto photo: AVCapturePhoto,
+        error: Error?
+    ) {
+        let image = photo.fileDataRepresentation().flatMap { UIImage(data: $0) }
+        let callback = completion
+        completion = nil
+        Task { @MainActor in
+            callback?(image)
+        }
+    }
+}
+
+final class PaperCameraPreviewView: UIView {
+    override class var layerClass: AnyClass {
+        AVCaptureVideoPreviewLayer.self
+    }
+
+    var previewLayer: AVCaptureVideoPreviewLayer {
+        layer as! AVCaptureVideoPreviewLayer
+    }
+}
+
+struct PaperCameraPreview: UIViewRepresentable {
+    let session: AVCaptureSession
+
+    func makeUIView(context: Context) -> PaperCameraPreviewView {
+        let view = PaperCameraPreviewView()
+        view.backgroundColor = .black
+        view.previewLayer.session = session
+        view.previewLayer.videoGravity = .resizeAspectFill
+        return view
+    }
+
+    func updateUIView(_ view: PaperCameraPreviewView, context: Context) {}
+}
+
+struct FullScreenCameraView: View {
     @Environment(\.dismiss) private var dismiss
+    @StateObject private var camera = CameraModel()
+    let onCapture: (UIImage) -> Void
 
-    func makeUIViewController(context: Context) -> UIImagePickerController {
-        let picker = UIImagePickerController()
-        picker.sourceType = .camera
-        picker.modalPresentationStyle = .fullScreen
-        picker.allowsEditing = false
-        picker.delegate = context.coordinator
-        return picker
-    }
-
-    func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(self)
-    }
-
-    final class Coordinator: NSObject, UINavigationControllerDelegate, UIImagePickerControllerDelegate {
-        let parent: CameraPicker
-
-        init(_ parent: CameraPicker) {
-            self.parent = parent
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            PaperCameraPreview(session: camera.session)
+                .ignoresSafeArea()
+            VStack {
+                HStack {
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.title3.bold())
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                            .background(.black.opacity(0.35))
+                            .clipShape(Circle())
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 8)
+                Spacer()
+                Button {
+                    camera.capture { image in
+                        if let image {
+                            onCapture(image)
+                            dismiss()
+                        } else {
+                            camera.error = "拍照失败，请重试。"
+                        }
+                    }
+                } label: {
+                    ZStack {
+                        Circle()
+                            .stroke(.white.opacity(0.85), lineWidth: 5)
+                            .frame(width: 78, height: 78)
+                        Circle()
+                            .fill(.white)
+                            .frame(width: 62, height: 62)
+                    }
+                }
+                .padding(.bottom, 28)
+            }
+            if let error = camera.error {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.white)
+                    .padding(12)
+                    .background(.black.opacity(0.65))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .padding(.horizontal, 24)
+            }
         }
-
-        func imagePickerController(
-            _ picker: UIImagePickerController,
-            didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
-        ) {
-            parent.image = info[.originalImage] as? UIImage
-            parent.dismiss()
-        }
-
-        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
-            parent.dismiss()
-        }
+        .statusBarHidden(true)
+        .task { await camera.start() }
+        .onDisappear { camera.stop() }
     }
 }
 
