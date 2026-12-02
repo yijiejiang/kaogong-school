@@ -2,6 +2,13 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
+private enum PaperPhotoSource: String, Identifiable {
+    case library
+    case camera
+
+    var id: String { rawValue }
+}
+
 private let paperModules = [
     "资料分析", "判断推理", "数量关系", "言语理解与表达",
     "常识判断", "科学推理", "申论", "其他",
@@ -122,9 +129,8 @@ private struct NewPaperSheet: View {
     @State private var subject = "行测"
     @State private var module = "资料分析"
     @State private var duration = 30
-    @State private var pickerItems: [PhotosPickerItem] = []
     @State private var images: [UIImage] = []
-    @State private var showCamera = false
+    @State private var photoSource: PaperPhotoSource?
     @State private var cameraImage: UIImage?
     @State private var creating = false
     @State private var progress = ""
@@ -149,17 +155,15 @@ private struct NewPaperSheet: View {
 
                 Section("试卷照片") {
                     HStack {
-                        PhotosPicker(
-                            selection: $pickerItems,
-                            maxSelectionCount: 30,
-                            matching: .images
-                        ) {
+                        Button {
+                            photoSource = .library
+                        } label: {
                             Label("从相册选择", systemImage: "photo.on.rectangle")
                         }
                         Spacer()
                         Button {
                             if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                                showCamera = true
+                                photoSource = .camera
                             } else {
                                 error = "当前设备没有可用相机，请从相册选择。"
                             }
@@ -232,30 +236,27 @@ private struct NewPaperSheet: View {
                     Button("取消") { dismiss() }
                 }
             }
-            .onChange(of: pickerItems) { _, items in
-                Task { await loadPicker(items) }
-            }
             .onChange(of: cameraImage) { _, image in
                 if let image { images.append(image) }
+                cameraImage = nil
+                photoSource = nil
             }
-            .sheet(isPresented: $showCamera) {
-                CameraPicker(image: $cameraImage)
+            .fullScreenCover(item: $photoSource) { source in
+                switch source {
+                case .library:
+                    PhotoLibraryPicker { picked in
+                        if picked.isEmpty {
+                            error = "没有读取到照片，请重试；iCloud 照片请先下载到本机。"
+                        } else {
+                            images.append(contentsOf: picked)
+                        }
+                        photoSource = nil
+                    }
+                case .camera:
+                    CameraPicker(image: $cameraImage)
+                }
             }
         }
-    }
-
-    private func loadPicker(_ items: [PhotosPickerItem]) async {
-        var loaded: [UIImage] = []
-        for item in items {
-            if let data = try? await item.loadTransferable(type: Data.self),
-               let image = UIImage(data: data) {
-                loaded.append(image)
-            }
-        }
-        if !loaded.isEmpty {
-            images.append(contentsOf: loaded)
-        }
-        pickerItems = []
     }
 
     private func jpegData(_ image: UIImage) -> Data? {
@@ -294,6 +295,59 @@ private struct NewPaperSheet: View {
     }
 }
 
+struct PhotoLibraryPicker: UIViewControllerRepresentable {
+    let onPicked: ([UIImage]) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var configuration = PHPickerConfiguration()
+        configuration.filter = .images
+        configuration.selectionLimit = 30
+        configuration.preferredAssetRepresentationMode = .current
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: PHPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let parent: PhotoLibraryPicker
+
+        init(_ parent: PhotoLibraryPicker) {
+            self.parent = parent
+        }
+
+        func picker(
+            _ picker: PHPickerViewController,
+            didFinishPicking results: [PHPickerResult]
+        ) {
+            parent.dismiss()
+            guard !results.isEmpty else { return }
+            Task {
+                var images: [UIImage] = []
+                for result in results {
+                    let image: UIImage? = await withCheckedContinuation { continuation in
+                        result.itemProvider.loadObject(ofClass: UIImage.self) { object, _ in
+                            continuation.resume(returning: object as? UIImage)
+                        }
+                    }
+                    if let image {
+                        images.append(image)
+                    }
+                }
+                await MainActor.run {
+                    self.parent.onPicked(images)
+                }
+            }
+        }
+    }
+}
+
 struct CameraPicker: UIViewControllerRepresentable {
     @Binding var image: UIImage?
     @Environment(\.dismiss) private var dismiss
@@ -301,6 +355,8 @@ struct CameraPicker: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> UIImagePickerController {
         let picker = UIImagePickerController()
         picker.sourceType = .camera
+        picker.modalPresentationStyle = .fullScreen
+        picker.allowsEditing = false
         picker.delegate = context.coordinator
         return picker
     }
