@@ -1,0 +1,566 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f7f4ee">
+<link rel="icon" href="data:,">
+<title>考公私塾 · 功能使用说明</title>
+<meta name="description" content="考公私塾的功能使用说明：对话、资料、题库、考试、纸质批改、知识演示、学情和 iOS，配实际界面截图。">
+<style>
+:root{
+  --bg:#f7f4ee; --paper:#fffdf8; --ink:#1f2328; --body:#3f3a32;
+  --muted:#6b6459; --faint:#8a8475; --line:#e5ded1; --soft:#f1ece2;
+  --gold:#b08244; --gold-soft:#fdf6e5; --green:#2f5d50; --red:#a33a2a;
+  --serif:"Songti SC","Noto Serif SC","Hiragino Mincho ProN",Georgia,serif;
+  --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{
+  margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);
+  line-height:1.7;-webkit-font-smoothing:antialiased;
+}
+a{color:var(--red);text-decoration:none}
+a:hover{text-decoration:underline;text-underline-offset:3px}
+img{max-width:100%;display:block}
+code{
+  font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  background:var(--soft);border-radius:5px;padding:.12em .35em;font-size:.88em;
+}
+.wrap{max-width:1120px;margin:0 auto;padding:0 26px}
+nav{
+  position:sticky;top:0;z-index:20;
+  background:rgba(247,244,238,.88);backdrop-filter:blur(12px);
+  border-bottom:1px solid var(--line);
+}
+.nav-inner{
+  max-width:1120px;margin:0 auto;padding:12px 26px;
+  display:flex;align-items:center;gap:22px;
+}
+.brand{display:flex;align-items:baseline;gap:8px;color:var(--ink);font-weight:700;letter-spacing:.02em}
+.brand b{font-family:var(--serif);font-size:18px}
+.brand span{font-size:11px;color:var(--faint);font-weight:500}
+.nav-links{display:flex;gap:18px;margin-left:auto;font-size:12px;color:var(--muted);overflow-x:auto;scrollbar-width:none}
+.nav-links::-webkit-scrollbar{display:none}
+.nav-links a{color:var(--muted);white-space:nowrap}
+.nav-links a:hover{color:var(--ink);text-decoration:none}
+.repo{
+  flex:0 0 auto;border:1px solid var(--line);background:var(--paper);
+  border-radius:9px;padding:7px 12px;font-size:12px;font-weight:600;color:var(--ink);
+}
+.hero{
+  position:relative;overflow:hidden;
+  background:
+    radial-gradient(900px 420px at 80% -10%, rgba(176,130,68,.16), transparent 62%),
+    radial-gradient(700px 380px at 8% 100%, rgba(47,93,80,.08), transparent 60%);
+  border-bottom:1px solid var(--line);
+}
+.hero-inner{padding:72px 26px 58px;max-width:1120px;margin:0 auto}
+.kicker{font-size:11px;font-weight:700;letter-spacing:.22em;color:var(--gold);text-transform:uppercase}
+h1{
+  font-family:var(--serif);font-size:clamp(38px,6.2vw,66px);line-height:1.12;
+  margin:14px 0 0;font-weight:600;letter-spacing:.01em;
+}
+.lead{max-width:760px;margin:18px 0 0;font-size:clamp(16px,2vw,20px);line-height:1.8;color:var(--muted)}
+.hero-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:26px}
+.btn{
+  display:inline-flex;align-items:center;gap:7px;border-radius:10px;
+  padding:11px 18px;font-size:13px;font-weight:600;border:1px solid transparent;
+}
+.btn.primary{background:var(--ink);color:#fff}
+.btn.primary:hover{text-decoration:none;opacity:.92}
+.btn.ghost{background:var(--paper);border-color:var(--line);color:var(--ink)}
+.btn.ghost:hover{text-decoration:none;border-color:#c9bda9}
+.chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:28px}
+.chip{
+  border:1px solid var(--line);background:rgba(255,253,248,.75);border-radius:999px;
+  padding:5px 11px;font-size:11px;color:var(--muted);
+}
+.note{
+  margin-top:18px;font-size:11px;color:var(--faint);
+}
+.hero-shot{margin:34px 0 0}
+.shot{
+  margin:0;background:var(--paper);border:1px solid var(--line);border-radius:16px;
+  overflow:hidden;box-shadow:0 18px 50px rgba(43,36,25,.10);
+}
+.chrome{
+  display:flex;align-items:center;gap:6px;padding:9px 12px;
+  background:#f3eee4;border-bottom:1px solid var(--line);
+}
+.chrome i{width:8px;height:8px;border-radius:50%;background:#d6ccbb;display:block}
+.chrome em{
+  margin-left:8px;font-style:normal;font-size:10px;color:var(--faint);
+  background:#fffdf8;border:1px solid var(--line);border-radius:6px;
+  padding:2px 10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.shot img{width:100%;height:auto}
+.shot figcaption{
+  padding:9px 14px 11px;font-size:11px;color:var(--faint);
+  border-top:1px solid #f1ece2;background:#fffdf8;
+}
+main section{padding:74px 0;border-bottom:1px solid var(--line)}
+main section:nth-child(even){background:#fbf8f1}
+.sec-head{max-width:760px}
+.sec-num{font-size:11px;font-weight:700;letter-spacing:.2em;color:var(--gold)}
+h2{font-family:var(--serif);font-size:clamp(28px,4vw,42px);line-height:1.22;margin:8px 0 0;font-weight:600}
+.sec-head p{margin:12px 0 0;color:var(--muted);font-size:15px;line-height:1.85}
+.feature{display:grid;grid-template-columns:1fr 1fr;gap:46px;align-items:center;margin-top:38px}
+.feature.reverse .copy{order:2}
+.feature.reverse .shot{order:1}
+.copy h3{font-size:15px;margin:0 0 10px}
+.copy p{margin:0 0 12px;font-size:14px;line-height:1.8;color:var(--body)}
+.copy ul{margin:0;padding:0;list-style:none}
+.copy li{
+  position:relative;padding-left:20px;margin:8px 0;font-size:14px;line-height:1.75;color:var(--body);
+}
+.copy li::before{
+  content:"";position:absolute;left:2px;top:.68em;width:6px;height:6px;border-radius:50%;
+  background:var(--gold);
+}
+.steps{margin:0;padding:0;list-style:none;counter-reset:step}
+.steps li{
+  position:relative;padding-left:42px;margin:16px 0;font-size:14px;line-height:1.75;color:var(--body);
+  counter-increment:step;
+}
+.steps li::before{
+  content:counter(step);position:absolute;left:0;top:-2px;
+  width:28px;height:28px;border-radius:50%;background:var(--gold-soft);
+  border:1px solid #e6d3ae;color:#8a6a24;font-size:12px;font-weight:700;
+  display:flex;align-items:center;justify-content:center;
+}
+.steps b{color:var(--ink)}
+.grid-2{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:34px}
+.grid-3{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:34px}
+.card{
+  background:var(--paper);border:1px solid var(--line);border-radius:14px;
+  padding:18px 18px 16px;
+}
+.card h3{margin:0;font-size:14px}
+.card p{margin:7px 0 0;font-size:13px;line-height:1.75;color:var(--muted)}
+.deck-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:24px}
+.deck-grid .shot{box-shadow:0 12px 36px rgba(43,36,25,.10)}
+.deck-grid .shot.plain .chrome{display:none}
+.phone-wrap{display:flex;justify-content:center}
+.phone{
+  width:min(320px,82vw);border:10px solid #22262a;border-radius:38px;
+  background:#22262a;box-shadow:0 24px 60px rgba(20,20,20,.22);
+  overflow:hidden;position:relative;
+}
+.phone::before{
+  content:"";position:absolute;top:9px;left:50%;transform:translateX(-50%);
+  width:86px;height:22px;background:#22262a;border-radius:999px;z-index:2;
+}
+.phone img{border-radius:28px;display:block}
+.phone-caption{text-align:center;font-size:11px;color:var(--faint);margin-top:10px}
+.qa{max-width:860px;margin-top:30px}
+.qa details{
+  background:var(--paper);border:1px solid var(--line);border-radius:12px;
+  padding:14px 18px;margin:10px 0;
+}
+.qa summary{cursor:pointer;font-weight:600;font-size:14px}
+.qa details p{margin:10px 0 0;font-size:13px;line-height:1.8;color:var(--muted)}
+.end{
+  padding:56px 0 70px;text-align:center;border-bottom:0;
+}
+.end h2{margin-top:0}
+.end p{color:var(--muted);font-size:14px;max-width:620px;margin:12px auto 0}
+.end .hero-actions{justify-content:center}
+footer{
+  padding:28px 0 40px;border-top:1px solid var(--line);
+  font-size:11px;color:var(--faint);
+}
+footer .wrap{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;align-items:center}
+footer a{color:var(--muted)}
+@media (max-width:900px){
+  .feature,.grid-2,.grid-3,.deck-grid{grid-template-columns:1fr}
+  .feature.reverse .copy{order:0}
+  .feature.reverse .shot{order:0}
+  .nav-links{display:none}
+  .hero-inner{padding-top:52px}
+  main section{padding:56px 0}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+}
+</style>
+</head>
+<body id="top">
+
+<nav>
+  <div class="nav-inner">
+    <a class="brand" href="#top"><b>考公私塾</b><span>功能使用说明</span></a>
+    <div class="nav-links">
+      <a href="#start">第一次使用</a>
+      <a href="#chat">对话</a>
+      <a href="#library">资料库</a>
+      <a href="#questions">题库</a>
+      <a href="#exam">考试</a>
+      <a href="#paper">纸质批改</a>
+      <a href="#knowledge">知识演示</a>
+      <a href="#dashboard">学情</a>
+      <a href="#ios">iOS</a>
+      <a href="#faq">常见问题</a>
+    </div>
+    <a class="repo" href="https://github.com/yijiejiang/kaogong-school">GitHub 仓库</a>
+  </div>
+</nav>
+
+<header class="hero">
+  <div class="hero-inner">
+    <div class="kicker">使用说明 · 图文版</div>
+    <h1>把考公学习，收进一个对话框</h1>
+    <p class="lead">
+      资料、题库、知识、技能、出卷、改卷、学情都放在一起。这份页面按「想做什么」组织，
+      每一步都配了实际界面截图，方便第一次使用时快速找到入口。
+    </p>
+    <div class="hero-actions">
+      <a class="btn primary" href="#start">从第一次使用开始</a>
+      <a class="btn ghost" href="https://github.com/yijiejiang/kaogong-school">查看源码</a>
+    </div>
+    <div class="chips">
+      <span class="chip">对话与转接</span>
+      <span class="chip">资料入库</span>
+      <span class="chip">题库标签</span>
+      <span class="chip">组卷与批改</span>
+      <span class="chip">纸质批改</span>
+      <span class="chip">知识全屏演示</span>
+      <span class="chip">技能地图</span>
+      <span class="chip">学情与计划</span>
+      <span class="chip">iOS</span>
+    </div>
+    <p class="note">截图来自内置示例资料和本地演示模式，不包含任何真实用户数据。</p>
+    <figure class="shot hero-shot">
+      <div class="chrome"><i></i><i></i><i></i><em>localhost:3000</em></div>
+      <img src="usage-assets/home.jpg" alt="考公私塾对话首页" width="1440" height="900">
+      <figcaption>对话首页：辅导员的入口，所有角色从这里转接。</figcaption>
+    </figure>
+  </div>
+</header>
+
+<main>
+
+<section id="start">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-num">01 · 第一次使用</div>
+      <h2>先把模型和连接配好</h2>
+      <p>没有 Key 也能用演示模式走完整流程；想真实对话、出卷和批改，再按下面填模型。</p>
+    </div>
+    <div class="feature">
+      <div class="copy">
+        <ol class="steps">
+          <li><b>启动。</b>在项目目录执行 <code>make install</code>，再执行 <code>make start</code>，打开 <code>http://localhost:3000</code>。</li>
+          <li><b>配置模型。</b>设置 → 模型：选择平台预设，或直接填 Base URL、API Key、默认模型，点「测试」确认能通。</li>
+          <li><b>补充可选能力。</b>DeepSeek 官方 Key 用于联网搜索、扫描 PDF OCR 和官方 ASR；多模态模型用于纸质批改；语音转写模型用于语音输入和视频笔记。</li>
+          <li><b>连接手机 / iPad。</b>网页设置页有二维码；iOS App 里「设置 → 扫码连接」即可，不在同一网络时用 Tailscale。</li>
+        </ol>
+        <p>每个老师角色可以单独配模型：日常问答用便宜的，出卷和改卷换强一点的，也可以接不同供应商。</p>
+      </div>
+      <figure class="shot">
+        <div class="chrome"><i></i><i></i><i></i><em>localhost:3000/settings</em></div>
+        <img src="usage-assets/settings.jpg" alt="设置页的模型接入配置" loading="lazy" width="1440" height="900">
+        <figcaption>设置页：平台预设、默认模型、Embedding、语音转写都在这里。</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="chat">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-num">02 · 对话</div>
+      <h2>不用想找谁，直接问</h2>
+      <p>辅导员会根据问题自动转给资料、出卷、答疑、督导等老师；回答上方可以展开「执行过程」，看到转接和工具调用。</p>
+    </div>
+    <div class="feature reverse">
+      <div class="copy">
+        <h3>常用操作</h3>
+        <ul>
+          <li>想让它基于某份资料回答，先把资料入库，再说「按《资料名》回答」。</li>
+          <li>让答疑老师讲完一道题后，说「保存到知识挖掘」，这条分析才会进入知识库。</li>
+          <li>左侧会话可以置顶和归档；继续聊已归档的会话会自动回到最近对话。</li>
+          <li>输入框旁的麦克风可以直接语音提问，转写后按普通消息发送。</li>
+          <li>考试公告、报名时间、政策变化这类问题，辅导员会联网查，并在回答末尾列出来源。</li>
+        </ul>
+      </div>
+      <figure class="shot">
+        <div class="chrome"><i></i><i></i><i></i><em>localhost:3000</em></div>
+        <img src="usage-assets/home.jpg" alt="对话首页和角色入口" loading="lazy" width="1440" height="900">
+        <figcaption>对话首页：看学情、出小卷、排计划、问资料都在这里开始。</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="library">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-num">03 · 资料库</div>
+      <h2>把自己的资料变成能检索的知识</h2>
+      <p>支持 PDF、DOCX、TXT、Markdown、网页、图片、音频，以及 B 站 / YouTube 视频。入库后自动分块、打标签、建立检索索引。</p>
+    </div>
+    <div class="feature">
+      <div class="copy">
+        <h3>你能做的事</h3>
+        <ul>
+          <li>上传文件，或粘贴网页 / 视频链接；视频有字幕优先用字幕，没有就本地转写。</li>
+          <li>分块卡片能打开原页；文字版 PDF 里的题图和图表会抽成独立图片，扫描件显示整页原图。</li>
+          <li>扫描版 PDF 建议配置 DeepSeek 官方 Key，否则只能索引有文字层的页面。</li>
+          <li>更换 Embedding 模型后，到资料库点「重新索引」。</li>
+          <li>资料卡片上的「入库时抽题目」开关决定这份资料是否进入题库。</li>
+        </ul>
+      </div>
+      <figure class="shot">
+        <div class="chrome"><i></i><i></i><i></i><em>localhost:3000/library</em></div>
+        <img src="usage-assets/library.jpg" alt="资料库页面" loading="lazy" width="1440" height="900">
+        <figcaption>资料库：上传、网页 / 视频导入、检索和知识树覆盖情况。</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="questions">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-num">04 · 题库</div>
+      <h2>按细粒度标签选题</h2>
+      <p>带题目的资料入库时会自动切题、识别题干和选项、打上「牛吃草」「工程问题」「新闻类」这类可直接筛题的标签。</p>
+    </div>
+    <div class="feature reverse">
+      <div class="copy">
+        <h3>题库操作</h3>
+        <ul>
+          <li>按标签、模块、关键词筛选；每道题可以有多个标签。</li>
+          <li>题目卡片里直接改标签和难度；图形题会显示原题图片。</li>
+          <li>需要重新识别时，在题库右上角选择资料，点「从资料重新识别」。</li>
+          <li>出卷时按标签选题，例如「来一套牛吃草的题」，只从对应标签里抽题。</li>
+        </ul>
+      </div>
+      <figure class="shot">
+        <div class="chrome"><i></i><i></i><i></i><em>localhost:3000/questions</em></div>
+        <img src="usage-assets/questions.jpg" alt="题库页面" loading="lazy" width="1440" height="900">
+        <figcaption>题库：标签、模块和关键词筛选，题目可直接编辑。</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="exam">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-num">05 · 考试中心</div>
+      <h2>组卷、限时作答、交卷即出报告</h2>
+      <p>按科目、模块、难度和题量组卷，可以加入 AI 原创题。客观题自动判分，主观题按评分点给分，报告里更新知识点和技能掌握度。</p>
+    </div>
+    <div class="grid-2">
+      <figure class="shot">
+        <div class="chrome"><i></i><i></i><i></i><em>localhost:3000/exams</em></div>
+        <img src="usage-assets/exams.jpg" alt="考试中心组卷页面" loading="lazy" width="1440" height="900">
+        <figcaption>考试中心：组卷参数、最近试卷和最近作答。</figcaption>
+      </figure>
+      <figure class="shot">
+        <div class="chrome"><i></i><i></i><i></i><em>localhost:3000/exams/…/report</em></div>
+        <img src="usage-assets/report.jpg" alt="批改报告页面" loading="lazy" width="1440" height="900">
+        <figcaption>批改报告：得分、知识点 / 技能掌握度变化和逐题解析。</figcaption>
+      </figure>
+    </div>
+    <div class="grid-3">
+      <div class="card"><h3>生成试卷</h3><p>选科目、模块、难度、题量、限时，可指定 AI 原创题数量。</p></div>
+      <div class="card"><h3>作答</h3><p>倒计时、答题卡、自动保存；iOS 可打开草稿纸手写演算。</p></div>
+      <div class="card"><h3>报告</h3><p>逐题解析、评分细则命中、对应技能、掌握度变化和变式。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="paper">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-num">06 · 纸质试卷批改</div>
+      <h2>老师发的纸质卷，拍下来就能批</h2>
+      <p>上传 1–30 张照片，多模态模型逐页识别题目、学生作答和正确答案；识别结果先进入复核页，确认后才写入题库和学情。</p>
+    </div>
+    <div class="feature">
+      <div class="copy">
+        <ol class="steps">
+          <li><b>新建纸卷。</b>侧栏「纸质批改」；iOS 在「考试」页顶部。填标题、科目、模块，拍照或从相册选页。</li>
+          <li><b>开始识别。</b>系统逐页识别题目和手写作答；失败的单页可以单独重试。</li>
+          <li><b>人工复核。</b>题干、选项、学生作答、正确答案、分数、模块、标签、知识点都能改，也可以取消某道题的入库。</li>
+          <li><b>确认入库。</b>生成一份纸卷考试报告，题目进入题库，做题数据同步到学情看板。</li>
+        </ol>
+        <p>使用前到设置页填「多模态模型（纸卷批改）」，模型必须支持图片输入，例如 DeepSeek 的视觉模型或 GPT-4o。</p>
+      </div>
+      <figure class="shot">
+        <div class="chrome"><i></i><i></i><i></i><em>localhost:3000/paper/…</em></div>
+        <img src="usage-assets/paper.jpg" alt="纸质试卷批改页面" loading="lazy" width="1440" height="900">
+        <figcaption>纸卷草稿：页图、识别进度和复核 / 入库入口。</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="knowledge">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-num">07 · 知识挖掘与全屏演示</div>
+      <h2>每个知识单元，都配一套能讲的演示</h2>
+      <p>保存知识单元时会同步生成全屏演示，用公式、表格、流程图、图表和示意图把考点讲清楚，而不是把文字放大。</p>
+    </div>
+    <div class="feature reverse">
+      <div class="copy">
+        <h3>怎么用</h3>
+        <ul>
+          <li><b>保存：</b>在对话里对答疑老师说「保存到知识挖掘」，或知识挖掘页「手动新增」。</li>
+          <li><b>批量抽取：</b>知识挖掘右上角选一份资料，按整份资料抽取知识单元。</li>
+          <li><b>审核：</b>每条知识可以「通过 / 驳回 / 退回」；「新知识点」筛选处理候选知识点。</li>
+          <li><b>演示：</b>每条知识右侧「演示」；还没有演示的显示「生成演示」，旧数据和生成失败都可以现场补。</li>
+          <li><b>筛选：</b>「有演示」只看已经生成演示的知识单元。</li>
+        </ul>
+        <p>演示随知识一起入库；修改知识内容后旧演示自动失效，下次点「生成演示」会按新内容重新生成。</p>
+      </div>
+      <figure class="shot">
+        <div class="chrome"><i></i><i></i><i></i><em>localhost:3000/knowledge</em></div>
+        <img src="usage-assets/knowledge.jpg" alt="知识挖掘列表和演示按钮" loading="lazy" width="1440" height="900">
+        <figcaption>知识挖掘：「有演示」筛选，每条知识右侧都有演示入口。</figcaption>
+      </figure>
+    </div>
+    <div class="deck-grid">
+      <figure class="shot plain">
+        <img src="usage-assets/deck-cover.jpg" alt="知识演示封面" loading="lazy" width="1440" height="900">
+        <figcaption>演示封面：按知识类型自动组织讲解顺序。</figcaption>
+      </figure>
+      <figure class="shot plain">
+        <img src="usage-assets/deck-compare.jpg" alt="知识演示的对比页和易错提醒" loading="lazy" width="1440" height="900">
+        <figcaption>讲解页：对比、口诀、易错提醒等富内容。</figcaption>
+      </figure>
+    </div>
+    <div class="grid-3">
+      <div class="card"><h3>公式与表格</h3><p>数量关系、资料分析的核心公式单独成块，变量和解法对比用表格。</p></div>
+      <div class="card"><h3>流程与图表</h3><p>解题顺序用流程图，数据关系用柱状 / 折线图，几何题用 SVG 示意图。</p></div>
+      <div class="card"><h3>例题与口诀</h3><p>典型例题、易错对比、记忆锚点，按知识内容自动取舍。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="dashboard">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-num">08 · 学情与计划</div>
+      <h2>所有数字都来自真实作答</h2>
+      <p>学情看板有模块雷达、正确率趋势、知识点热力图和薄弱点；周计划和周报基于作答记录生成，不靠模型编。</p>
+    </div>
+    <div class="feature">
+      <div class="copy">
+        <h3>看什么</h3>
+        <ul>
+          <li>模块掌握度：行测五大模块 + 申论模块，没练过的会标「待评估」。</li>
+          <li>知识点覆盖、正确率、学习时长和错题本。</li>
+          <li>周报：本周练习次数、题量、正确率、最需要关注的模块。</li>
+          <li>周计划：结合目标考试和每天可用时间，按薄弱点分配。</li>
+        </ul>
+      </div>
+      <figure class="shot">
+        <div class="chrome"><i></i><i></i><i></i><em>localhost:3000/dashboard</em></div>
+        <img src="usage-assets/dashboard.jpg" alt="学情看板" loading="lazy" width="1440" height="900">
+        <figcaption>学情看板：模块雷达、周报、最近正确率和薄弱知识点。</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="ios">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-num">09 · iOS</div>
+      <h2>手机上也能看演示、做卷、批纸卷</h2>
+      <p>SwiftUI 原生 App，最低 iOS 17。知识挖掘里的「有演示」筛选和「演示」按钮同步可用，演示页由后端提供，公式和图表与 Web 端一致。</p>
+    </div>
+    <div class="feature reverse">
+      <div class="copy">
+        <h3>iOS 专属</h3>
+        <ul>
+          <li>扫码连接：设置 → 扫码连接；连接历史里可以切换后端。</li>
+          <li>语音输入：对话输入框旁麦克风，转写后发送。</li>
+          <li>草稿纸：考试作答时打开，Apple Pencil 手写，每题一页，交卷后还能回看。</li>
+          <li>纸质批改：考试页顶部卡片，相机 / 相册都能用。</li>
+          <li>知识演示：知识挖掘 → 演示，全屏播放，支持左右滑动和目录。</li>
+        </ul>
+        <p>没有付费开发者账号也能装：用免费 Apple ID 在 Xcode 里运行，7 天签名到期后重装一次即可。详细步骤见仓库 README 的 iOS 章节。</p>
+      </div>
+      <div class="phone-wrap">
+        <div>
+          <div class="phone">
+            <img src="usage-assets/deck-mobile.jpg" alt="手机上的知识演示页面" loading="lazy" width="780" height="1688">
+          </div>
+          <div class="phone-caption">知识演示的手机布局，公式自动缩放适配</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="faq">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-num">10 · 常见问题</div>
+      <h2>几个最容易卡住的地方</h2>
+    </div>
+    <div class="qa">
+      <details open>
+        <summary>没有 API Key 可以先用吗？</summary>
+        <p>可以。执行 <code>make demo</code>，或在 <code>backend/.env</code> 里设 <code>MOCK_LLM=1</code>，会用本地演示模型返回固定结果。资料入库仍可用本地哈希向量，不需要 Embedding Key。</p>
+      </details>
+      <details>
+        <summary>数据存在哪里？</summary>
+        <p>默认是本地 SQLite（<code>backend/data/app.db</code>），上传的原始文件和页图在 <code>backend/data/uploads</code>。可以换成 PostgreSQL。没有登录鉴权，默认只适合单人本机使用。</p>
+      </details>
+      <details>
+        <summary>为什么知识演示要等一会儿？</summary>
+        <p>演示在保存知识单元时生成，会调用一次知识模型；批量抽取时每个单元都要生成，所以会比只抽知识慢几分钟。生成失败不影响知识入库，单条再点「生成演示」即可。</p>
+      </details>
+      <details>
+        <summary>纸张批改识别不准怎么办？</summary>
+        <p>识别结果一定会先进复核页：题干、学生作答、正确答案、分数和知识点都能改，确认后才入库。单页失败可以重试；图形题会保留整题裁剪图。</p>
+      </details>
+      <details>
+        <summary>费用怎么算？</summary>
+        <p>费用页按渠道统计：按月订阅的平台不计单次费用，DeepSeek 官方按官网价（含高峰 / 空闲时段），本地 Ollama 记作免费；设置页可以调整单价。搜索、抓取、OCR、语音转写和知识抽取都会记录。</p>
+      </details>
+      <details>
+        <summary>怎么更新到最新版？</summary>
+        <p>在项目目录执行 <code>git pull</code>，再执行 <code>make install</code> 和 <code>make start</code>。数据库结构会在启动时自动补齐；升级前建议备份 <code>backend/data</code>。</p>
+      </details>
+    </div>
+  </div>
+</section>
+
+<section class="end">
+  <div class="wrap">
+    <h2>开始用自己的资料学习</h2>
+    <p>仓库里有完整的安装、配置、部署和架构说明。遇到问题先看 README 的「已知问题」，再提 Issue。</p>
+    <div class="hero-actions">
+      <a class="btn primary" href="https://github.com/yijiejiang/kaogong-school#快速开始">快速开始</a>
+      <a class="btn ghost" href="https://github.com/yijiejiang/kaogong-school/blob/master/README.md">阅读 README</a>
+      <a class="btn ghost" href="https://github.com/yijiejiang/kaogong-school/issues">提 Issue</a>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>考公私塾 · 多智能体考公辅导系统 · MIT License</span>
+    <span>
+      <a href="https://github.com/yijiejiang/kaogong-school">GitHub</a>
+      &nbsp;·&nbsp;
+      <a href="https://github.com/yijiejiang/kaogong-school/blob/master/README.md">README</a>
+      &nbsp;·&nbsp;
+      <a href="https://github.com/yijiejiang/kaogong-school/blob/master/LICENSE">License</a>
+    </span>
+  </div>
+</footer>
+
+</body>
+</html>

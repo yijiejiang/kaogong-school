@@ -10,6 +10,8 @@
 ![SwiftUI](https://img.shields.io/badge/SwiftUI-iOS%2017-F05138?logo=swift&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-2F5D50)
 
+> [图文版功能使用说明（配界面截图）](https://yijiejiang.github.io/kaogong-school/)
+
 ---
 
 ## 为什么做这个
@@ -99,7 +101,7 @@
 
 ## 功能使用说明
 
-这一节按「想做什么」组织，写清楚入口和操作顺序。第一次用可以先看「第一次使用」。
+这一节按「想做什么」组织，写清楚入口和操作顺序。第一次用可以先看「第一次使用」。也可以直接看[图文版使用说明](https://yijiejiang.github.io/kaogong-school/)，每个功能都配了界面截图。
 
 ### 第一次使用
 
