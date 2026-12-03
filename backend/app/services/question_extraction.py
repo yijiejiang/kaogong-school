@@ -7,7 +7,7 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 
 import litellm
 from sqlalchemy import delete, select
@@ -33,7 +33,7 @@ COMMIT_EVERY = 50             # 每写多少道题提交一次，避免超长写
 MAX_TAGS = 6
 LLM_MAX_TOKENS = 16000
 
-ProgressCallback = Callable[[int, int], None]
+ProgressCallback = Callable[[int, int], Awaitable[None]]
 
 OPTION_RE = re.compile(
     r"^\s*[（(]?\s*([A-D])[\s.．、:：)）]\s*(.+)$", re.MULTILINE
@@ -798,7 +798,7 @@ async def extract_questions(
             done += 1
             if progress is not None:
                 try:
-                    progress(done, len(batches))
+                    await progress(done, len(batches))
                 except Exception:
                     logger.debug("progress callback failed", exc_info=True)
         return items_out
@@ -907,11 +907,39 @@ async def extract_questions(
             await db.commit()
 
     await db.commit()
+    vision_count = 0
+    vision_needs_review = 0
+    if created == 0 and (material.filename or "").lower().endswith(".pdf"):
+        # 图形推理这类 PDF 的选项常是图片，纯文本抽不出完整题；
+        # 文字层没抽到题时，用多模态模型识别题目页并保留原图。
+        try:
+            from app.services.vision_questions import extract_vision_questions
+
+            vision = await extract_vision_questions(
+                db, material, llm, progress=progress
+            )
+        except Exception as exc:
+            logger.warning("vision question extraction failed", exc_info=True)
+            vision = {
+                "questions": 0,
+                "warning": f"图片题识别失败：{str(exc)[:180]}",
+            }
+        vision_count = int(vision.get("questions") or 0)
+        vision_needs_review = int(vision.get("needs_review") or 0)
+        created += vision_count
+        if vision.get("model"):
+            model_used = vision["model"]
+        if vision.get("warning"):
+            warning = f"{warning} {vision['warning']}".strip()
     return {
         "questions": created,
+        "vision_questions": vision_count,
+        "vision_needs_review": vision_needs_review,
         "model": model_used,
         "warning": warning,
-        "needs_review": sum(review_reasons.values()),
+        "needs_review": (
+            sum(review_reasons.values()) + vision_needs_review
+        ),
         "review_reasons": review_reasons,
     }
 
@@ -988,11 +1016,23 @@ async def run_question_extraction_job(job_id: str) -> None:
             skipped = result.get("skipped")
             job.status = "done"
             job.progress = 1.0
-            job.message = (
-                "这份资料是解析篇，已跳过"
-                if skipped
-                else f"识别完成，新增 {result.get('questions', 0)} 道题"
-            )
+            if skipped:
+                job.message = "这份资料是解析篇，已跳过"
+            else:
+                vision = int(result.get("vision_questions") or 0)
+                job.message = (
+                    f"识别完成，新增 {result.get('questions', 0)} 道题"
+                )
+                if vision:
+                    job.message += f"（其中图片题 {vision} 道"
+                    vision_review = int(
+                        result.get("vision_needs_review") or 0
+                    )
+                    if vision_review:
+                        job.message += f"，待审 {vision_review} 道"
+                    job.message += "）"
+                if result.get("warning"):
+                    job.message += f"。{str(result['warning'])[:180]}"
             job.result_json = json.dumps(result, ensure_ascii=False)
             await db.commit()
         except Exception as exc:

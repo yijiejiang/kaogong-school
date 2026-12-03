@@ -234,6 +234,8 @@ class SkillOut(BaseModel):
     source_unit_ids: list[str] = Field(default_factory=list)
     source: str = "manual"
     source_ref: str = ""
+    origin: str = "manual"
+    source_label: str = ""
     confidence: float = 0.0
     status: str = "draft"
     created_at: datetime
@@ -244,3 +246,7 @@ class SkillUpdate(BaseModel):
     name: str | None = None
     summary: str | None = None
     status: str | None = None
+    subject: str | None = None
+    module: str | None = None
+    knowledge_point_id: str | None = None
+    difficulty: int | None = None

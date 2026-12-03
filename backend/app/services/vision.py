@@ -6,6 +6,7 @@ import asyncio
 import base64
 import logging
 import mimetypes
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +23,8 @@ VISION_TIMEOUT = 180
 VISION_MAX_TOKENS = 8192
 VISION_RETRIES = 2
 VISION_CONCURRENCY = 2
+# 没单独填多模态模型时，有 DeepSeek 官方 Key 就默认用它的视觉模型
+DEFAULT_DEEPSEEK_VISION_MODEL = "deepseek-flash"
 
 _semaphore = asyncio.Semaphore(VISION_CONCURRENCY)
 
@@ -53,6 +56,11 @@ class VisionResult:
 
 def resolve_vision_endpoint(llm: LlmSettings) -> VisionEndpoint:
     model = (llm.vision_model or "").strip()
+    deepseek_key = (llm.deepseek_api_key or "").strip() or os.getenv(
+        "DEEPSEEK_API_KEY", ""
+    ).strip()
+    if not model and deepseek_key:
+        model = DEFAULT_DEEPSEEK_VISION_MODEL
     base = (llm.vision_api_base or "").strip()
     key = (llm.vision_api_key or "").strip()
     # DeepSeek 的视觉模型直接复用官方套件的 Base URL 和 Key，少填两项
@@ -61,7 +69,7 @@ def resolve_vision_endpoint(llm: LlmSettings) -> VisionEndpoint:
     if not base:
         base = llm.api_base.strip()
     if not key and "deepseek.com" in base.lower():
-        key = (llm.deepseek_api_key or "").strip()
+        key = deepseek_key
     if not key:
         key = llm.api_key.strip()
     return VisionEndpoint(model=model, api_base=base, api_key=key)

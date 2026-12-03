@@ -454,7 +454,7 @@ function UsageCard({ usage }: { usage: UsageSummary | null }) {
       {!hasUsage ? (
         <div className="mt-4 rounded-xl border border-dashed border-line px-4 py-5 text-xs leading-5 text-muted">
           还没有真实模型用量。本地演示模式不调用外部模型，所以不会产生 token；
-          配置真实 LLM 后，对话和 AI 原创题都会记录在这里。
+          配置真实 LLM 后，对话和 AI 网上选题都会记录在这里。
         </div>
       ) : (
         <div className="mt-4 grid gap-5 lg:grid-cols-[1.15fr_1fr]">

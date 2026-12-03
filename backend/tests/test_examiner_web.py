@@ -6,7 +6,10 @@ SOURCES = [
         "title": "某政策发布",
         "url": "https://example.com/news",
         "date": "2026-11-30",
-        "digest": "政策摘要",
+        "content": (
+            "关于该政策，下列说法正确的是？A. 甲 B. 乙 C. 丙 D. 丁 "
+            "答案：A。政策摘要。"
+        ),
     }
 ]
 
@@ -57,11 +60,11 @@ def test_source_attached_to_explanation():
         sources=SOURCES,
     )
     assert question is not None
-    assert "参考来源：某政策发布" in question["explanation"]
+    assert "来源：某政策发布" in question["explanation"]
     assert "https://example.com/news" in question["explanation"]
 
 
-def test_invalid_source_index_leaves_explanation_clean():
+def test_invalid_source_index_is_rejected():
     raw = {
         "stem": "关于该政策，下列说法正确的是？",
         "options": [
@@ -84,8 +87,7 @@ def test_invalid_source_index_leaves_explanation_clean():
         index=0,
         sources=SOURCES,
     )
-    assert question is not None
-    assert "参考来源" not in question["explanation"]
+    assert question is None
 
 
 def test_web_tools_only_on_expected_agents():

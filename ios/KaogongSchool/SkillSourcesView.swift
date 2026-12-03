@@ -85,7 +85,7 @@ struct SkillSourcesView: View {
                     Button("从 Git 仓库导入") { showRepoSheet = true }
                         .disabled(busy)
                 } footer: {
-                    Text("仓库需要有 references/ 目录，每个 .md 对应一个模块，用「题型 N：」「方法 N：」拆技能。导入会整体替换该来源下的旧数据。")
+                    Text("仓库需要有 references/ 目录，每个 .md 对应一个模块，用「题型 N：」「方法 N：」拆技能。导入会整体替换该来源下的旧数据。来源名称会显示在技能卡右上角，留空则使用仓库名。")
                 }
             }
         }
@@ -94,9 +94,9 @@ struct SkillSourcesView: View {
         .task { await load() }
         .refreshable { await load() }
         .sheet(isPresented: $showRepoSheet) {
-            ImportRepoSheet { value in
+            ImportRepoSheet { value, name in
                 showRepoSheet = false
-                Task { await importRepo(value) }
+                Task { await importRepo(value, name: name) }
             }
         }
     }
@@ -123,13 +123,17 @@ struct SkillSourcesView: View {
         }
     }
 
-    private func importRepo(_ value: String) async {
+    private func importRepo(_ value: String, name: String) async {
         busy = true
         defer { busy = false }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         do {
-            _ = try await APIClient.shared.importSkillPack(repo: trimmed, useBuiltin: false)
+            _ = try await APIClient.shared.importSkillPack(
+                repo: trimmed,
+                useBuiltin: false,
+                sourceKey: name.trimmingCharacters(in: .whitespacesAndNewlines)
+            )
             notice = "已从仓库导入"
             repo = ""
             await load()
@@ -140,9 +144,10 @@ struct SkillSourcesView: View {
 }
 
 private struct ImportRepoSheet: View {
-    let onImport: (String) -> Void
+    let onImport: (String, String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var value = ""
+    @State private var name = ""
 
     var body: some View {
         NavigationStack {
@@ -152,6 +157,9 @@ private struct ImportRepoSheet: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
+                Section("来源名称（可选）") {
+                    TextField("例如：我的行测技能包", text: $name)
+                }
             }
             .navigationTitle("导入技能包")
             .navigationBarTitleDisplayMode(.inline)
@@ -160,7 +168,7 @@ private struct ImportRepoSheet: View {
                     Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("导入") { onImport(value) }
+                    Button("导入") { onImport(value, name) }
                         .disabled(value.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }

@@ -42,8 +42,8 @@ async def generate_exam(
         question_count: Number of questions, 1-60.
         minutes: Time limit in minutes.
         difficulty: "easy", "medium", "hard", or "mixed".
-        ai_count: How many questions should be AI-authored, 0-30. Use 0 unless
-            the student explicitly asks for AI 原创题.
+        ai_count: How many questions should be collected from web search results,
+            0-30. Use 0 unless the student explicitly asks for AI 网上选题.
         tags: Optional fine-grained question tags from the question bank,
             e.g. ["牛吃草", "概率问题"]. Only pass tags the student named.
     """
@@ -70,7 +70,9 @@ async def generate_exam(
         blueprint = json.loads(exam.blueprint_json or "{}")
     except json.JSONDecodeError:
         blueprint = {}
-    warning = str(blueprint.get("ai_warning") or "")
+    warning = str(
+        blueprint.get("warning") or blueprint.get("ai_warning") or ""
+    )
     message = "试卷已生成，点击卡片开始考试。"
     if warning:
         message = f"{message}（{warning}）"

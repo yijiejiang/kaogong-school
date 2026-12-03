@@ -337,6 +337,8 @@ export type Skill = {
   source: string;
   source_ref: string;
   source_unit_ids: string[];
+  origin: string;
+  source_label: string;
   confidence: number;
   status: string;
   created_at: string;
@@ -374,6 +376,8 @@ export type SkillMapItem = {
   due_at: string | null;
   source_unit_count: number;
   source_material_count: number;
+  origin: string;
+  source_label: string;
   exam_patterns: string[];
   signals: string[];
   variants: string[];
@@ -422,6 +426,7 @@ export type SkillMap = {
   user_id: string;
   summary: Record<string, number>;
   subjects: SkillMapModule[];
+  modules: Array<{ subject: string; module: string }>;
   headline: string;
 };
 

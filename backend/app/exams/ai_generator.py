@@ -1,5 +1,6 @@
-"""AI-authored exam questions through the configured OpenAI-compatible model."""
+"""Web-sourced exam questions extracted with the configured chat model."""
 
+import asyncio
 import json
 import logging
 import re
@@ -12,16 +13,24 @@ import litellm
 
 from app.config import get_settings
 from app.schemas.settings import LlmSettings
-from app.services.deepseek_tools import DeepSeekError, resolve_config, search
+from app.services.deepseek_tools import (
+    DeepSeekError,
+    fetch_page,
+    resolve_config,
+    search,
+)
 from app.services.llm import normalize_model, role_model_config
 from app.services.opencode import extra_headers
 
 logger = logging.getLogger(__name__)
 
 BEIJING = ZoneInfo("Asia/Shanghai")
-# 这些科目的题依赖最新事实，命题前先联网检索；其它模块按普通知识命题
+# 这些科目的题依赖最新事实，检索词里加时政关键词；其它模块按题型检索真题
 WEB_MODULE_KEYWORDS = ("常识", "时政", "政治", "申论")
 MAX_WEB_SOURCES = 4
+MAX_SOURCE_CHARS = 12000
+PROMPT_SOURCE_CHARS = 3500
+MIN_FETCH_CHARS = 400
 
 
 class AiGenerationError(RuntimeError):
@@ -115,6 +124,9 @@ def _questions_from_payload(payload: object) -> list[dict] | None:
     if not isinstance(payload, list):
         return None
     items = [item for item in payload if isinstance(item, dict)]
+    if not items:
+        # 空数组是合法结果：代表资料里没有可摘录的题
+        return []
     if not any(_looks_like_question(item) for item in items):
         return None
     return items
@@ -178,6 +190,15 @@ def _normalize_options(raw_options: object) -> list[dict]:
     return options
 
 
+def _normalize_text(value: str) -> str:
+    """去掉空白、标点和网页噪声，用于核对题干是否真的来自资料。"""
+    return re.sub(
+        r"[\s，。；、：:（）()【】\[\]\"'“”‘’·,.;!?！？/\\|<>《》—\-]+",
+        "",
+        value or "",
+    ).lower()
+
+
 def _normalize_question(
     raw: dict,
     *,
@@ -222,16 +243,27 @@ def _normalize_question(
     kp_name = allowed.get(kp_id, kp_name or "综合")
 
     explanation = str(raw.get("explanation") or "").strip()[:2000]
-    if sources:
-        try:
-            source_index = int(raw.get("source_index") or 0)
-        except (TypeError, ValueError):
-            source_index = 0
-        if 1 <= source_index <= len(sources):
-            source = sources[source_index - 1]
-            explanation = (
-                f"{explanation}\n\n参考来源：{source['title']}（{source['url']}）"
-            ).strip()[:2400]
+    if not sources:
+        return None
+    try:
+        source_index = int(raw.get("source_index") or 0)
+    except (TypeError, ValueError):
+        source_index = 0
+    if not 1 <= source_index <= len(sources):
+        # 没有标明来源的题一律不收，避免模型自己编题
+        return None
+    source = sources[source_index - 1]
+    stem_norm = _normalize_text(stem)
+    content_norm = _normalize_text(source.get("content") or "")
+    probe_len = min(24, len(stem_norm))
+    if not stem_norm or stem_norm[:probe_len] not in content_norm:
+        logger.warning(
+            "AI question not grounded in source: %s", stem[:160]
+        )
+        return None
+    explanation = (
+        f"{explanation}\n\n来源：{source['title']}（{source['url']}）"
+    ).strip()[:2400]
 
     return {
         "id": f"ai-{uuid.uuid4().hex[:16]}",
@@ -246,7 +278,7 @@ def _normalize_question(
         "rubric_json": "[]",
         "explanation": explanation,
         "difficulty": _difficulty_value(difficulty, index),
-        "source": "ai",
+        "source": "web",
         "quality_status": "approved",
     }
 
@@ -264,48 +296,93 @@ async def _search_sources(
     subject: str,
     module: str,
     kp_options: list[dict],
+    tags: list[str] | None = None,
 ) -> list[dict]:
     config = resolve_config(llm)
     if not config.ready:
-        return []
+        raise AiGenerationError(
+            "没有配置 DeepSeek 搜索，无法从网上搜集题目。请先到设置页填写 DeepSeek 官方 Key。"
+        )
     now = datetime.now(BEIJING)
+    focus_parts = [module, *(tags or [])]
+    focus_parts.extend(
+        str(item.get("name") or "") for item in kp_options[:4]
+    )
     focus = " ".join(
-        str(item.get("name") or "") for item in kp_options[:6]
-    ).strip()
-    query = (
-        f"{now.year}年{now.month}月 {module} {focus} 最新政策 时政热点"
-    ).strip()
+        dict.fromkeys(part.strip() for part in focus_parts if part.strip())
+    )
+    if needs_web(subject, module, kp_options):
+        query = (
+            f"{now.year}年{now.month}月 {focus} 最新政策 时政热点 真题 题库"
+        )
+    else:
+        query = f"{subject} {focus} 真题 例题 题库 解析 答案"
     try:
-        results = await search(config, query, count=5, need_content=True)
-    except DeepSeekError:
-        logger.warning("examiner web search failed", exc_info=True)
-        return []
+        results = await search(config, query, count=6, need_content=True)
+    except DeepSeekError as exc:
+        raise AiGenerationError(f"联网搜索失败：{str(exc)[:180]}") from exc
 
-    sources: list[dict] = []
+    candidates: list[dict] = []
     for item in results:
         title = str(item.get("title") or "").strip()
         url = str(item.get("url") or "").strip()
         if not title or not url:
             continue
-        digest = str(
-            item.get("summary")
+        content = str(
+            item.get("content")
+            or item.get("summary")
             or item.get("snippet")
-            or item.get("content")
             or ""
         ).strip()
-        # 搜索结果常带 Markdown 标记和成片换行，压成一段再进提示词
-        digest = re.sub(r"[#*`>]+", " ", digest)
-        digest = re.sub(r"\s+", " ", digest).strip()
-        sources.append(
+        candidates.append(
             {
                 "title": title,
                 "url": url,
                 "date": str(item.get("date") or "").strip()[:10],
-                "digest": digest[:300],
+                "content": content,
+            }
+        )
+        if len(candidates) >= MAX_WEB_SOURCES + 2:
+            break
+
+    # 搜索结果自带的正文太短时，抓一下原页，保证有足够文字可以摘题
+    fetch_targets = [
+        item for item in candidates if len(item["content"]) < MIN_FETCH_CHARS
+    ][:3]
+    if fetch_targets:
+        fetched = await asyncio.gather(
+            *(fetch_page(config, item["url"]) for item in fetch_targets),
+            return_exceptions=True,
+        )
+        for item, result in zip(fetch_targets, fetched):
+            if isinstance(result, Exception):
+                continue
+            content = str(result.get("content") or "").strip()
+            if len(content) > len(item["content"]):
+                item["content"] = content
+            if not item["title"]:
+                item["title"] = str(result.get("title") or "")
+
+    sources: list[dict] = []
+    for item in candidates:
+        content = re.sub(r"[#*`>]+", " ", item["content"])
+        content = re.sub(r"\s+", " ", content).strip()
+        if len(content) < 60:
+            continue
+        sources.append(
+            {
+                "title": item["title"][:200],
+                "url": item["url"],
+                "date": item["date"],
+                "content": content[:MAX_SOURCE_CHARS],
             }
         )
         if len(sources) >= MAX_WEB_SOURCES:
             break
+    if not sources:
+        raise AiGenerationError(
+            "联网搜索没有找到可用于出题的网页资料。请换一个题型，或检查搜索配置。"
+        )
     return sources
 
 
@@ -316,39 +393,59 @@ def _build_prompt(
     difficulty: str,
     kp_options: list[dict],
     sources: list[dict] | None = None,
+    tags: list[str] | None = None,
 ) -> str:
     kp_lines = "\n".join(
         f"- {item['id']}：{item['name']}" for item in kp_options
     )
+    focus_tags = [str(tag).strip() for tag in (tags or []) if str(tag).strip()]
+    focus_block = ""
+    if focus_tags:
+        focus = "、".join(focus_tags)
+        focus_block = (
+            f"本次重点题型：{focus}。只从资料中挑这个题型的题，不要换成其他题型。\n"
+        )
+        if any("图形" in tag for tag in focus_tags):
+            focus_block += (
+                "只摘录文字描述完整的图形推理题；如果资料里只有图片、"
+                "没有文字题干或答案，不要收录，也不要自己编图形。\n"
+            )
     source_block = ""
     source_field = ""
     if sources:
         lines = []
         for index, item in enumerate(sources, start=1):
             date = f"（{item['date']}）" if item.get("date") else ""
+            content = str(item.get("content") or "").strip()
             lines.append(
                 f"[{index}] {item['title']}{date}\n"
-                f"    {item['url']}\n"
-                f"    {item.get('digest') or ''}"
+                f"    URL：{item['url']}\n"
+                f"    正文：{content[:PROMPT_SOURCE_CHARS]}"
             )
         source_block = (
-            "\n\n【联网检索到的最新资料】\n"
+            "\n\n【网上检索到的资料】\n"
             + "\n".join(lines)
-            + "\n命制时政/常识题时，优先使用这些资料里的事实，不要编造日期、"
-            "会议或文件名称。用到了哪一条，就在该题 JSON 里加 "
-            '"source_index": 序号（从 1 开始）；没用到就不要加。'
+            + "\n\n只能从以上资料中摘录题目，不得自己编写、改编、补全或自拟数字和情境。"
+            "每道题必须标注 source_index（1 到 N），题干、四个选项和答案都必须来自"
+            "对应资料；资料没有给出答案的题不要收录。资料里没有足够题目时，"
+            "少返回或返回空数组。"
         )
         source_field = '"source_index": 1, '
     return (
-        f"你是公务员考试命题专家。请为「{subject}·{module}」命制 {count} 道单项选择题。\n"
+        "你是公务员考试命题助手。请从下面提供的网页资料中整理 "
+        f"{count} 道单项选择题。\n"
         f"难度：{DIFFICULTY_HINTS.get(difficulty, DIFFICULTY_HINTS['medium'])}。\n"
+        f"{focus_block}"
         f"知识点只能从下面选择，并原样填写 id：\n{kp_lines}\n"
         f"{source_block}\n\n"
         "要求：\n"
-        "1. 题干完整、无歧义，四个选项 A/B/C/D 中只有一个正确答案。\n"
-        "2. answer 必须是 A/B/C/D 之一。\n"
-        "3. explanation 用一两句话说明解题思路。\n"
-        "4. 不要照抄常见原题，数字和情境可以自拟。\n"
+        "1. 只摘录资料中明确出现、题干和四个选项齐全、答案明确的题目。\n"
+        "2. 尽量原文摘录题干和选项，可以去掉题号、网页导航、广告和多余空白；"
+        "不要改写题意。\n"
+        "3. answer 必须是 A/B/C/D 之一；explanation 可以简要说明，"
+        "但不得编造资料里没有的答案。\n"
+        "4. 不允许自己出题；找不到足够题目就少返回或返回空数组，"
+        "不要用其他题型凑数。\n"
         '5. 只输出 JSON 对象：{"questions": [{"stem": "...", '
         '"options": [{"key": "A", "text": "..."}, ...], "answer": "A", '
         f'"explanation": "...", {source_field}"knowledge_point_id": "...", '
@@ -365,22 +462,23 @@ async def generate_ai_questions(
     count: int,
     difficulty: str,
     kp_options: list[dict],
+    tags: list[str] | None = None,
 ) -> AiGenerationResult:
     if count <= 0:
         return AiGenerationResult()
     if get_settings().mock_llm:
         raise AiGenerationError(
-            "本地演示模式不会调用 AI 命题。配置真实 LLM 后可使用 AI 原创题。"
+            "本地演示模式不会联网选题。配置真实模型和 DeepSeek 搜索后可使用 AI 网上选题。"
         )
 
     endpoint = role_model_config(llm, "examiner")
     if not endpoint.model:
-        raise AiGenerationError("还没有配置出卷老师的模型，无法生成 AI 原创题。")
+        raise AiGenerationError("还没有配置出卷老师的模型，无法从网上选题。")
 
-    # 常识/时政/申论类题目先联网查一轮，避免用几年前的旧事实命题
-    sources: list[dict] = []
-    if needs_web(subject, module, kp_options):
-        sources = await _search_sources(llm, subject, module, kp_options)
+    # 所有「AI 出题」都必须先联网找真实题目，模型只负责摘录和整理，不能自己编
+    sources = await _search_sources(
+        llm, subject, module, kp_options, tags
+    )
 
     messages = [
         {
@@ -392,7 +490,13 @@ async def generate_ai_questions(
         {
             "role": "user",
             "content": _build_prompt(
-                subject, module, count, difficulty, kp_options, sources
+                subject,
+                module,
+                count,
+                difficulty,
+                kp_options,
+                sources,
+                tags,
             ),
         },
     ]
@@ -400,7 +504,11 @@ async def generate_ai_questions(
         "model": normalize_model(endpoint.model),
         "messages": messages,
         "temperature": endpoint.temperature,
-        "max_tokens": endpoint.max_tokens or max(2000, count * 800),
+        # 推理型模型会先消耗大量 reasoning token；按题量给足预算，避免正文为空。
+        "max_tokens": min(
+            16000,
+            max(int(endpoint.max_tokens or 0), 8000, count * 2000),
+        ),
         "timeout": 120,
     }
     if endpoint.api_base:
@@ -449,18 +557,28 @@ async def generate_ai_questions(
         )
 
         try:
-            text = str(response.choices[0].message.content or "")
+            choice = response.choices[0]
+            text = str(choice.message.content or "")
+            finish_reason = str(getattr(choice, "finish_reason", "") or "")
         except (AttributeError, IndexError, KeyError):
             last_error = "AI 命题返回为空。"
             continue
         if not text.strip():
-            last_error = "AI 命题返回为空。"
+            last_error = (
+                "AI 命题输出被截断，推理占满了 token 上限。"
+                if finish_reason == "length"
+                else "AI 命题返回为空。"
+            )
             continue
 
         try:
             raw_questions = _extract_questions(text)
         except AiGenerationError as exc:
-            last_error = str(exc)
+            last_error = (
+                "AI 命题输出被截断，请减少题量后重试。"
+                if finish_reason == "length"
+                else str(exc)
+            )
             continue
 
         for index, raw in enumerate(raw_questions):
@@ -487,7 +605,11 @@ async def generate_ai_questions(
         last_error = "AI 生成的内容没有通过题目校验。"
 
     if not questions:
-        raise AiGenerationError(f"{last_error}（已尝试 3 次）")
+        logger.warning("AI web question extraction failed: %s", last_error)
+        raise AiGenerationError(
+            "网上检索结果里没有找到题干、选项和答案齐全的题目，不再自行编题。"
+            "可以换一个题型或关键词，或者先导入带答案的题库。"
+        )
 
     return AiGenerationResult(
         questions=questions,

@@ -775,7 +775,8 @@ def test_ai_question_parsing_helpers() -> None:
         '```json\n{"questions": [{"stem": "1+1=?", '
         '"options": [{"key": "A", "text": "1"}, {"key": "B", "text": "2"}, '
         '{"key": "C", "text": "3"}, {"key": "D", "text": "4"}], '
-        '"answer": "B", "knowledge_point_id": "xingce-shuliang-yunsuan"}]}\n```'
+        '"answer": "B", "source_index": 1, '
+        '"knowledge_point_id": "xingce-shuliang-yunsuan"}]}\n```'
     )
     assert len(raw) == 1
 
@@ -788,17 +789,26 @@ def test_ai_question_parsing_helpers() -> None:
         ],
         difficulty="medium",
         index=0,
+        sources=[
+            {
+                "title": "测试题库",
+                "url": "https://example.com/q",
+                "date": "",
+                "content": "1+1=? A.1 B.2 C.3 D.4 答案：B",
+            }
+        ],
     )
     assert normalized is not None
     assert normalized["answer_json"] == '{"value": "B"}'
-    assert normalized["source"] == "ai"
+    assert normalized["source"] == "web"
 
     tolerant = _extract_questions(
         "下面是题目：\n```json\n"
         '{"questions": [{"stem": "1+1=?", '
         '"options": [{"key": "A", "text": "1"}, {"key": "B", "text": "2"}, '
         '{"key": "C", "text": "3"}, {"key": "D", "text": "4"},], '
-        '"answer": "B", "knowledge_point_id": "xingce-shuliang-yunsuan"}]}\n'
+        '"answer": "B", "source_index": 1, '
+        '"knowledge_point_id": "xingce-shuliang-yunsuan"}]}\n'
         "```\n希望有帮助。"
     )
     assert len(tolerant) == 1
@@ -812,6 +822,74 @@ def test_ai_question_parsing_helpers() -> None:
         pass
     else:
         raise AssertionError("option arrays must not be treated as questions")
+
+
+def test_vision_bbox_expands_to_include_options() -> None:
+    from app.services.vision_questions import _expand_bboxes
+
+    items = [
+        {"bbox": [0.1, 0.32, 0.8, 0.57]},
+        {"bbox": [0.1, 0.63, 0.8, 0.9]},
+    ]
+    _expand_bboxes(items)
+    assert items[0]["bbox"][0] == 0.01
+    assert items[0]["bbox"][2] == 0.99
+    assert items[0]["bbox"][3] >= 0.62
+    assert items[1]["bbox"][3] >= 0.99
+
+
+def test_vision_question_cleans_stem_and_uses_answer_key() -> None:
+    from app.db.models import Material
+    from app.services.vision_questions import _normalize_question
+
+    material = Material(
+        id="m-test",
+        title="【四海】图形推理讲义",
+        subject="行测",
+        module="判断推理",
+    )
+    item = _normalize_question(
+        {
+            "number": "案例 1.2.1",
+            "stem": (
+                "纯中心对称 ⇨ 对称方式\n"
+                "（2023 国考）从所给的四个选项中，选择最合适的一个填入问号处。"
+            ),
+            "options": [
+                {"key": "A", "text": "见图"},
+                {"key": "B", "text": "见图"},
+                {"key": "C", "text": "见图"},
+                {"key": "D", "text": "见图"},
+            ],
+            "answer": "",
+            "confidence": 0.9,
+            "bbox": [0.1, 0.2, 0.9, 0.8],
+        },
+        material=material,
+        page=9,
+        kp_id="xingce-panduan-tuxing",
+        kp_name="图形推理",
+        tags=["图形推理"],
+        answer_map={"1.2.1": "C"},
+    )
+    assert item is not None
+    assert item["answer_json"] == '{"value": "C"}'
+    assert item["quality_status"] == "approved"
+    assert item["stem"].startswith("（2023 国考）")
+    assert "纯中心对称" not in item["stem"]
+    assert "案例" not in item["stem"]
+
+
+def test_vision_defaults_to_deepseek_when_key_present() -> None:
+    from app.schemas.settings import LlmSettings
+    from app.services.vision import resolve_vision_endpoint
+
+    endpoint = resolve_vision_endpoint(
+        LlmSettings(deepseek_api_key="test-key")
+    )
+    assert endpoint.model == "deepseek-flash"
+    assert endpoint.api_base.startswith("https://api.deepseek.com")
+    assert endpoint.api_key == "test-key"
 
 
 def test_per_user_profiles_are_isolated() -> None:
@@ -1345,6 +1423,146 @@ def test_knowledge_deck_normalization() -> None:
     kinds = [block["type"] for block in deck["slides"][1]["blocks"]]
     assert kinds == ["formula", "table", "svg"]
     assert normalize_deck({"slides": []}) is None
+
+
+def test_skill_pack_source_key() -> None:
+    from app.services.skill_packs import (
+        sanitize_source_key,
+        source_key_from_repo,
+    )
+
+    assert (
+        source_key_from_repo("https://github.com/owner/my-pack.git")
+        == "my-pack"
+    )
+    assert (
+        source_key_from_repo("https://github.com/owner/my-pack/")
+        == "my-pack"
+    )
+    assert sanitize_source_key("我的 技能包") == "我的-技能包"
+    assert sanitize_source_key("manual") == "manual-pack"
+    assert sanitize_source_key("", "custom-pack") == "custom-pack"
+
+
+def test_skill_map_origin_edit_move_delete() -> None:
+    import asyncio
+
+    from app.db.models import Skill, SkillMastery
+    from app.db.session import SessionLocal
+
+    with TestClient(app) as client:
+
+        async def seed() -> None:
+            async with SessionLocal() as db:
+                db.add(
+                    Skill(
+                        id="skill-test-manual",
+                        normalized_name="测试自建技能",
+                        name="测试自建技能",
+                        subject="行测",
+                        module="资料分析",
+                        source="manual",
+                        status="approved",
+                    )
+                )
+                db.add(
+                    Skill(
+                        id="skill-test-imported",
+                        normalized_name="测试导入技能",
+                        name="测试导入技能",
+                        subject="行测",
+                        module="判断推理",
+                        source="huasheng13",
+                        source_ref="demo.md",
+                        status="approved",
+                    )
+                )
+                db.add(
+                    SkillMastery(
+                        id="mastery-test-manual",
+                        user_id="local-user",
+                        skill_id="skill-test-manual",
+                        skill_name="测试自建技能",
+                    )
+                )
+                await db.commit()
+
+        asyncio.run(seed())
+
+        imported = client.get(
+            "/api/knowledge/skill-map", params={"origin": "imported"}
+        ).json()
+        imported_names = {
+            skill["name"]
+            for group in imported["subjects"]
+            for skill in group["skills"]
+        }
+        assert "测试导入技能" in imported_names
+        assert "测试自建技能" not in imported_names
+        imported_item = next(
+            skill
+            for group in imported["subjects"]
+            for skill in group["skills"]
+            if skill["id"] == "skill-test-imported"
+        )
+        assert imported_item["source_label"] == "花生十三体系"
+        modules = {
+            (item["subject"], item["module"]) for item in imported["modules"]
+        }
+        assert ("行测", "资料分析") in modules
+        assert ("行测", "判断推理") in modules
+
+        manual = client.get(
+            "/api/knowledge/skill-map", params={"origin": "manual"}
+        ).json()
+        item = next(
+            skill
+            for group in manual["subjects"]
+            for skill in group["skills"]
+            if skill["id"] == "skill-test-manual"
+        )
+        assert item["origin"] == "manual"
+
+        patched = client.patch(
+            "/api/knowledge/skills/skill-test-manual",
+            json={
+                "name": "测试改名校验",
+                "summary": "新摘要",
+                "subject": "行测",
+                "module": "判断推理",
+            },
+        ).json()
+        assert patched["name"] == "测试改名校验"
+        assert patched["summary"] == "新摘要"
+        assert patched["module"] == "判断推理"
+        assert patched["normalized_name"] == "测试改名校验"
+
+        async def mastery_name() -> str | None:
+            async with SessionLocal() as db:
+                row = await db.get(SkillMastery, "mastery-test-manual")
+                return row.skill_name if row else None
+
+        assert asyncio.run(mastery_name()) == "测试改名校验"
+
+        conflict = client.patch(
+            "/api/knowledge/skills/skill-test-imported",
+            json={"name": "测试改名校验"},
+        )
+        assert conflict.status_code == 400
+
+        deleted = client.delete("/api/knowledge/skills/skill-test-manual")
+        assert deleted.status_code == 200
+        assert (
+            client.get("/api/knowledge/skills/skill-test-manual").status_code
+            == 404
+        )
+
+        async def mastery_gone() -> bool:
+            async with SessionLocal() as db:
+                return await db.get(SkillMastery, "mastery-test-manual") is None
+
+        assert asyncio.run(mastery_gone()) is True
+        client.delete("/api/knowledge/skills/skill-test-imported")
 
 
 def test_knowledge_presentation_api() -> None:
@@ -2045,6 +2263,207 @@ def test_exam_generate_filters_by_tag() -> None:
         client.patch(
             f"/api/questions/{target['id']}", json={"tags": target["tags"]}
         )
+
+
+def test_exam_generation_does_not_cross_modules() -> None:
+    import asyncio
+
+    from app.db.models import Question
+    from app.db.session import SessionLocal
+
+    with TestClient(app) as client:
+        missing = client.post(
+            "/api/exams/generate",
+            json={
+                "subject": "行测",
+                "module": "判断推理",
+                "question_count": 5,
+                "duration_minutes": 10,
+                "difficulty": "medium",
+                "tags": ["绝对没有的标签ZZZ"],
+            },
+        )
+        assert missing.status_code == 400
+        assert "没有" in missing.json()["detail"]
+
+        async def seed() -> None:
+            async with SessionLocal() as db:
+                db.add(
+                    Question(
+                        id="q-test-figure",
+                        type="single",
+                        subject="行测",
+                        module="判断推理",
+                        knowledge_point_id="xingce-panduan-tuxing",
+                        knowledge_point_name="图形推理",
+                        stem="测试图形推理题：选出与题干规律相同的一项。",
+                        options_json=json.dumps(
+                            [
+                                {"key": "A", "text": "甲"},
+                                {"key": "B", "text": "乙"},
+                                {"key": "C", "text": "丙"},
+                                {"key": "D", "text": "丁"},
+                            ],
+                            ensure_ascii=False,
+                        ),
+                        answer_json=json.dumps({"value": "A"}),
+                        difficulty=3,
+                        quality_status="approved",
+                        tags_json=json.dumps(
+                            ["图形推理"], ensure_ascii=False
+                        ),
+                        source="test",
+                    )
+                )
+                await db.commit()
+
+        asyncio.run(seed())
+
+        generated = client.post(
+            "/api/exams/generate",
+            json={
+                "subject": "行测",
+                "module": "判断推理",
+                "question_count": 1,
+                "duration_minutes": 10,
+                "difficulty": "medium",
+                "tags": ["图推"],
+            },
+        )
+        assert generated.status_code == 200
+        exam = generated.json()
+        assert exam["module"] == "判断推理"
+        take = client.get(f"/api/exams/{exam['id']}").json()
+        assert any(
+            "测试图形推理题" in question["stem"]
+            for question in take["questions"]
+        )
+
+        alias = client.post(
+            "/api/exams/generate",
+            json={
+                "subject": "行测",
+                "module": "图形推理",
+                "question_count": 1,
+                "duration_minutes": 10,
+                "difficulty": "medium",
+            },
+        )
+        assert alias.status_code == 200
+        assert alias.json()["module"] == "判断推理"
+
+        short = client.post(
+            "/api/exams/generate",
+            json={
+                "subject": "行测",
+                "module": "判断推理",
+                "question_count": 3,
+                "duration_minutes": 10,
+                "difficulty": "medium",
+                "tags": ["图形推理"],
+            },
+        )
+        assert short.status_code == 200
+        assert short.json()["question_count"] == 1
+        assert "不足" in short.json()["warning"]
+
+
+def test_ai_exam_prompt_focuses_on_tags() -> None:
+    from app.exams.ai_generator import _build_prompt
+
+    prompt = _build_prompt(
+        "行测",
+        "判断推理",
+        5,
+        "medium",
+        [{"id": "xingce-panduan-tuxing", "name": "图形推理"}],
+        [
+            {
+                "title": "图形推理题库",
+                "url": "https://example.com/tuxing",
+                "date": "",
+                "content": "图形推理题示例",
+            }
+        ],
+        ["图形推理"],
+    )
+    assert "本次重点题型：图形推理" in prompt
+    assert "只摘录文字描述完整的图形推理题" in prompt
+    assert "不得自己编写" in prompt
+    assert "source_index" in prompt
+
+
+def test_ai_questions_must_be_grounded_in_web_sources() -> None:
+    from app.exams.ai_generator import _extract_questions, _normalize_question
+
+    sources = [
+        {
+            "title": "行测题库页",
+            "url": "https://example.com/questions",
+            "date": "",
+            "content": (
+                "1. 某地区2025年生产总值为1630亿元，同比增长9%。"
+                "2024年生产总值约为多少？A. 1450亿元 B. 1495亿元 "
+                "C. 1520亿元 D. 1540亿元 答案：B"
+            ),
+        }
+    ]
+    kp_options = [{"id": "xingce-ziliao", "name": "资料分析"}]
+    raw = {
+        "stem": "某地区2025年生产总值为1630亿元，同比增长9%。2024年生产总值约为多少？",
+        "options": [
+            {"key": "A", "text": "1450亿元"},
+            {"key": "B", "text": "1495亿元"},
+            {"key": "C", "text": "1520亿元"},
+            {"key": "D", "text": "1540亿元"},
+        ],
+        "answer": "B",
+        "source_index": 1,
+        "knowledge_point_id": "xingce-ziliao",
+    }
+    question = _normalize_question(
+        raw,
+        subject="行测",
+        module="资料分析",
+        kp_options=kp_options,
+        difficulty="medium",
+        index=0,
+        sources=sources,
+    )
+    assert question is not None
+    assert question["source"] == "web"
+    assert "example.com/questions" in question["explanation"]
+
+    no_source = {**raw}
+    no_source.pop("source_index")
+    assert (
+        _normalize_question(
+            no_source,
+            subject="行测",
+            module="资料分析",
+            kp_options=kp_options,
+            difficulty="medium",
+            index=0,
+            sources=sources,
+        )
+        is None
+    )
+
+    invented = {**raw, "stem": "完全自己编的题目，资料里没有这句话。"}
+    assert (
+        _normalize_question(
+            invented,
+            subject="行测",
+            module="资料分析",
+            kp_options=kp_options,
+            difficulty="medium",
+            index=0,
+            sources=sources,
+        )
+        is None
+    )
+
+    assert _extract_questions('{"questions": []}') == []
 
 
 def test_rule_tags_are_fine_grained() -> None:

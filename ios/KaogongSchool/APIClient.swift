@@ -571,16 +571,28 @@ actor APIClient {
 
     func updateSkill(
         id: String,
-        name: String?,
-        summary: String?
+        name: String? = nil,
+        summary: String? = nil,
+        subject: String? = nil,
+        module: String? = nil
     ) async throws -> SkillItem {
         var payload: [String: Any] = [:]
         if let name { payload["name"] = name }
         if let summary { payload["summary"] = summary }
+        if let subject { payload["subject"] = subject }
+        if let module { payload["module"] = module }
         return try await send(
             "/api/knowledge/skills/\(id)",
             method: "PATCH",
             json: payload
+        )
+    }
+
+    func deleteSkill(id: String) async throws {
+        struct Response: Decodable { let status: String }
+        let _: Response = try await perform(
+            "/api/knowledge/skills/\(id)",
+            method: "DELETE"
         )
     }
 
@@ -592,8 +604,12 @@ actor APIClient {
         )
     }
 
-    func skillMap() async throws -> SkillMapResponse {
-        try await get("/api/knowledge/skill-map", query: ["user_id": userId])
+    func skillMap(origin: String? = nil) async throws -> SkillMapResponse {
+        var query = ["user_id": userId]
+        if let origin, !origin.isEmpty {
+            query["origin"] = origin
+        }
+        return try await get("/api/knowledge/skill-map", query: query)
     }
 
     func skillDetail(id: String) async throws -> SkillDetailResponse {
@@ -642,13 +658,25 @@ actor APIClient {
         try await get("/api/knowledge/skill-sources")
     }
 
-    func importSkillPack(repo: String, useBuiltin: Bool) async throws -> SkillSourceImport {
-        try await send(
+    func importSkillPack(
+        repo: String,
+        useBuiltin: Bool,
+        sourceKey: String? = nil
+    ) async throws -> SkillSourceImport {
+        var payload: [String: Any] = [:]
+        if useBuiltin {
+            payload["use_builtin"] = true
+            payload["source_key"] = "huasheng13"
+        } else {
+            payload["repo"] = repo
+            if let sourceKey, !sourceKey.isEmpty {
+                payload["source_key"] = sourceKey
+            }
+        }
+        return try await send(
             "/api/knowledge/skill-sources/import",
             method: "POST",
-            json: useBuiltin
-                ? ["use_builtin": true, "source_key": "huasheng13"]
-                : ["repo": repo]
+            json: payload
         )
     }
 

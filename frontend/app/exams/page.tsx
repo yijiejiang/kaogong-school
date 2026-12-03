@@ -141,7 +141,7 @@ export default function ExamsPage() {
             <h1 className="text-2xl font-semibold tracking-tight">考试中心</h1>
             <p className="mt-1 text-sm text-muted">
               按条件组卷、限时作答、交卷后自动判分。覆盖行测五模块与申论主观题，
-              可按需加入 AI 原创题。
+              可按需从网上搜集真实题目。
             </p>
           </div>
           <div className="flex flex-wrap gap-2 text-xs">
@@ -277,7 +277,7 @@ export default function ExamsPage() {
               </label>
               <label className="block sm:col-span-2">
                 <span className="mb-1.5 flex items-center justify-between text-xs font-medium text-ink">
-                  <span>AI 原创题数量</span>
+                  <span>AI 网上选题数量</span>
                   <span className="text-[10px] font-normal text-muted">
                     0 = 只用题库
                   </span>
@@ -355,7 +355,7 @@ export default function ExamsPage() {
                           <>
                             <span>·</span>
                             <span className="text-accent">
-                              AI {exam.ai_generated} 题
+                              网上选题 {exam.ai_generated} 题
                             </span>
                           </>
                         )}

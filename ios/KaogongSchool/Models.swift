@@ -1073,6 +1073,8 @@ struct SkillItem: Decodable, Identifiable {
     let sourceUnitIds: [String]
     let source: String?
     let sourceRef: String?
+    let origin: String?
+    let sourceLabel: String?
     let confidence: Double
     let status: String
 
@@ -1098,6 +1100,8 @@ struct SkillItem: Decodable, Identifiable {
         case sourceUnitIds = "source_unit_ids"
         case source
         case sourceRef = "source_ref"
+        case origin
+        case sourceLabel = "source_label"
         case confidence
         case status
     }
@@ -1123,6 +1127,8 @@ struct SkillMapSkill: Decodable, Identifiable {
     let dueAt: String?
     let sourceUnitCount: Int
     let sourceMaterialCount: Int
+    let origin: String?
+    let sourceLabel: String?
     let examPatterns: [String]
     let signals: [String]
     let variants: [String]
@@ -1151,6 +1157,8 @@ struct SkillMapSkill: Decodable, Identifiable {
         case dueAt = "due_at"
         case sourceUnitCount = "source_unit_count"
         case sourceMaterialCount = "source_material_count"
+        case origin
+        case sourceLabel = "source_label"
         case examPatterns = "exam_patterns"
         case signals
         case variants
@@ -1187,16 +1195,26 @@ struct SkillMapModule: Decodable, Identifiable {
     }
 }
 
+struct SkillMapModuleOption: Decodable, Identifiable, Hashable {
+    let subject: String
+    let module: String
+
+    var id: String { "\(subject) · \(module)" }
+    var label: String { "\(subject) · \(module)" }
+}
+
 struct SkillMapResponse: Decodable {
     let userId: String
     let summary: [String: Int]
     let subjects: [SkillMapModule]
+    let modules: [SkillMapModuleOption]?
     let headline: String?
 
     enum CodingKeys: String, CodingKey {
         case userId = "user_id"
         case summary
         case subjects
+        case modules
         case headline
     }
 }

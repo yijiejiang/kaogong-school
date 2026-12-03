@@ -20,6 +20,7 @@ export default function SkillSourcesPage() {
   const [data, setData] = useState<SkillSourcesResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [repo, setRepo] = useState("");
+  const [repoName, setRepoName] = useState("");
   const [busy, setBusy] = useState("");
   const [notice, setNotice] = useState<{
     kind: "success" | "error";
@@ -45,7 +46,7 @@ export default function SkillSourcesPage() {
 
   const runImport = async (
     key: string,
-    payload: { repo?: string; useBuiltin?: boolean },
+    payload: { repo?: string; useBuiltin?: boolean; sourceKey?: string },
   ) => {
     setBusy(key);
     setNotice(null);
@@ -224,20 +225,29 @@ export default function SkillSourcesPage() {
                 仓库需要包含 references/ 目录，每个 .md 文件对应一个模块，
                 用「题型 N：xxx」「方法 N：xxx」这类小节拆分技能。
               </p>
-              <div className="mt-3 flex gap-2">
+              <div className="mt-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_220px_auto]">
                 <input
                   value={repo}
                   onChange={(event) => setRepo(event.target.value)}
                   placeholder="https://github.com/owner/skill-repo"
-                  className="h-9 min-w-0 flex-1 rounded-lg border border-[#d8d0c4] bg-white px-2.5 text-xs outline-none focus:border-ink"
+                  className="h-9 min-w-0 rounded-lg border border-[#d8d0c4] bg-white px-2.5 text-xs outline-none focus:border-ink"
+                />
+                <input
+                  value={repoName}
+                  onChange={(event) => setRepoName(event.target.value)}
+                  placeholder="来源名称（可选）"
+                  className="h-9 min-w-0 rounded-lg border border-[#d8d0c4] bg-white px-2.5 text-xs outline-none focus:border-ink"
                 />
                 <button
                   type="button"
                   disabled={busy === "custom" || !repo.trim()}
                   onClick={() =>
-                    void runImport("custom", { repo: repo.trim() })
+                    void runImport("custom", {
+                      repo: repo.trim(),
+                      sourceKey: repoName.trim() || undefined,
+                    })
                   }
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-[#d8d0c4] bg-white px-3 text-xs font-medium disabled:opacity-40"
+                  className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#d8d0c4] bg-white px-3 text-xs font-medium disabled:opacity-40"
                 >
                   {busy === "custom" ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -247,6 +257,9 @@ export default function SkillSourcesPage() {
                   导入
                 </button>
               </div>
+              <p className="mt-2 text-[10px] leading-5 text-[#a59d90]">
+                来源名称会显示在技能卡右上角；留空则使用仓库名。
+              </p>
             </section>
 
             <p className="mt-4 text-[10px] leading-5 text-[#a59d90]">

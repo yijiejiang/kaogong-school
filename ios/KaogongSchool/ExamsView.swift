@@ -274,7 +274,7 @@ private struct GenerateExamSheet: View {
                     Text("混合").tag("mixed")
                 }
                 Stepper(
-                    "AI 原创题：\(aiCount)",
+                    "AI 网上选题：\(aiCount)",
                     value: $aiCount,
                     in: 0...min(10, count)
                 )

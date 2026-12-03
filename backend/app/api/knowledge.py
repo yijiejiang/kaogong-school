@@ -1,6 +1,7 @@
 import hashlib
 import json
 import logging
+import re
 import uuid
 from datetime import UTC, timedelta
 from typing import Annotated
@@ -8,7 +9,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -130,6 +131,25 @@ def _unit_out(unit: KnowledgeUnit) -> KnowledgeUnitOut:
     )
 
 
+_SKILL_NAME_RE = re.compile(r"[\s，。；、：:（）()【】\[\]·,.;!?！？]+")
+
+
+def _normalize_skill_name(name: str) -> str:
+    return _SKILL_NAME_RE.sub("", name or "").lower()[:80]
+
+
+def _skill_origin(skill: Skill) -> str:
+    """自建技能包含手动新增和从自己的资料抽取；其余视为导入。"""
+    source = (skill.source or "manual").strip().lower()
+    return "manual" if source in {"", "manual", "extraction"} else "imported"
+
+
+def _source_label(skill: Skill) -> str:
+    from app.services.skill_packs import source_label
+
+    return source_label(skill.source or "manual")
+
+
 def _skill_out(skill: Skill) -> SkillOut:
     return SkillOut(
         id=skill.id,
@@ -153,6 +173,8 @@ def _skill_out(skill: Skill) -> SkillOut:
         source_unit_ids=_list(skill.source_unit_ids_json),
         source=skill.source,
         source_ref=skill.source_ref,
+        origin=_skill_origin(skill),
+        source_label=_source_label(skill),
         confidence=skill.confidence,
         status=skill.status,
         created_at=skill.created_at,
@@ -449,12 +471,88 @@ async def update_skill(
             raise HTTPException(status_code=400, detail="状态不合法。")
         skill.status = status
     if data.get("name") is not None:
-        skill.name = str(data["name"])
+        name = str(data["name"]).strip()
+        normalized = _normalize_skill_name(name)
+        if not name or not normalized:
+            raise HTTPException(status_code=400, detail="技能名称不能为空。")
+        conflict = (
+            await db.execute(
+                select(Skill).where(
+                    Skill.normalized_name == normalized,
+                    Skill.id != skill.id,
+                )
+            )
+        ).scalar_one_or_none()
+        if conflict is not None:
+            raise HTTPException(
+                status_code=400, detail=f"已有同名技能「{conflict.name}」。"
+            )
+        skill.name = name[:128]
+        skill.normalized_name = normalized
+        await db.execute(
+            update(SkillMastery)
+            .where(SkillMastery.skill_id == skill.id)
+            .values(skill_name=skill.name)
+        )
     if data.get("summary") is not None:
         skill.summary = str(data["summary"])
+    if data.get("difficulty") is not None:
+        skill.difficulty = max(1, min(5, int(data["difficulty"])))
+    if data.get("knowledge_point_id") is not None:
+        point_id = str(data["knowledge_point_id"]).strip()
+        if point_id:
+            point = await db.get(KnowledgePoint, point_id)
+            if point is None:
+                raise HTTPException(status_code=400, detail="知识点不存在。")
+            skill.knowledge_point_id = point.id
+            skill.knowledge_point_name = point.name
+            skill.subject = point.subject
+            skill.module = point.module
+        else:
+            skill.knowledge_point_id = ""
+            skill.knowledge_point_name = ""
+    elif data.get("subject") is not None or data.get("module") is not None:
+        subject = (
+            str(data["subject"]).strip()
+            if data.get("subject") is not None
+            else skill.subject
+        )
+        module = (
+            str(data["module"]).strip()
+            if data.get("module") is not None
+            else skill.module
+        )
+        moved = subject != skill.subject or module != skill.module
+        skill.subject = subject
+        skill.module = module
+        if moved and skill.knowledge_point_id:
+            point = await db.get(KnowledgePoint, skill.knowledge_point_id)
+            if (
+                point is None
+                or point.subject != subject
+                or point.module != module
+            ):
+                skill.knowledge_point_id = ""
+                skill.knowledge_point_name = ""
     await db.commit()
     await db.refresh(skill)
     return _skill_out(skill)
+
+
+@router.delete("/skills/{skill_id}")
+async def delete_skill(
+    skill_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    skill = await db.get(Skill, skill_id)
+    if skill is None:
+        raise HTTPException(status_code=404, detail="技能不存在。")
+    await db.execute(
+        delete(SkillMastery).where(SkillMastery.skill_id == skill.id)
+    )
+    await db.delete(skill)
+    await db.commit()
+    return {"status": "success", "id": skill_id}
 
 
 @router.post("/units/{unit_id}/create-point")
@@ -602,6 +700,7 @@ def _skill_mastery_state(row: SkillMastery | None) -> dict:
 async def skill_map(
     db: Annotated[AsyncSession, Depends(get_db)],
     user_id: str = "local-user",
+    origin: str = "",
 ) -> dict:
     mastery_items = await load_mastery_items(db, user_id)
     mastery_by_kp = {
@@ -617,7 +716,7 @@ async def skill_map(
     mastery_by_skill = {
         row.skill_id: row for row in skill_mastery_rows
     }
-    skills = list(
+    all_skills = list(
         (
             await db.execute(
                 select(Skill)
@@ -626,6 +725,19 @@ async def skill_map(
             )
         ).scalars()
     )
+    # 板块选项不受来源筛选影响，移动技能时仍能看到全部板块
+    module_options = sorted(
+        {
+            (skill.subject or "未分类", skill.module or "未分类")
+            for skill in all_skills
+        }
+    )
+    if origin in {"manual", "imported"}:
+        skills = [
+            skill for skill in all_skills if _skill_origin(skill) == origin
+        ]
+    else:
+        skills = all_skills
     unit_rows = list((await db.execute(select(KnowledgeUnit))).scalars())
     units_by_id = {unit.id: unit for unit in unit_rows}
 
@@ -667,8 +779,8 @@ async def skill_map(
         item = {
             "id": skill.id,
             "name": skill.name,
-            "subject": skill.subject,
-            "module": skill.module,
+            "subject": skill.subject or "未分类",
+            "module": skill.module or "未分类",
             "knowledge_point_id": skill.knowledge_point_id,
             "knowledge_point_name": skill.knowledge_point_name,
             "summary": skill.summary,
@@ -684,6 +796,8 @@ async def skill_map(
             "due_at": due_at,
             "source_unit_count": len(source_ids),
             "source_material_count": len(source_materials),
+            "origin": _skill_origin(skill),
+            "source_label": _source_label(skill),
             "exam_patterns": _list(skill.exam_patterns_json),
             "signals": _list(skill.signals_json),
             "variants": _list(skill.variants_json),
@@ -761,6 +875,10 @@ async def skill_map(
         "user_id": user_id,
         "summary": summary,
         "subjects": subjects,
+        "modules": [
+            {"subject": subject, "module": module}
+            for subject, module in module_options
+        ],
         "headline": (
             f"{weakest['subject']} · {weakest['module']} 最需要补："
             f"{weakest['needs_work']} 项技能还没练熟"
@@ -805,7 +923,7 @@ async def extract_material(
 class SkillPackImportRequest(BaseModel):
     repo: str = ""
     use_builtin: bool = False
-    source_key: str = "huasheng13"
+    source_key: str = ""
 
 
 @router.get("/extract/jobs/{job_id}")
@@ -856,14 +974,20 @@ async def import_skill_pack(
         SkillPackError,
         import_from_repo,
         install_builtin_pack,
+        sanitize_source_key,
+        source_key_from_repo,
     )
 
     try:
         if payload.use_builtin:
             result = await install_builtin_pack(db)
         elif payload.repo.strip():
+            key = sanitize_source_key(
+                payload.source_key,
+                source_key_from_repo(payload.repo),
+            )
             result = await import_from_repo(
-                db, payload.repo.strip(), source_key=payload.source_key
+                db, payload.repo.strip(), source_key=key
             )
         else:
             raise HTTPException(

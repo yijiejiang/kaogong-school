@@ -6,6 +6,7 @@ struct SkillMapView: View {
     @State private var error: String?
     @State private var selectedSubject = ""
     @State private var focus = "all"
+    @State private var origin = "all"
     @State private var collapsed: Set<String> = []
     @State private var selectedSkill: SkillMapSkill?
 
@@ -62,7 +63,21 @@ struct SkillMapView: View {
                         Text("只看待复习").tag("due")
                     }
                     .pickerStyle(.segmented)
-    
+
+                    Picker("来源", selection: $origin) {
+                        Text("全部").tag("all")
+                        Text("自建").tag("manual")
+                        Text("导入包").tag("imported")
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: origin) { _, _ in
+                        Task { await load() }
+                    }
+
+                    Text("自建：手动新增或从自己的资料抽取；导入包：从「技能来源」安装的技能包。")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
+
                     ForEach(groups) { group in
                         moduleCard(group)
                     }
@@ -92,7 +107,12 @@ struct SkillMapView: View {
         .task { await load() }
         .refreshable { await load() }
         .sheet(item: $selectedSkill) { skill in
-            SkillMapDetailSheet(skill: skill)
+            SkillMapDetailSheet(
+                skill: skill,
+                modules: data?.modules ?? []
+            ) {
+                Task { await load() }
+            }
         }
     }
 
@@ -216,6 +236,7 @@ struct SkillMapView: View {
                                     .foregroundStyle(Theme.ink)
                                     .lineLimit(2)
                                     .multilineTextAlignment(.leading)
+                                    .padding(.trailing, 54)
                                 HStack(spacing: 3) {
                                     Text(skill.masteryLabel)
                                         .font(.system(size: 9))
@@ -236,6 +257,30 @@ struct SkillMapView: View {
                                     .stroke(masteryColor(skill.masteryStatus).opacity(0.32))
                             )
                             .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .overlay(alignment: .topTrailing) {
+                                Text(
+                                    skill.origin == "imported"
+                                        ? (skill.sourceLabel ?? "导入包")
+                                        : "自建"
+                                )
+                                .font(.system(size: 7, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.7)
+                                .frame(maxWidth: 50, alignment: .trailing)
+                                .foregroundStyle(
+                                    skill.origin == "imported"
+                                        ? Color.blue : Color.green
+                                )
+                                .padding(.horizontal, 3)
+                                .padding(.vertical, 1)
+                                .background(
+                                    (skill.origin == "imported"
+                                        ? Color.blue : Color.green)
+                                        .opacity(0.12)
+                                )
+                                .clipShape(Capsule())
+                                .padding(4)
+                            }
                         }
                         .buttonStyle(.plain)
                     }
@@ -269,7 +314,9 @@ struct SkillMapView: View {
         loading = true
         defer { loading = false }
         do {
-            data = try await APIClient.shared.skillMap()
+            data = try await APIClient.shared.skillMap(
+                origin: origin == "all" ? nil : origin
+            )
             error = nil
         } catch {
             self.error = error.localizedDescription
@@ -279,15 +326,55 @@ struct SkillMapView: View {
 
 private struct SkillMapDetailSheet: View {
     let skill: SkillMapSkill
+    let modules: [SkillMapModuleOption]
+    let onChanged: () -> Void
+    @Environment(\.dismiss) private var dismiss
     @State private var detail: SkillDetailResponse?
+    @State private var editing = false
+    @State private var name: String
+    @State private var summary: String
+    @State private var moduleID: String
+    @State private var saving = false
+    @State private var deleting = false
+    @State private var confirmingDelete = false
+    @State private var error: String?
+
+    init(
+        skill: SkillMapSkill,
+        modules: [SkillMapModuleOption],
+        onChanged: @escaping () -> Void
+    ) {
+        self.skill = skill
+        self.modules = modules
+        self.onChanged = onChanged
+        _name = State(initialValue: skill.name)
+        _summary = State(initialValue: skill.summary)
+        let initialModule = modules.first {
+            $0.subject == skill.subject && $0.module == skill.module
+        }?.id ?? "\(skill.subject) · \(skill.module)"
+        _moduleID = State(initialValue: initialModule)
+    }
+
+    private var imported: Bool { skill.origin == "imported" }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    HStack {
+                    HStack(spacing: 6) {
                         Text(skill.name).font(.title3.bold())
                         Spacer()
+                        Text(imported ? (skill.sourceLabel ?? "导入包") : "自建")
+                            .font(.caption2.weight(.semibold))
+                            .lineLimit(1)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(
+                                (imported ? Color.blue : Color.green)
+                                    .opacity(0.12)
+                            )
+                            .foregroundStyle(imported ? Color.blue : Color.green)
+                            .clipShape(Capsule())
                         Text(skill.masteryLabel)
                             .font(.caption2.weight(.medium))
                             .padding(.horizontal, 8)
@@ -296,16 +383,28 @@ private struct SkillMapDetailSheet: View {
                             .foregroundStyle(Theme.accent)
                             .clipShape(Capsule())
                     }
-                    if !skill.summary.isEmpty {
+                    if editing {
+                        editor
+                    } else if !skill.summary.isEmpty {
                         Text(skill.summary).font(.subheadline)
                     }
                     HStack(spacing: 12) {
-                        Text("\(skill.knowledgePointName)")
+                        Text(
+                            skill.knowledgePointName.isEmpty
+                                ? "未关联知识点"
+                                : skill.knowledgePointName
+                        )
+                        Text(
+                            "来源 \(imported ? (skill.sourceLabel ?? "导入包") : "自建")"
+                        )
                         Text("练习 \(skill.attempts) 次")
                         if let score = skill.score { Text("掌握 \(Int(score))") }
                     }
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
+                    if let error {
+                        Text(error).font(.caption).foregroundStyle(.red)
+                    }
                     if skill.masterySource == "knowledge_point" {
                         Text("当前分数按知识点练习结果估算，完成更多相关题目后会切换为技能级数据。")
                             .font(.caption2)
@@ -342,15 +441,132 @@ private struct SkillMapDetailSheet: View {
                             }
                         }
                     }
+                    if !editing {
+                        Button(role: .destructive) {
+                            confirmingDelete = true
+                        } label: {
+                            Label("删除技能", systemImage: "trash")
+                                .font(.caption)
+                        }
+                        .padding(.top, 4)
+                    }
                 }
                 .padding()
             }
             .navigationTitle("技能详情")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    if !editing {
+                        Button("编辑") { editing = true }
+                    }
+                }
+            }
+            .alert("删除技能", isPresented: $confirmingDelete) {
+                Button("删除", role: .destructive) {
+                    Task { await remove() }
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text(
+                    imported
+                        ? "重新导入该来源后，技能可能再次出现。"
+                        : "删除后不可恢复。"
+                )
+            }
             .task {
                 detail = try? await APIClient.shared.skillDetail(id: skill.id)
             }
         }
+    }
+
+    private var editor: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            TextField("名称", text: $name)
+                .textFieldStyle(.roundedBorder)
+            TextEditor(text: $summary)
+                .frame(minHeight: 90)
+                .padding(6)
+                .background(Theme.paper)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8).stroke(Theme.line)
+                )
+            Picker("所属板块", selection: $moduleID) {
+                ForEach(modules) { option in
+                    Text(option.label).tag(option.id)
+                }
+            }
+            .pickerStyle(.menu)
+            Text("换板块后，如果原知识点不属于新板块，会自动解除知识点关联；技能内容和练习记录保留。")
+                .font(.caption2)
+                .foregroundStyle(Theme.muted)
+            HStack {
+                Button {
+                    Task { await save() }
+                } label: {
+                    if saving {
+                        ProgressView()
+                    } else {
+                        Text("保存")
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(
+                    saving
+                        || name.trimmingCharacters(
+                            in: .whitespacesAndNewlines
+                        ).isEmpty
+                )
+                Button("取消") {
+                    editing = false
+                    error = nil
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(12)
+        .background(Theme.paper)
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.line))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func save() async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard let option = modules.first(where: { $0.id == moduleID }) else {
+            error = "请选择所属板块。"
+            return
+        }
+        saving = true
+        error = nil
+        do {
+            _ = try await APIClient.shared.updateSkill(
+                id: skill.id,
+                name: trimmed,
+                summary: summary,
+                subject: option.subject,
+                module: option.module
+            )
+            onChanged()
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+        saving = false
+    }
+
+    private func remove() async {
+        guard !deleting else { return }
+        deleting = true
+        error = nil
+        do {
+            try await APIClient.shared.deleteSkill(id: skill.id)
+            onChanged()
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+        deleting = false
     }
 
     private func section(_ title: String, _ items: [String], ordered: Bool = false) -> some View {

@@ -9,15 +9,22 @@ import {
   CircleHelp,
   Loader2,
   Map as MapIcon,
+  Pencil,
   Sparkles,
   Target,
+  Trash2,
   X,
 } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { fetchSkillDetail, fetchSkillMap } from "@/lib/api";
+import {
+  deleteSkill,
+  fetchSkillDetail,
+  fetchSkillMap,
+  updateSkill,
+} from "@/lib/api";
 import type { SkillDetail, SkillMap, SkillMapItem } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -67,6 +74,7 @@ export default function SkillMapPage() {
   const [loading, setLoading] = useState(true);
   const [subject, setSubject] = useState("");
   const [focus, setFocus] = useState<"all" | "weak" | "due">("all");
+  const [origin, setOrigin] = useState<"all" | "manual" | "imported">("all");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [selected, setSelected] = useState<SkillMapItem | null>(null);
   const [detail, setDetail] = useState<SkillDetail | null>(null);
@@ -75,13 +83,19 @@ export default function SkillMapPage() {
 
   const load = useCallback(async () => {
     try {
-      setData(await fetchSkillMap());
+      setData(
+        await fetchSkillMap(
+          undefined,
+          origin === "all" ? "" : origin,
+        ),
+      );
+      setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载技能地图失败");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [origin]);
 
   useEffect(() => {
     void load();
@@ -228,29 +242,59 @@ export default function SkillMapPage() {
                   </span>
                 ))}
               </div>
-              <div className="mt-3 flex gap-1.5">
-                {(
-                  [
-                    ["all", "全部"],
-                    ["weak", "只看薄弱"],
-                    ["due", "只看待复习"],
-                  ] as const
-                ).map(([value, label]) => (
-                  <button
-                    key={value}
-                    type="button"
-                    onClick={() => setFocus(value)}
-                    className={cn(
-                      "rounded-full border px-2.5 py-1 text-[10px] font-medium transition",
-                      focus === value
-                        ? "border-ink bg-ink text-white"
-                        : "border-[#d8d0c4] bg-white text-[#6b6459]",
-                    )}
-                  >
-                    {label}
-                  </button>
-                ))}
+              <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2">
+                <div className="flex gap-1.5">
+                  {(
+                    [
+                      ["all", "全部"],
+                      ["weak", "只看薄弱"],
+                      ["due", "只看待复习"],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setFocus(value)}
+                      className={cn(
+                        "rounded-full border px-2.5 py-1 text-[10px] font-medium transition",
+                        focus === value
+                          ? "border-ink bg-ink text-white"
+                          : "border-[#d8d0c4] bg-white text-[#6b6459]",
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <span className="hidden h-3 w-px bg-[#e5ded1] sm:block" />
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[10px] text-[#8a8475]">来源</span>
+                  {(
+                    [
+                      ["all", "全部"],
+                      ["manual", "自建"],
+                      ["imported", "导入包"],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setOrigin(value)}
+                      className={cn(
+                        "rounded-full border px-2.5 py-1 text-[10px] font-medium transition",
+                        origin === value
+                          ? "border-[#3f5f7a] bg-[#3f5f7a] text-white"
+                          : "border-[#c9d9e8] bg-white text-[#3f5f7a]",
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
               </div>
+              <p className="mt-2 text-[10px] leading-5 text-[#a59d90]">
+                自建：手动新增，或从自己的资料里自动抽取。导入包：从「技能来源」安装的技能包，卡片右上角显示包名（如「花生十三体系」）。
+              </p>
             </section>
 
             <div className="mt-5 space-y-3">
@@ -355,6 +399,9 @@ export default function SkillMapPage() {
           skill={selected}
           detail={detail}
           loading={detailLoading}
+          modules={data?.modules ?? []}
+          onUpdated={() => void load()}
+          onDeleted={() => void load()}
           onClose={() => {
             setSelected(null);
             setDetail(null);
@@ -410,19 +457,37 @@ function SkillChip({
 }) {
   const meta = MASTERY_META[skill.mastery_status] ?? MASTERY_META.unpracticed;
   const score = skill.score;
+  const imported = skill.origin === "imported";
+  const sourceLabel = imported ? skill.source_label || "导入包" : "自建";
   return (
     <button
       type="button"
       onClick={onClick}
-      title={`${skill.name} · ${meta.label}${
+      title={`${skill.name} · ${sourceLabel} · ${meta.label}${
         score != null ? ` · ${Math.round(score)} 分` : ""
       }`}
       className={cn(
-        "group flex h-14 flex-col justify-between rounded-lg border px-2 py-1.5 text-left transition hover:-translate-y-0.5 hover:shadow-sm",
+        "group relative flex h-14 flex-col justify-between rounded-lg border px-2 py-1.5 text-left transition hover:-translate-y-0.5 hover:shadow-sm",
         meta.tile,
       )}
     >
-      <span className="line-clamp-2 text-[10px] font-medium leading-4">
+      <span
+        className={cn(
+          "absolute right-1 top-1 max-w-[58px] truncate rounded px-1 py-px text-[8px] font-semibold leading-none",
+          imported
+            ? "bg-[#e6edf5] text-[#3f5f7a]"
+            : "bg-[#e1efe8] text-[#2f5d50]",
+        )}
+        title={sourceLabel}
+      >
+        {sourceLabel}
+      </span>
+      <span
+        className={cn(
+          "line-clamp-2 text-[10px] font-medium leading-4",
+          imported ? "pr-[58px]" : "pr-8",
+        )}
+      >
         {skill.name}
       </span>
       <span className={cn("flex items-center justify-between text-[9px]", meta.text)}>
@@ -437,15 +502,79 @@ function SkillDrawer({
   skill,
   detail,
   loading,
+  modules,
+  onUpdated,
+  onDeleted,
   onClose,
 }: {
   skill: SkillMapItem;
   detail: SkillDetail | null;
   loading: boolean;
+  modules: Array<{ subject: string; module: string }>;
+  onUpdated: () => void;
+  onDeleted: () => void;
   onClose: () => void;
 }) {
   const meta = MASTERY_META[skill.mastery_status] ?? MASTERY_META.unpracticed;
   const data = detail?.skill;
+  const imported = skill.origin === "imported";
+  const sourceLabel = imported ? skill.source_label || "导入包" : "自建";
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(skill.name);
+  const [summary, setSummary] = useState(skill.summary);
+  const [moduleKey, setModuleKey] = useState(
+    `${skill.subject}\u0000${skill.module}`,
+  );
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [actionError, setActionError] = useState("");
+
+  useEffect(() => {
+    setName(skill.name);
+    setSummary(skill.summary);
+    setModuleKey(`${skill.subject}\u0000${skill.module}`);
+    setEditing(false);
+    setConfirmingDelete(false);
+    setActionError("");
+  }, [skill.id, skill.name, skill.module, skill.subject, skill.summary]);
+
+  const save = async () => {
+    if (!name.trim() || saving) return;
+    const [nextSubject, nextModule] = moduleKey.split("\u0000");
+    setSaving(true);
+    setActionError("");
+    try {
+      await updateSkill(skill.id, {
+        name: name.trim(),
+        summary: summary.trim(),
+        subject: nextSubject,
+        module: nextModule,
+      });
+      onUpdated();
+      onClose();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "保存失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const remove = async () => {
+    if (deleting) return;
+    setDeleting(true);
+    setActionError("");
+    try {
+      await deleteSkill(skill.id);
+      onDeleted();
+      onClose();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "删除失败");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/30 p-0 sm:p-4">
       <button
@@ -456,30 +585,171 @@ function SkillDrawer({
       />
       <aside className="relative z-10 h-full w-full max-w-xl overflow-y-auto rounded-none border-l border-line bg-[#fdfbf7] p-5 shadow-2xl sm:rounded-2xl sm:border">
         <div className="flex items-start justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
               <h2 className="font-serif text-xl font-semibold">{skill.name}</h2>
               <span className={cn("rounded-full px-2 py-0.5 text-[10px] font-medium", meta.tile, meta.text)}>
                 {meta.label}
               </span>
+              <span
+                className={cn(
+                  "max-w-[140px] truncate rounded-full px-2 py-0.5 text-[10px] font-medium",
+                  imported
+                    ? "bg-[#e6edf5] text-[#3f5f7a]"
+                    : "bg-[#e1efe8] text-[#2f5d50]",
+                )}
+                title={sourceLabel}
+              >
+                {sourceLabel}
+              </span>
             </div>
             <div className="mt-1 text-[11px] text-[#8a8475]">
               {skill.knowledge_point_name || "未关联知识点"} · 来源{" "}
-              {skill.source_unit_count} 个单元 · 练习 {skill.attempts} 次
+              {sourceLabel} · {skill.source_unit_count} 个单元 ·
+              练习 {skill.attempts} 次
               {skill.mastery_source === "knowledge_point"
                 ? " · 按知识点估算"
                 : ""}
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-line bg-white p-1.5 text-[#6b6459]"
-            aria-label="关闭技能详情"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setEditing(true);
+                setConfirmingDelete(false);
+                setActionError("");
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#d8d0c4] bg-white px-2.5 py-1.5 text-[10px] font-medium text-[#6b6459]"
+            >
+              <Pencil className="h-3 w-3" />
+              编辑
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setConfirmingDelete(true);
+                setEditing(false);
+                setActionError("");
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#ecc9c2] bg-[#fbe9e7] px-2.5 py-1.5 text-[10px] font-medium text-[#a33a2a]"
+            >
+              <Trash2 className="h-3 w-3" />
+              删除
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-line bg-white p-1.5 text-[#6b6459]"
+              aria-label="关闭技能详情"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
+
+        {editing && (
+          <div className="mt-4 space-y-3 rounded-xl border border-[#e5ded1] bg-white/85 p-4">
+            <label className="block">
+              <span className="text-[10px] font-medium text-[#6b6459]">名称</span>
+              <input
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                className="mt-1 h-9 w-full rounded-lg border border-[#d8d0c4] px-2.5 text-xs outline-none focus:border-ink"
+              />
+            </label>
+            <label className="block">
+              <span className="text-[10px] font-medium text-[#6b6459]">
+                一句话说明
+              </span>
+              <textarea
+                value={summary}
+                onChange={(event) => setSummary(event.target.value)}
+                rows={3}
+                className="mt-1 w-full rounded-lg border border-[#d8d0c4] px-2.5 py-2 text-xs leading-5 outline-none focus:border-ink"
+              />
+            </label>
+            <label className="block">
+              <span className="text-[10px] font-medium text-[#6b6459]">
+                所属板块
+              </span>
+              <select
+                value={moduleKey}
+                onChange={(event) => setModuleKey(event.target.value)}
+                className="mt-1 h-9 w-full rounded-lg border border-[#d8d0c4] bg-white px-2.5 text-xs outline-none focus:border-ink"
+              >
+                {modules.map((item) => {
+                  const value = `${item.subject}\u0000${item.module}`;
+                  return (
+                    <option key={value} value={value}>
+                      {item.subject} · {item.module}
+                    </option>
+                  );
+                })}
+              </select>
+            </label>
+            <p className="text-[10px] leading-5 text-[#a59d90]">
+              换板块后，如果原知识点不属于新板块，会自动解除知识点关联；技能本身的内容和练习记录保留。
+            </p>
+            {actionError && (
+              <p className="text-[11px] text-[#a33a2a]">{actionError}</p>
+            )}
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => void save()}
+                disabled={saving || !name.trim()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-ink px-3 text-[11px] font-medium text-white disabled:opacity-40"
+              >
+                {saving && <Loader2 className="h-3 w-3 animate-spin" />}
+                {saving ? "保存中" : "保存"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditing(false);
+                  setActionError("");
+                }}
+                className="inline-flex h-8 items-center rounded-lg border border-[#d8d0c4] px-3 text-[11px] text-[#6b6459]"
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        )}
+
+        {confirmingDelete && (
+          <div className="mt-4 rounded-xl border border-[#ecc9c2] bg-[#fbe9e7] px-4 py-3 text-[11px] leading-5 text-[#a33a2a]">
+            <p>
+              确定删除「{skill.name}」？
+              {imported
+                ? "重新导入该来源后，技能可能再次出现。"
+                : "删除后不可恢复。"}
+            </p>
+            {actionError && <p className="mt-1">{actionError}</p>}
+            <div className="mt-2 flex gap-2">
+              <button
+                type="button"
+                onClick={() => void remove()}
+                disabled={deleting}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#a33a2a] px-3 text-[11px] font-medium text-white disabled:opacity-40"
+              >
+                {deleting && <Loader2 className="h-3 w-3 animate-spin" />}
+                {deleting ? "删除中" : "确认删除"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmingDelete(false);
+                  setActionError("");
+                }}
+                className="inline-flex h-8 items-center rounded-lg border border-[#ecc9c2] bg-white px-3 text-[11px] text-[#a33a2a]"
+              >
+                取消
+              </button>
+            </div>
+          </div>
+        )}
 
         {loading ? (
           <div className="mt-8 flex items-center gap-2 text-xs text-[#8a8475]">
@@ -488,7 +758,7 @@ function SkillDrawer({
           </div>
         ) : (
           <div className="mt-5 space-y-4 text-xs leading-6 text-[#5f5a4d]">
-            {skill.summary && (
+            {!editing && skill.summary && (
               <p className="rounded-xl bg-white/80 px-3 py-2.5">
                 {skill.summary}
               </p>

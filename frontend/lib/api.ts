@@ -351,11 +351,30 @@ export async function fetchSkills(options?: {
 
 export async function updateSkill(
   id: string,
-  payload: Partial<Pick<Skill, "name" | "summary" | "status">>,
+  payload: Partial<
+    Pick<
+      Skill,
+      | "name"
+      | "summary"
+      | "status"
+      | "subject"
+      | "module"
+      | "knowledge_point_id"
+      | "difficulty"
+    >
+  >,
 ): Promise<Skill> {
   return request(`/api/knowledge/skills/${encodeURIComponent(id)}`, {
     method: "PATCH",
     body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteSkill(
+  id: string,
+): Promise<{ status: string; id: string }> {
+  return request(`/api/knowledge/skills/${encodeURIComponent(id)}`, {
+    method: "DELETE",
   });
 }
 
@@ -373,15 +392,20 @@ export async function importSkillPack(payload: {
     body: JSON.stringify({
       repo: payload.repo ?? "",
       use_builtin: payload.useBuiltin ?? false,
-      source_key: payload.sourceKey ?? "huasheng13",
+      source_key: payload.sourceKey ?? "",
     }),
   });
 }
 
-export async function fetchSkillMap(userId = getUserId()): Promise<SkillMap> {
-  return request(
-    `/api/knowledge/skill-map?user_id=${encodeURIComponent(userId)}`,
-  );
+export async function fetchSkillMap(
+  userId = getUserId(),
+  origin = "",
+): Promise<SkillMap> {
+  const params = new URLSearchParams({ user_id: userId });
+  if (origin === "manual" || origin === "imported") {
+    params.set("origin", origin);
+  }
+  return request(`/api/knowledge/skill-map?${params.toString()}`);
 }
 
 export async function fetchSkillDetail(id: string): Promise<SkillDetail> {

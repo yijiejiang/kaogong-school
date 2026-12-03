@@ -445,6 +445,26 @@ SOURCE_LABELS = {
 }
 
 
+def source_label(key: str) -> str:
+    key = (key or "manual").strip()
+    return SOURCE_LABELS.get(key, key or "manual")
+
+
+def sanitize_source_key(value: str, fallback: str = "custom-pack") -> str:
+    value = (value or "").strip()
+    value = re.sub(r"[^\w.\-一-鿿]+", "-", value)
+    value = value.strip("-._")[:48]
+    if value in SOURCE_LABELS:
+        value = f"{value}-pack"
+    return value or fallback
+
+
+def source_key_from_repo(repo_url: str) -> str:
+    name = repo_url.rstrip("/").split("/")[-1]
+    name = name.removesuffix(".git")
+    return sanitize_source_key(name, "custom-pack")
+
+
 def known_packs() -> list[dict]:
     return [
         {

@@ -99,7 +99,7 @@ export function StatusPanel({ settings, onPrompt }: StatusPanelProps) {
         </div>
 
         <div className="rounded-xl border border-dashed border-[#d8d0c4] p-4 text-[10px] leading-5 text-[#8a8475]">
-          P4.5 已接入五模块题库、AI 原创题、语音转写、用量成本看板、本地多用户与 iOS 客户端。
+          P4.5 已接入五模块题库、AI 网上选题、语音转写、用量成本看板、本地多用户与 iOS 客户端。
         </div>
       </div>
     </aside>

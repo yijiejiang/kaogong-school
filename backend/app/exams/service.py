@@ -37,6 +37,43 @@ class ExamError(RuntimeError):
     pass
 
 
+TAG_ALIASES = {
+    "图推": "图形推理",
+    "图形": "图形推理",
+    "资分": "资料分析",
+    "资料": "资料分析",
+    "言语": "言语理解与表达",
+    "数量": "数量关系",
+    "判断": "判断推理",
+    "常识": "常识判断",
+    "逻辑": "逻辑判断",
+    "类比": "类比推理",
+    "定义": "定义判断",
+}
+
+MODULE_ALIASES = {
+    "图推": "判断推理",
+    "图形推理": "判断推理",
+    "资分": "资料分析",
+    "资料": "资料分析",
+    "言语": "言语理解与表达",
+    "数量": "数量关系",
+    "常识": "常识判断",
+}
+
+
+def _canonical_tags(tags: list[str] | None) -> list[str]:
+    result: list[str] = []
+    for tag in tags or []:
+        value = str(tag).strip()
+        if not value:
+            continue
+        value = TAG_ALIASES.get(value, value)
+        if value not in result:
+            result.append(value)
+    return result
+
+
 def _apply_difficulty(statement, difficulty: str):
     if difficulty == "easy":
         return statement.where(Question.difficulty <= 2)
@@ -68,13 +105,18 @@ async def generate_exam(
 ) -> Exam:
     question_count = max(1, min(60, question_count))
     duration_minutes = max(5, min(180, duration_minutes))
+    raw_module = (module or "").strip()
+    module = MODULE_ALIASES.get(raw_module, raw_module)
+    if raw_module in {"图推", "图形推理"} and not tags:
+        tags = ["图形推理"]
     ai_count = max(0, min(ai_count, 30, question_count))
+    tag_filters = _canonical_tags(tags)
 
     ai_questions: list[Question] = []
     ai_warning = ""
     if ai_count:
         if llm is None:
-            ai_warning = "未配置 LLM，AI 原创题已回退到题库。"
+            ai_warning = "未配置 LLM，AI 网上选题已回退到题库。"
         else:
             kp_rows = list(
                 (
@@ -89,6 +131,17 @@ async def generate_exam(
             kp_options = [
                 {"id": row.id, "name": row.name} for row in kp_rows
             ]
+            if tag_filters:
+                focused = [
+                    item
+                    for item in kp_options
+                    if any(
+                        tag in item["name"] or item["name"] in tag
+                        for tag in tag_filters
+                    )
+                ]
+                if focused:
+                    kp_options = focused
             try:
                 result = await generate_ai_questions(
                     llm,
@@ -97,6 +150,7 @@ async def generate_exam(
                     count=ai_count,
                     difficulty=difficulty,
                     kp_options=kp_options,
+                    tags=tag_filters,
                 )
                 for item in result.questions:
                     question = Question(**item)
@@ -122,15 +176,15 @@ async def generate_exam(
                         provider="deepseek",
                         units=1,
                         llm=llm,
-                        note="出卷时联网检索最新时政",
+                        note="出卷时联网搜集题目",
                     )
                 await db.commit()
             except AiGenerationError as exc:
                 await db.rollback()
-                ai_warning = f"AI 原创题生成失败，已回退题库：{exc}"
+                ai_warning = f"AI 网上选题失败：{exc}"
             except Exception as exc:  # noqa: BLE001 - provider errors vary
                 await db.rollback()
-                ai_warning = f"AI 原创题生成失败，已回退题库：{str(exc)[:160]}"
+                ai_warning = f"AI 网上选题失败：{str(exc)[:160]}"
 
     # 准入条件：必须是已通过的题，且答案不为空。
     # 空答案的题判不了分，进了试卷只会白送分或污染掌握度。
@@ -141,7 +195,6 @@ async def generate_exam(
         Question.type.in_(["single", "multiple", "short"]),
         Question.answer_json.notin_(["{}", "", "null"]),
     )
-    tag_filters = [tag.strip() for tag in (tags or []) if tag.strip()]
     if tag_filters:
         # 题目标签是 JSON 数组，SQLite/Postgres 都退化为子串匹配
         for tag in tag_filters:
@@ -154,18 +207,22 @@ async def generate_exam(
     if len(questions) < question_count:
         questions = list((await db.execute(base_statement)).scalars())
     if not questions and not ai_questions:
-        questions = list(
-            (
-                await db.execute(
-                    select(Question).where(
-                        Question.quality_status == "approved",
-                        Question.answer_json.notin_(["{}", "", "null"]),
-                    )
-                )
-            ).scalars()
-        )
-    if not questions and not ai_questions:
-        raise ExamError("题库还没有可用题目。")
+        # 不能拿其他模块的题凑数：学生要图推，给一套资料分析只会误导。
+        if tag_filters:
+            label = "、".join(tag_filters)
+            message = (
+                f"题库里没有「{module} · {label}」的题目。"
+                "如果这份资料只提取了讲义、没有识别出题目，可以换一份带题目的资料，"
+                "或者让我从网上搜题。"
+            )
+        else:
+            message = (
+                f"题库里还没有「{module}」的题目。"
+                "可以换一份带题目的资料，或者让我从网上搜题。"
+            )
+        if ai_warning:
+            message = f"{message}（{ai_warning}）"
+        raise ExamError(message)
 
     objective = [q for q in questions if q.type in {"single", "multiple"}]
     short = [q for q in questions if q.type == "short"]
@@ -201,6 +258,15 @@ async def generate_exam(
     rng.shuffle(selected)
     if not selected:
         raise ExamError("题库还没有可用题目。")
+
+    warning_parts: list[str] = []
+    if ai_warning:
+        warning_parts.append(ai_warning)
+    if len(selected) < question_count:
+        warning_parts.append(
+            f"符合条件的题目不足，实际组了 {len(selected)} 道。"
+        )
+    preparation_warning = "；".join(warning_parts)
 
     skill_index = await load_skill_index(db)
     for question in selected:
@@ -257,8 +323,11 @@ async def generate_exam(
             "single": sum(1 for q in selected if q.type == "single"),
             "multiple": sum(1 for q in selected if q.type == "multiple"),
             "short": sum(1 for q in selected if q.type == "short"),
-            "ai_generated": sum(1 for q in selected if q.source == "ai"),
+            "ai_generated": sum(
+                1 for q in selected if q.source in {"ai", "web"}
+            ),
             "ai_warning": ai_warning,
+            "warning": preparation_warning,
             "total_score": total_score,
         },
         ensure_ascii=False,
@@ -282,7 +351,9 @@ def exam_summary(exam: Exam) -> dict:
         "duration_minutes": exam.duration_minutes,
         "difficulty": exam.difficulty,
         "ai_generated": int(blueprint.get("ai_generated") or 0),
-        "warning": str(blueprint.get("ai_warning") or ""),
+        "warning": str(
+            blueprint.get("warning") or blueprint.get("ai_warning") or ""
+        ),
         "source": exam.source or "generated",
         "created_at": exam.created_at.isoformat(),
     }
