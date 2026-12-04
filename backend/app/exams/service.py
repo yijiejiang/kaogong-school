@@ -161,12 +161,12 @@ async def generate_exam(
                         db,
                         user_id=user_id,
                         session_id="",
-                        role="examiner",
+                        role="web_exam",
                         model=result.model,
                         prompt_tokens=result.prompt_tokens,
                         completion_tokens=result.completion_tokens,
                         llm=llm,
-                        api_base=role_model_config(llm, "examiner").api_base,
+                        api_base=role_model_config(llm, "web_exam").api_base,
                     )
                 if result.sources:
                     await record_service_usage(

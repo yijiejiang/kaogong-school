@@ -1037,7 +1037,13 @@ def test_role_specific_llm_settings() -> None:
                         "top_p": 0.9,
                         "api_base": "https://role.example/v1",
                         "api_key": "sk-role-secret",
-                    }
+                    },
+                    "deck": {
+                        "model": "deck-model",
+                        "temperature": 0.2,
+                        "api_base": "https://deck.example/v1",
+                        "api_key": "sk-deck-secret",
+                    },
                 },
             },
             "profile": bundle["profile"],
@@ -1052,8 +1058,14 @@ def test_role_specific_llm_settings() -> None:
         assert role["api_key_set"] is True
         assert role["api_key"] != "sk-role-secret"
 
+        deck = saved.json()["llm"]["roles"]["deck"]
+        assert deck["model"] == "deck-model"
+        assert deck["api_base"] == "https://deck.example/v1"
+        assert deck["api_key_set"] is True
+
         loaded = client.get("/api/settings").json()
         assert loaded["llm"]["roles"]["counselor"]["model"] == "deepseek-chat"
+        assert loaded["llm"]["roles"]["deck"]["model"] == "deck-model"
 
         connection = sqlite3.connect(TEST_DB)
         raw = connection.execute(
@@ -1110,6 +1122,37 @@ def test_role_model_endpoint_fallback() -> None:
     assert grader.api_base == "https://global.example/v1"
     assert grader.api_key == "global-key"
     assert grader.temperature == 0.4
+
+
+def test_feature_roles_are_independently_configurable() -> None:
+    from app.schemas.settings import ROLE_KEYS, LlmSettings, RoleModelConfig
+    from app.services.llm import role_model_config
+
+    for key in ("web_exam", "question", "video", "deck"):
+        assert key in ROLE_KEYS
+
+    llm = LlmSettings(
+        api_base="https://global.example/v1",
+        api_key="global-key",
+        default_model="default-model",
+        roles={
+            "web_exam": RoleModelConfig(
+                model="search-model",
+                api_base="https://exam.example/v1",
+                api_key="exam-key",
+            ),
+        },
+    )
+    web_exam = role_model_config(llm, "web_exam")
+    assert web_exam.model == "search-model"
+    assert web_exam.api_base == "https://exam.example/v1"
+    assert web_exam.api_key == "exam-key"
+
+    for key in ("question", "video", "deck"):
+        feature = role_model_config(llm, key)
+        assert feature.model == "default-model"
+        assert feature.api_base == "https://global.example/v1"
+        assert feature.api_key == "global-key"
 
 
 async def test_asr_api_transcription(monkeypatch, tmp_path) -> None:

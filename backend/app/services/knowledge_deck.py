@@ -372,7 +372,7 @@ async def _call_batch(
     indexed: list[tuple[int, dict]],
 ) -> tuple[dict[int, dict], tuple[int, int]]:
     """调用一次模型，返回（全局下标→演示, (prompt_tokens, completion_tokens)）。"""
-    endpoint = role_model_config(llm, "knowledge")
+    endpoint = role_model_config(llm, "deck")
     kwargs: dict = {
         "model": normalize_model(endpoint.model),
         "messages": [
@@ -433,7 +433,7 @@ async def generate_decks(
     """为一批知识单元生成演示，返回 下标→演示。失败的下标直接缺席。"""
     if get_settings().mock_llm:
         return {}
-    endpoint = role_model_config(llm, "knowledge")
+    endpoint = role_model_config(llm, "deck")
     if not endpoint.model:
         return {}
 
@@ -467,7 +467,7 @@ async def generate_decks(
                 db,
                 user_id=get_settings().default_user_id,
                 session_id="",
-                role="knowledge",
+                role="deck",
                 model=endpoint.model,
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,
@@ -487,9 +487,9 @@ async def generate_unit_deck(
     """生成单个知识单元的演示；失败时抛错，方便接口把原因带回前端。"""
     if get_settings().mock_llm:
         raise DeckNotConfigured("当前是模拟模式，不能生成演示。")
-    endpoint = role_model_config(llm, "knowledge")
+    endpoint = role_model_config(llm, "deck")
     if not endpoint.model:
-        raise DeckNotConfigured("还没有配置知识模型，请到设置页填写。")
+        raise DeckNotConfigured("还没有配置知识演示模型，请到设置页填写。")
     decks = await generate_decks(db, llm, [unit])
     deck = decks.get(0)
     if deck is None:

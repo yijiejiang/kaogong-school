@@ -598,12 +598,12 @@ async def run_ingestion_job(job_id: str, material_id: str) -> None:
                         db,
                         user_id=settings.default_user_id,
                         session_id="",
-                        role="knowledge",
-                        model=role_model_config(llm, "knowledge").model,
+                        role="video",
+                        model=role_model_config(llm, "video").model,
                         prompt_tokens=summary_prompt,
                         completion_tokens=summary_completion,
                         llm=llm,
-                        api_base=role_model_config(llm, "knowledge").api_base,
+                        api_base=role_model_config(llm, "video").api_base,
                     )
             except Exception:
                 logger.exception("failed to record ingestion usage")

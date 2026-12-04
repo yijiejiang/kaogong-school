@@ -539,7 +539,7 @@ async def extract_vision_questions(
                 db,
                 user_id=get_settings().default_user_id,
                 session_id="",
-                role="knowledge",
+                role="vision",
                 model=endpoint.model,
                 prompt_tokens=prompt_tokens,
                 completion_tokens=completion_tokens,

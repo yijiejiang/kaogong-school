@@ -16,7 +16,7 @@ import { Composer } from "@/components/Composer";
 import { MessageBubble } from "@/components/MessageBubble";
 import { Sidebar } from "@/components/Sidebar";
 import { StatusPanel } from "@/components/StatusPanel";
-import { agentMeta, ROLE_OPTIONS } from "@/lib/agents";
+import { agentMeta, AGENT_ROLE_OPTIONS } from "@/lib/agents";
 import {
   fetchMessages,
   fetchSessions,
@@ -728,7 +728,7 @@ function Welcome({ onPrompt }: { onPrompt: (text: string) => void }) {
 
       <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
         <span className="mr-1">当前可协作：</span>
-        {ROLE_OPTIONS.map((role) => {
+        {AGENT_ROLE_OPTIONS.map((role) => {
           const meta = agentMeta(role.key);
           return (
             <span

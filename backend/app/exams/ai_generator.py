@@ -471,9 +471,9 @@ async def generate_ai_questions(
             "本地演示模式不会联网选题。配置真实模型和 DeepSeek 搜索后可使用 AI 网上选题。"
         )
 
-    endpoint = role_model_config(llm, "examiner")
+    endpoint = role_model_config(llm, "web_exam")
     if not endpoint.model:
-        raise AiGenerationError("还没有配置出卷老师的模型，无法从网上选题。")
+        raise AiGenerationError("还没有配置「AI 网上选题」的模型，无法从网上选题。")
 
     # 所有「AI 出题」都必须先联网找真实题目，模型只负责摘录和整理，不能自己编
     sources = await _search_sources(

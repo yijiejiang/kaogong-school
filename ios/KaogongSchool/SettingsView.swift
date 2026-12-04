@@ -58,6 +58,10 @@ struct SettingsView: View {
         "knowledge",
         "grader",
         "tutor",
+        "web_exam",
+        "question",
+        "video",
+        "deck",
     ]
 
     private var emptyRole: SettingsBundle.RoleConfig {
@@ -521,9 +525,13 @@ struct SettingsView: View {
         case "examiner": return "出卷老师"
         case "collector": return "资料搜集"
         case "organizer": return "资料整理"
-        case "knowledge": return "答疑老师"
+        case "knowledge": return "知识点整理"
         case "grader": return "改卷老师"
         case "tutor": return "答疑老师"
+        case "web_exam": return "AI 网上选题"
+        case "question": return "题目抽取"
+        case "video": return "视频笔记"
+        case "deck": return "知识演示"
         default: return key
         }
     }

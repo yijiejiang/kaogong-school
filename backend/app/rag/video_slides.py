@@ -401,7 +401,7 @@ async def _summarize_batch(
     slides: list[VideoSlide],
 ) -> tuple[str, int, int]:
     """Summarize one batch; returns (model, prompt_tokens, completion_tokens)."""
-    endpoint = role_model_config(llm, "knowledge")
+    endpoint = role_model_config(llm, "video")
     if not endpoint.model or get_settings().mock_llm:
         raise VideoSlidesError("summary model not configured")
     kwargs: dict = {

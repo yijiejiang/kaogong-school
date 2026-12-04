@@ -2,10 +2,13 @@
 
 import {
   ArrowLeft,
+  BookOpen,
   CheckCircle2,
   ChevronDown,
   Copy,
+  Cpu,
   Info,
+  Layers,
   Loader2,
   QrCode,
   RefreshCw,
@@ -16,6 +19,7 @@ import {
   Wifi,
   X,
   XCircle,
+  type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -232,11 +236,39 @@ function ModelPicker({
 
 
 const ROLE_GROUPS: Array<{ title: string; keys: string[] }> = [
-  { title: "对话老师", keys: ["counselor", "tutor", "supervisor"] },
   {
-    title: "考试与资料",
-    keys: ["examiner", "grader", "collector", "organizer", "knowledge"],
+    title: "对话老师",
+    keys: ROLE_OPTIONS.filter((role) => role.group === "chat").map(
+      (role) => role.key,
+    ),
   },
+  {
+    title: "出题与批改",
+    keys: ROLE_OPTIONS.filter((role) => role.group === "exam").map(
+      (role) => role.key,
+    ),
+  },
+  {
+    title: "资料与知识",
+    keys: ROLE_OPTIONS.filter((role) => role.group === "material").map(
+      (role) => role.key,
+    ),
+  },
+];
+
+type SettingsSection = "learner" | "profile" | "model" | "features" | "connect";
+
+const SETTINGS_SECTIONS: Array<{
+  key: SettingsSection;
+  label: string;
+  hint: string;
+  icon: LucideIcon;
+}> = [
+  { key: "learner", label: "学习者", hint: "切换本地账号", icon: UserRound },
+  { key: "profile", label: "学习档案", hint: "目标与每日时间", icon: BookOpen },
+  { key: "model", label: "模型接入", hint: "全局与专用能力", icon: Cpu },
+  { key: "features", label: "功能模型", hint: "每个功能的 API", icon: Layers },
+  { key: "connect", label: "连接与服务", hint: "扫码与运行状态", icon: QrCode },
 ];
 
 const USAGE_TONE: Record<string, string> = {
@@ -250,9 +282,11 @@ const USAGE_TONE: Record<string, string> = {
 function ModelUsageOverview({
   llm,
   bundle,
+  onNavigate,
 }: {
   llm: SettingsPayload["llm"];
   bundle: SettingsBundle | null;
+  onNavigate: (anchor: string) => void;
 }) {
   const roleByKey = useMemo(
     () => Object.fromEntries(ROLE_OPTIONS.map((role) => [role.key, role])),
@@ -312,6 +346,13 @@ function ModelUsageOverview({
         >
           {badge}
         </span>
+        <button
+          type="button"
+          onClick={() => onNavigate(roleKey)}
+          className="shrink-0 text-[10px] font-medium text-[#8a6a24] underline-offset-2 hover:underline"
+        >
+          配置
+        </button>
       </div>
     );
   };
@@ -323,6 +364,7 @@ function ModelUsageOverview({
     source: string,
     badge: string,
     tone: string,
+    anchor?: string,
   ) => (
     <div
       key={label}
@@ -344,26 +386,35 @@ function ModelUsageOverview({
       >
         {badge}
       </span>
+      {anchor && (
+        <button
+          type="button"
+          onClick={() => onNavigate(anchor)}
+          className="shrink-0 text-[10px] font-medium text-[#8a6a24] underline-offset-2 hover:underline"
+        >
+          配置
+        </button>
+      )}
     </div>
   );
 
   return (
     <div className="mb-4 rounded-xl border border-[#d8c39a] bg-[#fffaf0] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-ink">模型使用一览</span>
+        <span className="text-xs font-semibold text-ink">功能模型一览</span>
         <span className="text-[10px] text-[#8a6a24]">
           下面是编辑中的配置，保存后生效
         </span>
       </div>
       <p className="mt-1 text-[10px] leading-4 text-[#6b6459]">
-        每个板块实际会用什么模型。角色留空 = 继承全局默认；功能专用配置优先于全局。
+        每个老师 / 功能实际会调用哪个模型和 API。功能留空 = 继承全局默认；点「配置」直接跳到对应的模型设置。
       </p>
 
       <div className="mt-3 overflow-hidden rounded-lg border border-[#e5ded1] bg-white">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-[#faf7f1] px-3 py-2">
           <div className="min-w-0 flex-1">
             <div className="text-[11px] font-semibold text-ink">
-              全局默认（所有留空的角色）
+              全局默认（所有留空的老师和功能）
             </div>
             <div className="text-[10px] text-muted">
               Base URL：{llm.api_base.trim() || "未配置"}
@@ -404,6 +455,7 @@ function ModelUsageOverview({
               : "本地计算，无需 Key",
             llm.embedding_model.trim() ? "功能专用" : "本地",
             llm.embedding_model.trim() ? "config" : "local",
+            "embedding",
           )}
           {featureRow(
             "语音转写（ASR）",
@@ -422,6 +474,7 @@ function ModelUsageOverview({
                 : "本地转写，无需 Key",
             deepseekReady ? "DeepSeek" : llm.asr_model.trim() ? "功能专用" : "本地",
             deepseekReady ? "deepseek" : llm.asr_model.trim() ? "config" : "local",
+            "asr",
           )}
           {featureRow(
             "纸卷批改 / 图片题识别",
@@ -447,6 +500,7 @@ function ModelUsageOverview({
                 ? "config"
                 : "deepseek"
               : "missing",
+            "vision",
           )}
           {featureRow(
             "联网搜索 / 网页抓取 / 扫描 OCR",
@@ -455,14 +509,16 @@ function ModelUsageOverview({
             deepseekReady ? "DeepSeek 官方" : "请填写 DeepSeek API Key",
             deepseekReady ? "已启用" : "未配置",
             deepseekReady ? "deepseek" : "missing",
+            "deepseek",
           )}
         </div>
       </div>
 
       <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[9px] text-[#8a6b3f]">
-        <span>角色独立：单独填了模型</span>
+        <span>功能独立：单独填了模型</span>
         <span>继承全局：沿用上面的默认模型</span>
         <span>功能专用：Embedding / ASR / 视觉各自配置</span>
+        <span>点「配置」：跳到该功能的模型设置</span>
       </div>
     </div>
   );
@@ -515,6 +571,31 @@ export default function SettingsPage() {
     text: string;
   } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [activeSection, setActiveSection] =
+    useState<SettingsSection>("model");
+  const [pendingAnchor, setPendingAnchor] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!pendingAnchor) return;
+    const target = document.getElementById(pendingAnchor);
+    if (target) {
+      target.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    setPendingAnchor(null);
+  }, [activeSection, pendingAnchor]);
+
+  const selectSection = (key: SettingsSection) => {
+    setActiveSection(key);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  const navigateToFeature = (anchor: string) => {
+    const inModelTab = ["embedding", "asr", "vision", "deepseek"].includes(
+      anchor,
+    );
+    setActiveSection(inModelTab ? "model" : "features");
+    setPendingAnchor(`feature-${anchor}`);
+  };
 
   // 错误留着让用户看清；成功和信息类提示自动消失
   useEffect(() => {
@@ -728,7 +809,7 @@ export default function SettingsPage() {
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-4xl px-4 py-8 sm:px-6">
+      <main className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6">
         <div className="mb-7">
           <h1 className="text-2xl font-semibold tracking-tight">
             把私塾配成你的样子
@@ -745,8 +826,51 @@ export default function SettingsPage() {
           </div>
         )}
 
-        <div className="space-y-5">
-          <section className="rounded-2xl border border-line bg-paper p-5 sm:p-6">
+        <div className="grid gap-5 lg:grid-cols-[190px_minmax(0,1fr)] lg:items-start">
+          <nav className="lg:sticky lg:top-20">
+            <div className="flex gap-1.5 overflow-x-auto rounded-2xl border border-line bg-paper p-1.5 lg:flex-col lg:overflow-visible">
+              {SETTINGS_SECTIONS.map((item) => {
+                const Icon = item.icon;
+                const active = activeSection === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => selectSection(item.key)}
+                    className={cn(
+                      "flex shrink-0 items-center gap-2 rounded-xl px-3 py-2.5 text-left text-xs transition lg:w-full",
+                      active
+                        ? "bg-white text-ink shadow-sm"
+                        : "text-muted hover:bg-white/70 hover:text-ink",
+                    )}
+                  >
+                    <Icon
+                      className={cn(
+                        "h-4 w-4 shrink-0",
+                        active ? "text-accent" : "text-[#9a9286]",
+                      )}
+                    />
+                    <span className="min-w-0">
+                      <span className="block whitespace-nowrap font-medium">
+                        {item.label}
+                      </span>
+                      <span className="hidden text-[10px] font-normal text-muted lg:block">
+                        {item.hint}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+
+          <div className="min-w-0 space-y-5">
+          <section
+            className={cn(
+              "rounded-2xl border border-line bg-paper p-5 sm:p-6",
+              activeSection !== "learner" && "hidden",
+            )}
+          >
             <div className="mb-4 flex items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-semibold">当前学习者</h2>
@@ -785,7 +909,12 @@ export default function SettingsPage() {
             </div>
           </section>
 
-          <section className="rounded-2xl border border-line bg-paper p-5 sm:p-6">
+          <section
+            className={cn(
+              "rounded-2xl border border-line bg-paper p-5 sm:p-6",
+              activeSection !== "connect" && "hidden",
+            )}
+          >
             <div className="mb-5 flex items-start justify-between gap-3">
               <div>
                 <h2 className="flex items-center gap-2 text-base font-semibold">
@@ -871,7 +1000,12 @@ export default function SettingsPage() {
             </div>
           </section>
 
-          <section className="rounded-2xl border border-line bg-paper p-5 sm:p-6">
+          <section
+            className={cn(
+              "rounded-2xl border border-line bg-paper p-5 sm:p-6",
+              activeSection !== "profile" && "hidden",
+            )}
+          >
             <div className="mb-5 flex items-center justify-between gap-3">
               <div>
                 <h2 className="text-base font-semibold">学习档案</h2>
@@ -951,16 +1085,25 @@ export default function SettingsPage() {
             </div>
           </section>
 
-          <section className="rounded-2xl border border-line bg-paper p-5 sm:p-6">
+          <section
+            className={cn(
+              "rounded-2xl border border-line bg-paper p-5 sm:p-6",
+              !["model", "features"].includes(activeSection) && "hidden",
+            )}
+          >
             <div className="mb-5 flex items-center justify-between gap-3">
               <div>
-                <h2 className="text-base font-semibold">LLM 接入</h2>
+                <h2 className="text-base font-semibold">
+                  {activeSection === "features" ? "功能模型" : "模型接入"}
+                </h2>
                 <p className="mt-1 text-xs text-muted">
-                  全局默认 + 角色覆盖 + 功能专用。支持任意 OpenAI 兼容 API，也可以填 LiteLLM 的供应商前缀；下面的一览表说明每个板块实际用哪个模型。
+                  {activeSection === "features"
+                    ? "每个老师 / 功能可以单独指定模型、Base URL、Key 和采样参数；留空继承全局默认。"
+                    : "全局默认 + 每个功能独立配置。支持任意 OpenAI 兼容 API；这里配置默认端点、专用能力与计费。"}
                 </p>
               </div>
               <span className="shrink-0 whitespace-nowrap rounded-full bg-accent-soft px-2.5 py-1 text-[10px] font-medium text-accent">
-                按角色分配
+                {activeSection === "features" ? "按功能分配" : "接入配置"}
               </span>
             </div>
 
@@ -970,8 +1113,8 @@ export default function SettingsPage() {
               </div>
             )}
 
-            <ModelUsageOverview llm={llm} bundle={bundle} />
-
+            {activeSection === "model" && (
+              <>
             <label className="mb-4 block">
               <span className="mb-1.5 block text-xs font-medium text-ink">
                 平台预设
@@ -1074,7 +1217,10 @@ export default function SettingsPage() {
               </div>
             </div>
 
-            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <div
+              id="feature-embedding"
+              className="mt-4 grid scroll-mt-24 gap-4 sm:grid-cols-2"
+            >
               <div className="block sm:col-span-2">
                 <span className="mb-1.5 block text-xs font-medium text-ink">
                   Embedding 模型（资料库检索）
@@ -1134,7 +1280,10 @@ export default function SettingsPage() {
               </span>
             </div>
 
-            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <div
+              id="feature-asr"
+              className="mt-4 grid scroll-mt-24 gap-4 sm:grid-cols-2"
+            >
               <div className="block sm:col-span-2">
                 <span className="mb-1.5 block text-xs font-medium text-ink">
                   语音转写模型（语音输入 / 视频笔记）
@@ -1193,7 +1342,10 @@ export default function SettingsPage() {
               </span>
             </div>
 
-            <div className="mt-4 rounded-xl border border-[#d9e4e0] bg-[#eef5f2] p-4">
+            <div
+              id="feature-vision"
+              className="mt-4 scroll-mt-24 rounded-xl border border-[#d9e4e0] bg-[#eef5f2] p-4"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium text-ink">
                   多模态模型（纸卷批改 / 图片题识别）
@@ -1284,7 +1436,10 @@ export default function SettingsPage() {
               </div>
             </div>
 
-            <div className="mt-4 rounded-xl border border-line bg-[#faf7f1] p-4">
+            <div
+              id="feature-deepseek"
+              className="mt-4 scroll-mt-24 rounded-xl border border-line bg-[#faf7f1] p-4"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium text-ink">
                   DeepSeek 官方能力（可选）
@@ -1379,16 +1534,19 @@ export default function SettingsPage() {
                 用于看板的成本估算；填 0 时只统计 token，不计算金额。
               </span>
             </div>
+              </>
+            )}
 
-            <div className="mt-5 rounded-xl border border-line bg-[#faf7f1] p-4">
-              <div className="mb-1 text-xs font-medium text-ink">
-                角色模型覆盖
-              </div>
-              <p className="mb-3 text-[10px] leading-4 text-muted">
-                每个角色可以单独指定模型、端点、Key 和采样参数；留空沿用全局默认。
-              </p>
-              <div className="space-y-3">
-                {ROLE_OPTIONS.map((role) => {
+            {activeSection === "features" && (
+              <>
+                <ModelUsageOverview
+                  llm={llm}
+                  bundle={bundle}
+                  onNavigate={navigateToFeature}
+                />
+                <div className="rounded-xl border border-line bg-[#faf7f1] p-4">
+                  <div className="space-y-3">
+                {ROLE_OPTIONS.map((role, index) => {
                   const config = llm.roles[role.key] ?? emptyRole;
                   const expanded = Boolean(expandedRoles[role.key]);
                   const overridden = Boolean(
@@ -1406,11 +1564,24 @@ export default function SettingsPage() {
                     (config.api_base.trim()
                       ? []
                       : (modelOptions.global ?? []));
+                  const groupTitle =
+                    ROLE_GROUPS.find((group) =>
+                      group.keys.includes(role.key),
+                    )?.title ?? "";
+                  const firstOfGroup =
+                    index === 0 ||
+                    ROLE_OPTIONS[index - 1].group !== role.group;
                   return (
-                    <div
-                      key={role.key}
-                      className="rounded-xl border border-line bg-white p-3"
-                    >
+                    <div key={role.key} className="space-y-1.5">
+                      {firstOfGroup && (
+                        <div className="pt-1 text-[10px] font-semibold text-[#8a6a24]">
+                          {groupTitle}
+                        </div>
+                      )}
+                      <div
+                        id={`feature-${role.key}`}
+                        className="scroll-mt-24 rounded-xl border border-line bg-white p-3"
+                      >
                       <div className="flex flex-wrap items-end gap-2">
                         <div className="min-w-0 flex-1">
                           <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted">
@@ -1622,32 +1793,56 @@ export default function SettingsPage() {
                           </label>
                         </div>
                       )}
+                      </div>
                     </div>
                   );
                 })}
-              </div>
-            </div>
+                  </div>
+                </div>
+              </>
+            )}
 
             <div className="mt-4 flex items-start gap-2 rounded-xl bg-[#f1ece2] px-3 py-2.5 text-[11px] leading-5 text-[#6f685b]">
               <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               API Key 会加密存储在本地数据库；接口只返回脱敏值。留空表示不修改已有
               Key。
             </div>
+          </section>
 
-            <div className="mt-5 flex flex-wrap items-center gap-3">
-              <button
-                type="button"
-                onClick={() => void handleTest()}
-                disabled={testing || saving}
-                className="inline-flex items-center gap-2 rounded-xl border border-line bg-white px-4 py-2.5 text-xs font-medium text-ink transition hover:border-[#cfc4b5] disabled:opacity-60"
-              >
-                {testing ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <Wifi className="h-3.5 w-3.5" />
-                )}
-                测试连接
-              </button>
+          <section
+            className={cn(
+              "rounded-2xl border border-line bg-paper p-5 text-xs text-muted sm:p-6",
+              activeSection !== "connect" && "hidden",
+            )}
+          >
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+              <span>数据库：{bundle?.server.database ?? "unknown"}</span>
+              <span>版本：{bundle?.server.app_version ?? "0.1.0"}</span>
+              <span>
+                LLM：{bundle?.server.llm_configured ? "已配置" : "未配置"}
+              </span>
+            </div>
+          </section>
+
+          {(activeSection === "profile" ||
+            activeSection === "model" ||
+            activeSection === "features") && (
+            <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-line bg-paper px-4 py-3">
+              {activeSection === "model" && (
+                <button
+                  type="button"
+                  onClick={() => void handleTest()}
+                  disabled={testing || saving}
+                  className="inline-flex items-center gap-2 rounded-xl border border-line bg-white px-4 py-2.5 text-xs font-medium text-ink transition hover:border-[#cfc4b5] disabled:opacity-60"
+                >
+                  {testing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Wifi className="h-3.5 w-3.5" />
+                  )}
+                  测试连接
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => void handleSave()}
@@ -1666,18 +1861,12 @@ export default function SettingsPage() {
                   当前：本地演示模式
                 </span>
               )}
-            </div>
-          </section>
-
-          <section className="rounded-2xl border border-line bg-paper p-5 text-xs text-muted sm:p-6">
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-              <span>数据库：{bundle?.server.database ?? "unknown"}</span>
-              <span>版本：{bundle?.server.app_version ?? "0.1.0"}</span>
-              <span>
-                LLM：{bundle?.server.llm_configured ? "已配置" : "未配置"}
+              <span className="text-[10px] text-muted">
+                学习档案与模型配置会一起保存。
               </span>
             </div>
-          </section>
+          )}
+          </div>
         </div>
       </main>
 

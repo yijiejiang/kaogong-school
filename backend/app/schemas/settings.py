@@ -9,6 +9,10 @@ ROLE_KEYS = [
     "knowledge",
     "grader",
     "tutor",
+    "web_exam",
+    "question",
+    "video",
+    "deck",
 ]
 
 ROLE_LABELS = {
@@ -20,7 +24,12 @@ ROLE_LABELS = {
     "knowledge": "知识点整理",
     "grader": "改卷老师",
     "tutor": "问答老师",
+    "web_exam": "AI 网上选题",
+    "question": "题目抽取",
+    "video": "视频笔记",
+    "deck": "知识演示",
     "paper": "纸卷批改",
+    "vision": "图片识题",
 }
 
 

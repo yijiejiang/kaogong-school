@@ -443,9 +443,9 @@ async def _llm_questions(
 ) -> list[dict]:
     if get_settings().mock_llm:
         raise QuestionExtractError("mock mode")
-    endpoint = role_model_config(llm, "knowledge")
+    endpoint = role_model_config(llm, "question")
     if not endpoint.model:
-        raise QuestionExtractError("knowledge model not configured")
+        raise QuestionExtractError("question model not configured")
 
     if skill_names is None:
         skill_names = [
@@ -811,7 +811,7 @@ async def extract_questions(
     )
     for batch_items in results:
         items.extend(batch_items)
-    model_used = role_model_config(llm, "knowledge").model
+    model_used = role_model_config(llm, "question").model
 
     if llm_failed:
         warning = f"{llm_failed}/{len(batches)} 批 LLM 识别失败，已用规则补齐。"
