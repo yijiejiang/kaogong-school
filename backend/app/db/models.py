@@ -242,8 +242,11 @@ class Question(Base):
     # 细化标签，例如 牛吃草 / 概率 / 新闻类 / 说理类
     tags_json: Mapped[str] = mapped_column(Text, default="[]")
     material_id: Mapped[str] = mapped_column(String(36), default="", index=True)
-    # 纸卷批改抽出的题目原图
+    # 题目裁剪图；来源页和裁剪框用于题库里手动重新裁剪
     image_path: Mapped[str] = mapped_column(String(512), default="")
+    source_page: Mapped[int] = mapped_column(Integer, default=0)
+    image_page_path: Mapped[str] = mapped_column(String(512), default="")
+    crop_bbox_json: Mapped[str] = mapped_column(Text, default="")
     # 题干指纹，用来跨资料/纸卷去重
     content_hash: Mapped[str] = mapped_column(String(64), default="", index=True)
     paper_id: Mapped[str] = mapped_column(String(36), default="", index=True)

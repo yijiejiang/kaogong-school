@@ -824,6 +824,81 @@ def test_ai_question_parsing_helpers() -> None:
         raise AssertionError("option arrays must not be treated as questions")
 
 
+def test_question_manual_crop() -> None:
+    import asyncio
+
+    from PIL import Image
+
+    from app.config import UPLOAD_DIR
+    from app.db.models import Question
+    from app.db.session import SessionLocal
+
+    page_rel = "q-crop-test/page.png"
+    page_path = UPLOAD_DIR / page_rel
+    page_path.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (200, 300), "white").save(page_path)
+
+    async def seed() -> None:
+        async with SessionLocal() as db:
+            db.add(
+                Question(
+                    id="q-crop-test",
+                    type="single",
+                    subject="行测",
+                    module="判断推理",
+                    stem="裁剪测试题",
+                    options_json=json.dumps(
+                        [
+                            {"key": "A", "text": "甲"},
+                            {"key": "B", "text": "乙"},
+                            {"key": "C", "text": "丙"},
+                            {"key": "D", "text": "丁"},
+                        ],
+                        ensure_ascii=False,
+                    ),
+                    answer_json=json.dumps({"value": "A"}),
+                    image_page_path=page_rel,
+                    source_page=1,
+                    quality_status="approved",
+                )
+            )
+            await db.commit()
+
+    with TestClient(app) as client:
+        asyncio.run(seed())
+        listed = client.get("/api/questions", params={"limit": 300}).json()
+        target = next(item for item in listed if item["id"] == "q-crop-test")
+        assert target["page_image_url"].endswith("/page-image")
+        assert client.get(target["page_image_url"]).status_code == 200
+
+        cropped = client.post(
+            "/api/questions/q-crop-test/crop",
+            json={"bbox": [0.1, 0.2, 0.8, 0.7]},
+        )
+        assert cropped.status_code == 200
+        body = cropped.json()
+        assert body["crop_bbox"] == [0.1, 0.2, 0.8, 0.7]
+        assert body["image_url"].endswith("/image")
+        assert client.get(body["image_url"]).status_code == 200
+
+        bad = client.post(
+            "/api/questions/q-crop-test/crop",
+            json={"bbox": [0.1, 0.1, 0.1, 0.1]},
+        )
+        assert bad.status_code == 400
+
+    async def cleanup() -> None:
+        async with SessionLocal() as db:
+            row = await db.get(Question, "q-crop-test")
+            if row is not None:
+                await db.delete(row)
+                await db.commit()
+
+    asyncio.run(cleanup())
+    page_path.unlink(missing_ok=True)
+    (UPLOAD_DIR / "questions" / "q-crop-test.jpg").unlink(missing_ok=True)
+
+
 def test_vision_bbox_expands_to_include_options() -> None:
     from app.services.vision_questions import _expand_bboxes
 

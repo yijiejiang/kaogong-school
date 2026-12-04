@@ -508,6 +508,13 @@ async def extract_vision_questions(
                         source=item["source"],
                         material_id=material.id,
                         image_path=_relative(target),
+                        source_page=page,
+                        image_page_path=_relative(item["page_image"]),
+                        crop_bbox_json=(
+                            json.dumps(item["bbox"], ensure_ascii=False)
+                            if item["bbox"]
+                            else ""
+                        ),
                         tags_json=item["tags_json"],
                         quality_status=item["quality_status"],
                     )

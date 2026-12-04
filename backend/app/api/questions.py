@@ -1,7 +1,9 @@
 """Question bank: browse, tag, edit and re-extract uploaded questions."""
 
+import asyncio
 import json
 from datetime import datetime
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -10,9 +12,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import UPLOAD_DIR
+from app.config import DATA_DIR, UPLOAD_DIR
 from app.db.models import ExtractScope, Job, Material, Question
 from app.db.session import get_db
+from app.rag.page_images import render_pages
+from app.services.paper_images import crop_question
 from app.services.question_extraction import start_question_extraction
 
 router = APIRouter(prefix="/api/questions", tags=["questions"])
@@ -33,8 +37,15 @@ class QuestionOut(BaseModel):
     source: str = ""
     material_id: str = ""
     image_url: str = ""
+    page_image_url: str = ""
+    source_page: int = 0
+    crop_bbox: list[float] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     created_at: datetime
+
+
+class CropRequest(BaseModel):
+    bbox: list[float]
 
 
 class QuestionUpdate(BaseModel):
@@ -60,6 +71,12 @@ def _loads(value: str, default):
 def _question_out(row: Question) -> QuestionOut:
     options = _loads(row.options_json, [])
     answer = _loads(row.answer_json, {})
+    crop_bbox = _loads(row.crop_bbox_json, [])
+    if not isinstance(crop_bbox, list):
+        crop_bbox = []
+    has_page = bool(row.image_page_path) or bool(
+        row.material_id and row.source_page
+    )
     return QuestionOut(
         id=row.id,
         type=row.type,
@@ -77,6 +94,11 @@ def _question_out(row: Question) -> QuestionOut:
         image_url=(
             f"/api/questions/{row.id}/image" if row.image_path else ""
         ),
+        page_image_url=(
+            f"/api/questions/{row.id}/page-image" if has_page else ""
+        ),
+        source_page=row.source_page,
+        crop_bbox=crop_bbox,
         tags=_loads(row.tags_json, []),
         created_at=row.created_at,
     )
@@ -139,6 +161,35 @@ async def list_tags(
     }
 
 
+async def _question_page_image(
+    db: AsyncSession, row: Question
+) -> Path | None:
+    if row.image_page_path:
+        root = UPLOAD_DIR.resolve()
+        path = (root / row.image_page_path).resolve()
+        if root in path.parents and path.is_file():
+            return path
+    if not row.material_id or row.source_page <= 0:
+        return None
+    material = await db.get(Material, row.material_id)
+    if material is None or not (material.filename or "").lower().endswith(".pdf"):
+        return None
+    source = (DATA_DIR / material.file_path).resolve()
+    if DATA_DIR.resolve() not in source.parents or not source.is_file():
+        return None
+    out_dir = UPLOAD_DIR / material.id / "pages"
+    rendered = await asyncio.to_thread(
+        render_pages, source, [row.source_page], out_dir
+    )
+    if not rendered:
+        return None
+    row.image_page_path = (
+        f"{material.id}/pages/p{row.source_page:04d}.png"
+    )
+    await db.commit()
+    return rendered[0].path
+
+
 @router.get("/{question_id}/image")
 async def question_image(
     question_id: str,
@@ -153,8 +204,64 @@ async def question_image(
         raise HTTPException(status_code=404, detail="题目图片不存在。")
     return FileResponse(
         path,
-        headers={"Cache-Control": "public, max-age=86400"},
+        headers={"Cache-Control": "no-cache"},
     )
+
+
+@router.get("/{question_id}/page-image")
+async def question_page_image(
+    question_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> FileResponse:
+    row = await db.get(Question, question_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="题目不存在。")
+    path = await _question_page_image(db, row)
+    if path is None:
+        raise HTTPException(status_code=404, detail="题目原页不存在。")
+    return FileResponse(
+        path,
+        media_type="image/png",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@router.post("/{question_id}/crop", response_model=QuestionOut)
+async def crop_question_image(
+    question_id: str,
+    payload: CropRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> QuestionOut:
+    row = await db.get(Question, question_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="题目不存在。")
+    if not isinstance(payload.bbox, list) or len(payload.bbox) != 4:
+        raise HTTPException(status_code=400, detail="裁剪框需要四个坐标。")
+    try:
+        values = [float(item) for item in payload.bbox]
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="裁剪框坐标不合法。") from exc
+    if any(item < 0 or item > 1 for item in values):
+        raise HTTPException(status_code=400, detail="裁剪框坐标必须在 0–1 之间。")
+    x1, x2 = sorted((values[0], values[2]))
+    y1, y2 = sorted((values[1], values[3]))
+    if x2 - x1 < 0.02 or y2 - y1 < 0.02:
+        raise HTTPException(status_code=400, detail="裁剪区域太小。")
+    bbox = [x1, y1, x2, y2]
+
+    page = await _question_page_image(db, row)
+    if page is None:
+        raise HTTPException(status_code=400, detail="这道题没有可裁剪的原页。")
+    safe_id = Path(row.id).name
+    target = UPLOAD_DIR / "questions" / f"{safe_id}.jpg"
+    ok = await asyncio.to_thread(crop_question, page, target, bbox)
+    if not ok:
+        raise HTTPException(status_code=400, detail="裁剪失败，请调整裁剪框。")
+    row.image_path = f"questions/{safe_id}.jpg"
+    row.crop_bbox_json = json.dumps(bbox, ensure_ascii=False)
+    await db.commit()
+    await db.refresh(row)
+    return _question_out(row)
 
 
 @router.patch("/{question_id}", response_model=QuestionOut)

@@ -18,7 +18,7 @@ import {
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { ROLE_OPTIONS } from "@/lib/agents";
 import {
@@ -226,6 +226,244 @@ function ModelPicker({
         )}
         获取
       </button>
+    </div>
+  );
+}
+
+
+const ROLE_GROUPS: Array<{ title: string; keys: string[] }> = [
+  { title: "对话老师", keys: ["counselor", "tutor", "supervisor"] },
+  {
+    title: "考试与资料",
+    keys: ["examiner", "grader", "collector", "organizer", "knowledge"],
+  },
+];
+
+const USAGE_TONE: Record<string, string> = {
+  config: "bg-[#fff4dd] text-[#8a6a24]",
+  inherit: "bg-[#f0ebe1] text-[#6b6459]",
+  missing: "bg-[#fbe9e7] text-[#a33a2a]",
+  local: "bg-[#e6edf5] text-[#3f5f7f]",
+  deepseek: "bg-[#e1efe8] text-[#2f5d50]",
+};
+
+function ModelUsageOverview({
+  llm,
+  bundle,
+}: {
+  llm: SettingsPayload["llm"];
+  bundle: SettingsBundle | null;
+}) {
+  const roleByKey = useMemo(
+    () => Object.fromEntries(ROLE_OPTIONS.map((role) => [role.key, role])),
+    [],
+  );
+  const deepseekReady =
+    Boolean(bundle?.llm.deepseek_api_key_set) ||
+    Boolean(llm.deepseek_api_key.trim());
+  const globalModel = llm.default_model.trim() || "未配置";
+  const globalKey = bundle?.llm.api_key_set || llm.api_key ? "Key 已配置" : "Key 未配置";
+
+  const roleRow = (roleKey: string) => {
+    const role = roleByKey[roleKey];
+    if (!role) return null;
+    const config = llm.roles[roleKey] ?? emptyRole;
+    const hasOwnModel = Boolean(config.model.trim());
+    const sameAsGlobal =
+      hasOwnModel && config.model.trim() === llm.default_model.trim();
+    const model = config.model.trim() || globalModel;
+    const endpoint = config.api_base.trim() ? "独立端点" : "全局端点";
+    const key =
+      config.api_key_set || config.api_key ? "独立 Key" : "全局 Key";
+    const badge =
+      model === "未配置"
+        ? "未配置"
+        : hasOwnModel
+          ? sameAsGlobal
+            ? "指定·同默认"
+            : "角色独立"
+          : "继承全局";
+    const tone =
+      model === "未配置"
+        ? "missing"
+        : hasOwnModel && !sameAsGlobal
+          ? "config"
+          : "inherit";
+    return (
+      <div
+        key={roleKey}
+        className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[#f0ebe1] px-3 py-2"
+      >
+        <div className="min-w-0 flex-1">
+          <div className="text-[11px] font-medium text-ink">{role.label}</div>
+          <div className="text-[10px] text-muted">{role.hint}</div>
+        </div>
+        <div className="min-w-0 text-right">
+          <div className="truncate text-[11px] font-medium text-ink">{model}</div>
+          <div className="text-[10px] text-muted">
+            {endpoint} · {key}
+          </div>
+        </div>
+        <span
+          className={cn(
+            "shrink-0 rounded-full px-2 py-0.5 text-[9px] font-medium",
+            USAGE_TONE[tone],
+          )}
+        >
+          {badge}
+        </span>
+      </div>
+    );
+  };
+
+  const featureRow = (
+    label: string,
+    desc: string,
+    model: string,
+    source: string,
+    badge: string,
+    tone: string,
+  ) => (
+    <div
+      key={label}
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-[#f0ebe1] px-3 py-2"
+    >
+      <div className="min-w-0 flex-1">
+        <div className="text-[11px] font-medium text-ink">{label}</div>
+        <div className="text-[10px] text-muted">{desc}</div>
+      </div>
+      <div className="min-w-0 text-right">
+        <div className="truncate text-[11px] font-medium text-ink">{model}</div>
+        <div className="text-[10px] text-muted">{source}</div>
+      </div>
+      <span
+        className={cn(
+          "shrink-0 rounded-full px-2 py-0.5 text-[9px] font-medium",
+          USAGE_TONE[tone],
+        )}
+      >
+        {badge}
+      </span>
+    </div>
+  );
+
+  return (
+    <div className="mb-4 rounded-xl border border-[#d8c39a] bg-[#fffaf0] p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-xs font-semibold text-ink">模型使用一览</span>
+        <span className="text-[10px] text-[#8a6a24]">
+          下面是编辑中的配置，保存后生效
+        </span>
+      </div>
+      <p className="mt-1 text-[10px] leading-4 text-[#6b6459]">
+        每个板块实际会用什么模型。角色留空 = 继承全局默认；功能专用配置优先于全局。
+      </p>
+
+      <div className="mt-3 overflow-hidden rounded-lg border border-[#e5ded1] bg-white">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-[#faf7f1] px-3 py-2">
+          <div className="min-w-0 flex-1">
+            <div className="text-[11px] font-semibold text-ink">
+              全局默认（所有留空的角色）
+            </div>
+            <div className="text-[10px] text-muted">
+              Base URL：{llm.api_base.trim() || "未配置"}
+            </div>
+          </div>
+          <div className="text-right">
+            <div className="text-[11px] font-medium text-ink">{globalModel}</div>
+            <div className="text-[10px] text-muted">{globalKey}</div>
+          </div>
+          <span className="rounded-full bg-[#fff4dd] px-2 py-0.5 text-[9px] font-medium text-[#8a6a24]">
+            全局
+          </span>
+        </div>
+
+        {ROLE_GROUPS.map((group) => (
+          <div key={group.title}>
+            <div className="border-t border-[#e5ded1] bg-[#f6f1e7] px-3 py-1.5 text-[10px] font-semibold text-[#6b6459]">
+              {group.title}
+            </div>
+            {group.keys.map(roleRow)}
+          </div>
+        ))}
+
+        <div className="border-t border-[#e5ded1] bg-[#f6f1e7] px-3 py-1.5 text-[10px] font-semibold text-[#6b6459]">
+          功能专用
+        </div>
+        <div className="bg-white">
+          {featureRow(
+            "资料检索（Embedding）",
+            "资料库分块向量、语义检索",
+            llm.embedding_model.trim() || "本地哈希向量",
+            llm.embedding_model.trim()
+              ? `${llm.embedding_api_base.trim() ? "独立端点" : "全局端点"} · ${
+                  bundle?.llm.embedding_api_key_set || llm.embedding_api_key
+                    ? "独立 Key"
+                    : "全局 Key"
+                }`
+              : "本地计算，无需 Key",
+            llm.embedding_model.trim() ? "功能专用" : "本地",
+            llm.embedding_model.trim() ? "config" : "local",
+          )}
+          {featureRow(
+            "语音转写（ASR）",
+            "对话语音输入、视频笔记",
+            deepseekReady
+              ? "DeepSeek 官方 ASR（优先）"
+              : llm.asr_model.trim() || "本地 faster-whisper",
+            deepseekReady
+              ? "DeepSeek 官方"
+              : llm.asr_model.trim()
+                ? `${llm.asr_api_base.trim() ? "独立端点" : "全局端点"} · ${
+                    bundle?.llm.asr_api_key_set || llm.asr_api_key
+                      ? "独立 Key"
+                      : "全局 Key"
+                  }`
+                : "本地转写，无需 Key",
+            deepseekReady ? "DeepSeek" : llm.asr_model.trim() ? "功能专用" : "本地",
+            deepseekReady ? "deepseek" : llm.asr_model.trim() ? "config" : "local",
+          )}
+          {featureRow(
+            "纸卷批改 / 图片题识别",
+            "纸质试卷、图片型 PDF 识题",
+            llm.vision_model.trim() ||
+              (deepseekReady ? "deepseek-flash（自动）" : "未配置"),
+            llm.vision_model.trim()
+              ? `${llm.vision_api_base.trim() ? "独立端点" : "全局端点"} · ${
+                  bundle?.llm.vision_api_key_set || llm.vision_api_key
+                    ? "独立 Key"
+                    : "全局 Key"
+                }`
+              : deepseekReady
+                ? "DeepSeek 官方"
+                : "请配置视觉模型或 DeepSeek Key",
+            llm.vision_model.trim()
+              ? "功能专用"
+              : deepseekReady
+                ? "DeepSeek 自动"
+                : "未配置",
+            llm.vision_model.trim() || deepseekReady
+              ? llm.vision_model.trim()
+                ? "config"
+                : "deepseek"
+              : "missing",
+          )}
+          {featureRow(
+            "联网搜索 / 网页抓取 / 扫描 OCR",
+            "DeepSeek 官方能力，也用于 ASR 和视觉兜底",
+            deepseekReady ? "DeepSeek 官方能力" : "未配置",
+            deepseekReady ? "DeepSeek 官方" : "请填写 DeepSeek API Key",
+            deepseekReady ? "已启用" : "未配置",
+            deepseekReady ? "deepseek" : "missing",
+          )}
+        </div>
+      </div>
+
+      <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[9px] text-[#8a6b3f]">
+        <span>角色独立：单独填了模型</span>
+        <span>继承全局：沿用上面的默认模型</span>
+        <span>功能专用：Embedding / ASR / 视觉各自配置</span>
+      </div>
     </div>
   );
 }
@@ -718,10 +956,10 @@ export default function SettingsPage() {
               <div>
                 <h2 className="text-base font-semibold">LLM 接入</h2>
                 <p className="mt-1 text-xs text-muted">
-                  支持任意 OpenAI 兼容 API，也可以填 LiteLLM 的供应商前缀。
+                  全局默认 + 角色覆盖 + 功能专用。支持任意 OpenAI 兼容 API，也可以填 LiteLLM 的供应商前缀；下面的一览表说明每个板块实际用哪个模型。
                 </p>
               </div>
-              <span className="rounded-full bg-accent-soft px-2.5 py-1 text-[10px] font-medium text-accent">
+              <span className="shrink-0 whitespace-nowrap rounded-full bg-accent-soft px-2.5 py-1 text-[10px] font-medium text-accent">
                 按角色分配
               </span>
             </div>
@@ -731,6 +969,8 @@ export default function SettingsPage() {
                 当前后端以 MOCK_LLM=1 启动，对话使用本地演示模型。这里保存的模型配置会在关闭演示模式后生效。
               </div>
             )}
+
+            <ModelUsageOverview llm={llm} bundle={bundle} />
 
             <label className="mb-4 block">
               <span className="mb-1.5 block text-xs font-medium text-ink">
@@ -837,7 +1077,7 @@ export default function SettingsPage() {
             <div className="mt-4 grid gap-4 sm:grid-cols-2">
               <div className="block sm:col-span-2">
                 <span className="mb-1.5 block text-xs font-medium text-ink">
-                  Embedding 模型（可选）
+                  Embedding 模型（资料库检索）
                 </span>
                 <ModelPicker
                   value={llm.embedding_model}
@@ -897,7 +1137,7 @@ export default function SettingsPage() {
             <div className="mt-4 grid gap-4 sm:grid-cols-2">
               <div className="block sm:col-span-2">
                 <span className="mb-1.5 block text-xs font-medium text-ink">
-                  语音转写模型（可选）
+                  语音转写模型（语音输入 / 视频笔记）
                 </span>
                 <ModelPicker
                   value={llm.asr_model}
@@ -956,15 +1196,14 @@ export default function SettingsPage() {
             <div className="mt-4 rounded-xl border border-[#d9e4e0] bg-[#eef5f2] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-xs font-medium text-ink">
-                  多模态模型（纸卷批改）
+                  多模态模型（纸卷批改 / 图片题识别）
                 </span>
                 <span className="rounded-full bg-white/70 px-2 py-0.5 text-[9px] text-[#2f5d50]">
                   需支持图片输入
                 </span>
               </div>
               <p className="mt-1 text-[10px] leading-4 text-[#4a6b60]">
-                用于识别纸质试卷照片。DeepSeek 填 deepseek-flash 时，Base URL
-                和 Key 留空会自动复用 DeepSeek 官方配置；其它模型填支持图片输入的端点。
+                用于纸质试卷批改和图片型 PDF 识题。DeepSeek 填 deepseek-flash 时，Base URL 和 Key 留空会自动复用 DeepSeek 官方配置；没单独填写时，有 DeepSeek 官方 Key 会自动使用 deepseek-flash。其它模型请填支持图片输入的端点。
               </p>
               <div className="mt-3 grid gap-3 sm:grid-cols-2">
                 <div className="sm:col-span-2">
@@ -1057,7 +1296,7 @@ export default function SettingsPage() {
                 )}
               </div>
               <p className="mt-1 text-[10px] leading-4 text-muted">
-                只用于联网搜索、网页抓取、扫描 PDF OCR 和短音频转写，不影响上面的聊天模型。
+                用于联网搜索、网页抓取、扫描 PDF OCR、官方 ASR，以及图片识别的视觉兜底；不影响上面的聊天模型。
                 官方地址是 https://api.deepseek.com，接口为 /v1/tools/*。
               </p>
               <div className="mt-3 grid gap-4 sm:grid-cols-2">
@@ -1175,10 +1414,25 @@ export default function SettingsPage() {
                       <div className="flex flex-wrap items-end gap-2">
                         <div className="min-w-0 flex-1">
                           <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted">
-                            <span className="font-medium text-ink">
+                            <span className="flex items-center gap-1.5 font-medium text-ink">
                               {role.label}
+                              <span
+                                className={cn(
+                                  "rounded-full px-1.5 py-0.5 text-[9px] font-medium",
+                                  config.model.trim()
+                                    ? "bg-[#fff4dd] text-[#8a6a24]"
+                                    : "bg-[#f0ebe1] text-[#6b6459]",
+                                )}
+                              >
+                                {config.model.trim()
+                                  ? config.model.trim() ===
+                                    llm.default_model.trim()
+                                    ? "指定"
+                                    : "独立"
+                                  : "继承"}
+                              </span>
                             </span>
-                            <span>{role.hint}</span>
+                            <span className="text-right">{role.hint}</span>
                           </div>
                           <ModelPicker
                             value={config.model}
@@ -1197,6 +1451,23 @@ export default function SettingsPage() {
                             }
                             fetchTitle={`获取 ${role.label} 的模型列表`}
                           />
+                          <div className="mt-1 flex flex-wrap gap-x-2 text-[10px] text-muted">
+                            <span>
+                              当前生效：
+                              {config.model.trim() ||
+                                llm.default_model.trim() ||
+                                "未配置"}
+                            </span>
+                            <span>
+                              · {config.api_base.trim() ? "独立端点" : "全局端点"}
+                            </span>
+                            <span>
+                              ·{" "}
+                              {config.api_key_set || config.api_key
+                                ? "独立 Key"
+                                : "全局 Key"}
+                            </span>
+                          </div>
                         </div>
                         <button
                           type="button"

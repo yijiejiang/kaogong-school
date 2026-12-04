@@ -82,6 +82,9 @@ QUESTION_COLUMNS = {
     "tags_json": "TEXT NOT NULL DEFAULT '[]'",
     "material_id": "VARCHAR(36) NOT NULL DEFAULT ''",
     "image_path": "VARCHAR(512) NOT NULL DEFAULT ''",
+    "source_page": "INTEGER NOT NULL DEFAULT 0",
+    "image_page_path": "VARCHAR(512) NOT NULL DEFAULT ''",
+    "crop_bbox_json": "TEXT NOT NULL DEFAULT ''",
     "content_hash": "VARCHAR(64) NOT NULL DEFAULT ''",
     "paper_id": "VARCHAR(36) NOT NULL DEFAULT ''",
 }

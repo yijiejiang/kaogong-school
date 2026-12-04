@@ -486,6 +486,16 @@ export async function fetchQuestionTags(): Promise<BankTagsResponse> {
   return request("/api/questions/tags");
 }
 
+export async function cropQuestion(
+  id: string,
+  bbox: number[],
+): Promise<BankQuestion> {
+  return request(`/api/questions/${encodeURIComponent(id)}/crop`, {
+    method: "POST",
+    body: JSON.stringify({ bbox }),
+  });
+}
+
 export async function updateQuestion(
   id: string,
   payload: Partial<

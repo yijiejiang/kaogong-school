@@ -92,13 +92,14 @@ export const AGENTS: Record<string, AgentMeta> = {
 };
 
 export const ROLE_OPTIONS = [
-  { key: "counselor", label: "辅导员", hint: "默认模型即可" },
-  { key: "supervisor", label: "学习督导", hint: "可用中等模型" },
-  { key: "examiner", label: "出卷老师", hint: "建议强推理模型" },
-  { key: "collector", label: "资料搜集", hint: "P1 已接入" },
-  { key: "organizer", label: "资料整理", hint: "P1 已接入" },
-  { key: "grader", label: "改卷老师", hint: "已接入" },
-  { key: "tutor", label: "答疑老师", hint: "讲题与技能" },
+  { key: "counselor", label: "辅导员", hint: "对话总入口 · 分诊" },
+  { key: "supervisor", label: "学习督导", hint: "学情 · 计划 · 周报" },
+  { key: "examiner", label: "出卷老师", hint: "组卷 · 命题 · 网上选题" },
+  { key: "collector", label: "资料搜集", hint: "搜资料 · 导入网页/视频" },
+  { key: "organizer", label: "资料整理", hint: "解析 · 分块 · 入库" },
+  { key: "knowledge", label: "知识点整理", hint: "知识抽取 · 技能 · 演示" },
+  { key: "grader", label: "改卷老师", hint: "判分 · 错题 · 掌握度" },
+  { key: "tutor", label: "答疑老师", hint: "讲题 · 技能 · 知识保存" },
 ];
 
 export function agentMeta(author: string): AgentMeta {

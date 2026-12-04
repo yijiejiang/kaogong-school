@@ -3,6 +3,7 @@
 import {
   ArrowLeft,
   ChevronDown,
+  Crop,
   FileQuestion,
   Loader2,
   Pencil,
@@ -13,10 +14,18 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from "react";
 
 import {
   API_BASE,
+  cropQuestion,
   deleteQuestion,
   extractQuestions,
   fetchExtractJob,
@@ -72,6 +81,7 @@ export default function QuestionBankPage() {
     retry?: () => void;
   } | null>(null);
   const [editing, setEditing] = useState<BankQuestion | null>(null);
+  const [cropping, setCropping] = useState<BankQuestion | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -374,6 +384,7 @@ export default function QuestionBankPage() {
                   question={question}
                   busy={busy === question.id}
                   onEdit={() => setEditing(question)}
+                  onCrop={() => setCropping(question)}
                   onDelete={() => void remove(question.id)}
                 />
               ))
@@ -390,6 +401,29 @@ export default function QuestionBankPage() {
           onSave={(payload) => void save(editing, payload)}
         />
       )}
+
+      {cropping && (
+        <CropDialog
+          question={cropping}
+          onClose={() => setCropping(null)}
+          onSaved={(updated) => {
+            setCropping(null);
+            setQuestions((current) =>
+              current.map((item) =>
+                item.id === updated.id
+                  ? {
+                      ...updated,
+                      image_url: updated.image_url
+                        ? `${updated.image_url}?v=${Date.now()}`
+                        : updated.image_url,
+                    }
+                  : item,
+              ),
+            );
+            setNotice({ kind: "success", text: "题图已更新" });
+          }}
+        />
+      )}
     </main>
   );
 }
@@ -398,11 +432,13 @@ function QuestionCard({
   question,
   busy,
   onEdit,
+  onCrop,
   onDelete,
 }: {
   question: BankQuestion;
   busy: boolean;
   onEdit: () => void;
+  onCrop: () => void;
   onDelete: () => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -442,6 +478,18 @@ function QuestionCard({
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {busy && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#8a8475]" />}
+          {question.page_image_url && (
+            <button
+              type="button"
+              onClick={onCrop}
+              disabled={busy}
+              className="rounded-md border border-[#d8c39a] bg-[#fffaf0] p-1.5 text-[#8a6a24] disabled:opacity-40"
+              aria-label="裁剪题目图片"
+              title="裁剪题目图片"
+            >
+              <Crop className="h-3 w-3" />
+            </button>
+          )}
           <button
             type="button"
             onClick={onEdit}
@@ -510,6 +558,232 @@ function QuestionCard({
         </div>
       )}
     </article>
+  );
+}
+
+
+type CropBox = { x: number; y: number; w: number; h: number };
+type CropMode = "move" | "nw" | "ne" | "sw" | "se";
+const MIN_CROP = 0.03;
+
+function clampCrop(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function CropDialog({
+  question,
+  onClose,
+  onSaved,
+}: {
+  question: BankQuestion;
+  onClose: () => void;
+  onSaved: (question: BankQuestion) => void;
+}) {
+  const initial = useMemo<CropBox>(() => {
+    const bbox = question.crop_bbox;
+    if (Array.isArray(bbox) && bbox.length === 4) {
+      const values = bbox.map(Number);
+      const x1 = clampCrop(Math.min(values[0], values[2]), 0, 0.97);
+      const y1 = clampCrop(Math.min(values[1], values[3]), 0, 0.97);
+      return {
+        x: x1,
+        y: y1,
+        w: clampCrop(Math.abs(values[2] - values[0]), MIN_CROP, 1 - x1),
+        h: clampCrop(Math.abs(values[3] - values[1]), MIN_CROP, 1 - y1),
+      };
+    }
+    return { x: 0, y: 0, w: 1, h: 1 };
+  }, [question]);
+  const [crop, setCrop] = useState<CropBox>(initial);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{
+    mode: CropMode;
+    startX: number;
+    startY: number;
+    rect: DOMRect;
+    crop: CropBox;
+  } | null>(null);
+
+  const beginDrag = (
+    event: ReactPointerEvent<HTMLElement>,
+    mode: CropMode,
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const rect = wrapperRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    dragRef.current = {
+      mode,
+      startX: event.clientX,
+      startY: event.clientY,
+      rect,
+      crop,
+    };
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const moveDrag = (event: ReactPointerEvent<HTMLElement>) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const dx = (event.clientX - drag.startX) / drag.rect.width;
+    const dy = (event.clientY - drag.startY) / drag.rect.height;
+    const start = drag.crop;
+    let { x, y, w, h } = start;
+    if (drag.mode === "move") {
+      x = clampCrop(start.x + dx, 0, 1 - start.w);
+      y = clampCrop(start.y + dy, 0, 1 - start.h);
+    } else {
+      if (drag.mode.includes("w")) {
+        const nextX = clampCrop(
+          start.x + dx,
+          0,
+          start.x + start.w - MIN_CROP,
+        );
+        w = start.x + start.w - nextX;
+        x = nextX;
+      }
+      if (drag.mode.includes("e")) {
+        w = clampCrop(start.w + dx, MIN_CROP, 1 - start.x);
+      }
+      if (drag.mode.includes("n")) {
+        const nextY = clampCrop(
+          start.y + dy,
+          0,
+          start.y + start.h - MIN_CROP,
+        );
+        h = start.y + start.h - nextY;
+        y = nextY;
+      }
+      if (drag.mode.includes("s")) {
+        h = clampCrop(start.h + dy, MIN_CROP, 1 - start.y);
+      }
+    }
+    setCrop({ x, y, w, h });
+  };
+
+  const endDrag = () => {
+    dragRef.current = null;
+  };
+
+  const save = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      const updated = await cropQuestion(question.id, [
+        crop.x,
+        crop.y,
+        crop.x + crop.w,
+        crop.y + crop.h,
+      ]);
+      onSaved(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "保存裁剪失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-[60] flex flex-col bg-black/85 p-4 text-white">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-sm font-semibold">裁剪题目图片</div>
+          <div className="mt-0.5 truncate text-[11px] text-white/60">
+            {question.stem}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="关闭裁剪"
+          className="rounded-lg border border-white/20 p-1.5 text-white/80"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto py-3">
+        <div
+          ref={wrapperRef}
+          className="relative inline-block overflow-hidden rounded-lg bg-white"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={`${API_BASE}${question.page_image_url ?? ""}`}
+            alt="题目原页"
+            draggable={false}
+            className="block max-h-[72vh] w-auto max-w-full select-none"
+          />
+          <div
+            className="absolute cursor-move touch-none border-2 border-white"
+            style={{
+              left: `${crop.x * 100}%`,
+              top: `${crop.y * 100}%`,
+              width: `${crop.w * 100}%`,
+              height: `${crop.h * 100}%`,
+              boxShadow: "0 0 0 9999px rgba(0,0,0,.45)",
+            }}
+            onPointerDown={(event) => beginDrag(event, "move")}
+            onPointerMove={moveDrag}
+            onPointerUp={endDrag}
+          >
+            {(
+              [
+                ["nw", "left-0 top-0 cursor-nwse-resize"],
+                ["ne", "right-0 top-0 cursor-nesw-resize"],
+                ["sw", "left-0 bottom-0 cursor-nesw-resize"],
+                ["se", "right-0 bottom-0 cursor-nwse-resize"],
+              ] as const
+            ).map(([mode, position]) => (
+              <span
+                key={mode}
+                onPointerDown={(event) => beginDrag(event, mode)}
+                onPointerMove={moveDrag}
+                onPointerUp={endDrag}
+                className={cn(
+                  "absolute h-3.5 w-3.5 touch-none rounded-sm border border-[#b08244] bg-white",
+                  position,
+                )}
+              />
+            ))}
+          </div>
+        </div>
+      </div>
+
+      <div className="shrink-0 space-y-2">
+        <p className="text-[11px] leading-5 text-white/60">
+          拖动框内移动，拖四角缩放；框外区域会被裁掉。保存后题库和考试里的题图会立即更新。
+        </p>
+        {error && <p className="text-[11px] text-[#f0a99a]">{error}</p>}
+        <div className="flex flex-wrap justify-end gap-2">
+          <button
+            type="button"
+            onClick={() => setCrop({ x: 0, y: 0, w: 1, h: 1 })}
+            className="rounded-lg border border-white/20 px-3 py-2 text-[11px] text-white/80"
+          >
+            恢复整页
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-white/20 px-3 py-2 text-[11px] text-white/80"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={() => void save()}
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-[11px] font-medium text-[#1f2328] disabled:opacity-50"
+          >
+            {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {saving ? "保存中" : "保存裁剪"}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 

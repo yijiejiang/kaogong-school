@@ -457,6 +457,9 @@ export type BankQuestion = {
   source: string;
   material_id: string;
   image_url?: string;
+  page_image_url?: string;
+  source_page?: number;
+  crop_bbox?: number[];
   tags: string[];
   created_at: string;
 };
