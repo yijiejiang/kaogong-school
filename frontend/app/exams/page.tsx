@@ -11,13 +11,14 @@ import {
   Play,
   Sparkles,
   Target,
+  Trash2,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
-import { fetchAttempts, fetchExams, generateExam } from "@/lib/api";
-import type { AttemptSummary, ExamSummary } from "@/lib/types";
+import { fetchAttempts, deleteExam, fetchExams, fetchJob, fetchPaperSet, fetchPaperSets, extractPaperSet, generateExam, generateExamFromSet } from "@/lib/api";
+import type { AttemptSummary, ExamSummary, PaperSet } from "@/lib/types";
 import { cn, formatRelative } from "@/lib/utils";
 import { useUserId } from "@/lib/user";
 
@@ -26,6 +27,22 @@ const DIFFICULTY_LABELS: Record<string, string> = {
   medium: "中等",
   hard: "困难",
   mixed: "混合",
+};
+
+const SET_STATUS_LABELS: Record<string, string> = {
+  detected: "待解析",
+  extracting: "解析中",
+  ready: "已就绪",
+  partial: "部分完成",
+  failed: "失败",
+};
+
+const SET_STATUS_CLASS: Record<string, string> = {
+  detected: "bg-[#f0ebe1] text-[#6b6459]",
+  extracting: "bg-[#fff4dd] text-[#8a6a24]",
+  ready: "bg-[#e1efe8] text-[#2f5d50]",
+  partial: "bg-[#fff4dd] text-[#8a6a24]",
+  failed: "bg-[#fbe9e7] text-[#a33a2a]",
 };
 
 const MODULE_OPTIONS: Record<string, string[]> = {
@@ -50,9 +67,17 @@ export default function ExamsPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{
-    kind: "success" | "error";
+    kind: "success" | "error" | "info";
     text: string;
   } | null>(null);
+  const [mode, setMode] = useState<"custom" | "set">("custom");
+  const [paperSets, setPaperSets] = useState<PaperSet[]>([]);
+  const [setsLoading, setSetsLoading] = useState(true);
+  const [selectedSetId, setSelectedSetId] = useState("");
+  const [setModeBusy, setSetModeBusy] = useState(false);
+  const [examFilter, setExamFilter] = useState<"all" | "set" | "generated">(
+    "all",
+  );
 
   const [subject, setSubject] = useState("行测");
   const [module, setModule] = useState("资料分析");
@@ -85,6 +110,74 @@ export default function ExamsPage() {
     void refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    fetchPaperSets()
+      .then((rows) => {
+        setPaperSets(rows);
+        const target = new URLSearchParams(window.location.search).get("set");
+        if (target) {
+          setMode("set");
+          setSelectedSetId(target);
+        } else if (rows.length) {
+          setSelectedSetId(rows[0].id);
+        }
+      })
+      .catch((error) => {
+        setNotice({
+          kind: "error",
+          text: error instanceof Error ? error.message : "加载套卷失败",
+        });
+      })
+      .finally(() => setSetsLoading(false));
+  }, []);
+
+  const selectedSet = paperSets.find((item) => item.id === selectedSetId);
+
+  const waitForSet = async (jobId: string) => {
+    for (let attempt = 0; attempt < 150; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      const job = await fetchJob(jobId);
+      setNotice({
+        kind: "info",
+        text: job.message || "正在解析套卷…",
+      });
+      if (job.status === "done") return;
+      if (job.status === "failed") {
+        throw new Error(job.error || "套卷解析失败");
+      }
+    }
+    throw new Error("套卷解析超时，请稍后重试。");
+  };
+
+  const handleSetExam = async () => {
+    if (!selectedSet) return;
+    setSetModeBusy(true);
+    setNotice(null);
+    try {
+      let current = selectedSet;
+      if (current.status !== "ready" && current.status !== "partial") {
+        setNotice({ kind: "info", text: "正在启动套卷解析…" });
+        const job = await extractPaperSet(current.id);
+        await waitForSet(job.id);
+        current = await fetchPaperSet(current.id);
+        setPaperSets((rows) =>
+          rows.map((item) => (item.id === current.id ? current : item)),
+        );
+      }
+      if (current.status === "failed") {
+        throw new Error(current.error || "套卷解析失败");
+      }
+      const exam = await generateExamFromSet(current.id);
+      router.push(`/exams/${encodeURIComponent(exam.id)}`);
+    } catch (error) {
+      setNotice({
+        kind: "error",
+        text: error instanceof Error ? error.message : "生成套卷失败",
+      });
+      setSetModeBusy(false);
+    }
+  };
+
   const handleGenerate = async () => {
     setBusy(true);
     setNotice(null);
@@ -116,6 +209,37 @@ export default function ExamsPage() {
 
   const gradedAttempts = attempts.filter((item) => item.status === "graded");
   const inProgress = attempts.filter((item) => item.status === "in_progress");
+  const visibleExams = exams.filter((exam) =>
+    examFilter === "all"
+      ? true
+      : examFilter === "set"
+        ? exam.source === "paper_set"
+        : exam.source !== "paper_set",
+  );
+
+  const handleDeleteExam = async (exam: ExamSummary) => {
+    if (
+      !window.confirm(
+        `删除试卷《${exam.title}》？相关作答记录会一起删除，且不可恢复。`,
+      )
+    ) {
+      return;
+    }
+    setBusy(true);
+    setNotice(null);
+    try {
+      await deleteExam(exam.id);
+      setNotice({ kind: "success", text: `已删除试卷：${exam.title}` });
+      await refresh();
+    } catch (error) {
+      setNotice({
+        kind: "error",
+        text: error instanceof Error ? error.message : "删除试卷失败",
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="min-h-dvh bg-[var(--background)] text-ink">
@@ -140,7 +264,7 @@ export default function ExamsPage() {
           <div>
             <h1 className="text-2xl font-semibold tracking-tight">考试中心</h1>
             <p className="mt-1 text-sm text-muted">
-              按条件组卷、限时作答、交卷后自动判分。覆盖行测五模块与申论主观题，
+              按条件或按套卷组卷、限时作答、交卷后自动判分。覆盖行测五模块与申论主观题，
               可按需从网上搜集真实题目。
             </p>
           </div>
@@ -164,11 +288,15 @@ export default function ExamsPage() {
               "mb-5 flex items-start gap-2 rounded-xl border px-4 py-3 text-sm",
               notice.kind === "success"
                 ? "border-emerald-200 bg-emerald-50 text-emerald-800"
-                : "border-red-200 bg-red-50 text-red-800",
+                : notice.kind === "info"
+                  ? "border-[#f0d9a8] bg-[#fffaf0] text-[#8a6a24]"
+                  : "border-red-200 bg-red-50 text-red-800",
             )}
           >
             {notice.kind === "success" ? (
               <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" />
+            ) : notice.kind === "info" ? (
+              <Loader2 className="mt-0.5 h-4 w-4 shrink-0 animate-spin" />
             ) : (
               <Target className="mt-0.5 h-4 w-4 shrink-0" />
             )}
@@ -188,6 +316,26 @@ export default function ExamsPage() {
               <Sparkles className="h-5 w-5 text-accent" />
             </div>
 
+            <div className="mt-3 inline-flex rounded-lg bg-[#ece7dc] p-1 text-[11px]">
+              {(["custom", "set"] as const).map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => setMode(value)}
+                  className={cn(
+                    "rounded-md px-3 py-1.5 font-medium transition",
+                    mode === value
+                      ? "bg-white text-ink shadow-sm"
+                      : "text-muted hover:text-ink",
+                  )}
+                >
+                  {value === "custom" ? "按条件" : "按套卷"}
+                </button>
+              ))}
+            </div>
+
+            {mode === "custom" && (
+              <>
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               <label className="block">
                 <span className="mb-1.5 block text-xs font-medium text-ink">
@@ -316,25 +464,172 @@ export default function ExamsPage() {
             <p className="mt-2 text-center text-[10px] text-muted">
               题量 30 时会包含 2 道主观题，总分 100。
             </p>
+              </>
+            )}
+
+            {mode === "set" && (
+              <div className="mt-4 space-y-3">
+                {setsLoading ? (
+                  <div className="flex items-center gap-2 rounded-xl border border-dashed border-line px-3 py-4 text-xs text-muted">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    正在加载套卷…
+                  </div>
+                ) : paperSets.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-line px-3 py-5 text-xs leading-5 text-muted">
+                    还没有检测到套卷。先在资料库上传「题本 PDF + 答案 PDF」，系统会自动识别。
+                  </div>
+                ) : (
+                  <>
+                    <label className="block">
+                      <span className="mb-1.5 block text-xs font-medium text-ink">
+                        选择套卷
+                      </span>
+                      <select
+                        className={fieldClass}
+                        value={selectedSetId}
+                        onChange={(event) =>
+                          setSelectedSetId(event.target.value)
+                        }
+                      >
+                        <option value="">请选择一套</option>
+                        {Array.from(
+                          new Set(
+                            paperSets.map(
+                              (item) => item.material_title || "未命名资料",
+                            ),
+                          ),
+                        ).map((title) => (
+                          <optgroup key={title} label={title}>
+                            {paperSets
+                              .filter(
+                                (item) =>
+                                  (item.material_title || "未命名资料") === title,
+                              )
+                              .map((item) => (
+                                <option key={item.id} value={item.id}>
+                                  {item.title}（
+                                  {item.question_count ||
+                                    item.expected_count ||
+                                    0}{" "}
+                                  题 ·{" "}
+                                  {SET_STATUS_LABELS[item.status] ??
+                                    item.status}
+                                  ）
+                                </option>
+                              ))}
+                          </optgroup>
+                        ))}
+                      </select>
+                    </label>
+
+                    {selectedSet && (
+                      <div className="rounded-xl border border-line bg-[#faf7f1] px-3 py-3">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">
+                            {selectedSet.title}
+                          </span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[9px] font-medium ${
+                              SET_STATUS_CLASS[selectedSet.status] ??
+                              SET_STATUS_CLASS.detected
+                            }`}
+                          >
+                            {SET_STATUS_LABELS[selectedSet.status] ??
+                              selectedSet.status}
+                          </span>
+                        </div>
+                        <div className="mt-1 text-[10px] leading-4 text-muted">
+                          PDF 第 {selectedSet.start_page}–{selectedSet.end_page}{" "}
+                          页 · 已解析 {selectedSet.question_count}/
+                          {selectedSet.expected_count || "?"} 题 · 答案{" "}
+                          {selectedSet.answer_count} 个
+                        </div>
+                        {selectedSet.status === "partial" && (
+                          <div className="mt-1 text-[10px] text-[#8a6a24]">
+                            题目或答案不完整，生成后部分题可能无法判分。
+                          </div>
+                        )}
+                        {selectedSet.status === "failed" && selectedSet.error && (
+                          <div className="mt-1 text-[10px] text-[#a33a2a]">
+                            {selectedSet.error}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => void handleSetExam()}
+                      disabled={setModeBusy || !selectedSet}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-ink px-4 py-2.5 text-sm font-medium text-white transition hover:opacity-90 disabled:opacity-60"
+                    >
+                      {setModeBusy ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Play className="h-4 w-4" />
+                      )}
+                      {setModeBusy
+                        ? "解析并生成中…"
+                        : selectedSet &&
+                            ["ready", "partial"].includes(selectedSet.status)
+                          ? "生成这套卷"
+                          : "解析并生成这套卷"}
+                    </button>
+                    <p className="text-center text-[10px] leading-4 text-muted">
+                      按原题号顺序组卷；未解析的套卷会先自动解析，材料页图会显示在每道题上方。
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
           </section>
 
           <section className="rounded-2xl border border-line bg-paper p-5">
-            <div className="mb-3 flex items-center justify-between">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-base font-semibold">最近试卷</h2>
-              <span className="text-[10px] text-muted">{exams.length} 份</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg bg-[#ece7dc] p-1 text-[10px]">
+                  {(
+                    [
+                      ["all", "全部"],
+                      ["set", "套卷"],
+                      ["generated", "普通"],
+                    ] as const
+                  ).map(([value, label]) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => setExamFilter(value)}
+                      className={cn(
+                        "rounded-md px-2 py-1 font-medium transition",
+                        examFilter === value
+                          ? "bg-white text-ink shadow-sm"
+                          : "text-muted hover:text-ink",
+                      )}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <span className="text-[10px] text-muted">
+                  {visibleExams.length} 份
+                </span>
+              </div>
             </div>
             {loading ? (
               <div className="flex items-center gap-2 rounded-xl border border-dashed border-line px-3 py-4 text-xs text-muted">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 正在加载试卷…
               </div>
-            ) : exams.length === 0 ? (
+            ) : visibleExams.length === 0 ? (
               <div className="rounded-xl border border-dashed border-line px-3 py-5 text-xs leading-5 text-muted">
-                还没有试卷。左侧生成一套，或在对话里让出卷老师出卷。
+                {exams.length === 0
+                  ? "还没有试卷。左侧生成一套，或在对话里让出卷老师出卷。"
+                  : "当前筛选下没有试卷。"}
               </div>
             ) : (
               <div className="space-y-2">
-                {exams.map((exam) => (
+                {visibleExams.map((exam) => (
                   <div
                     key={exam.id}
                     className="flex items-center justify-between gap-3 rounded-xl border border-line bg-white px-3 py-3"
@@ -344,6 +639,14 @@ export default function ExamsPage() {
                         {exam.title}
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-muted">
+                        {exam.source === "paper_set" && (
+                          <>
+                            <span className="rounded-full bg-[#e1efe8] px-1.5 py-0.5 text-[#2f5d50]">
+                              套卷
+                            </span>
+                            <span>·</span>
+                          </>
+                        )}
                         <span>{exam.question_count} 题</span>
                         <span>·</span>
                         <span>{exam.duration_minutes} 分钟</span>
@@ -363,12 +666,23 @@ export default function ExamsPage() {
                         <span>{formatRelative(exam.created_at) || "刚刚"}</span>
                       </div>
                     </div>
-                    <Link
-                      href={`/exams/${encodeURIComponent(exam.id)}`}
-                      className="shrink-0 rounded-lg bg-accent px-3 py-1.5 text-[11px] font-medium text-white transition hover:opacity-90"
-                    >
-                      开始
-                    </Link>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleDeleteExam(exam)}
+                        disabled={busy}
+                        title="删除试卷"
+                        className="rounded-lg p-1.5 text-[#a33a2a] transition hover:bg-[#fbe9e7] disabled:opacity-40"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                      <Link
+                        href={`/exams/${encodeURIComponent(exam.id)}`}
+                        className="rounded-lg bg-accent px-3 py-1.5 text-[11px] font-medium text-white transition hover:opacity-90"
+                      >
+                        开始
+                      </Link>
+                    </div>
                   </div>
                 ))}
               </div>

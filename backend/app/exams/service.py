@@ -17,6 +17,7 @@ from app.db.models import (
     Exam,
     ExamQuestion,
     KnowledgePoint,
+    PaperSet,
     Question,
     utcnow,
 )
@@ -24,6 +25,7 @@ from app.exams.ai_generator import AiGenerationError, generate_ai_questions
 from app.exams.grading import grade_attempt
 from app.schemas.settings import LlmSettings
 from app.services.llm import role_model_config
+from app.services.question_assets import material_images
 from app.services.skill_matching import load_skill_index, match_skills
 from app.services.usage import record_service_usage, record_usage
 
@@ -191,6 +193,7 @@ async def generate_exam(
     base_statement = select(Question).where(
         Question.subject == subject,
         Question.module == module,
+        Question.paper_set_id == "",
         Question.quality_status == "approved",
         Question.type.in_(["single", "multiple", "short"]),
         Question.answer_json.notin_(["{}", "", "null"]),
@@ -337,6 +340,119 @@ async def generate_exam(
     return exam
 
 
+async def delete_exam(db: AsyncSession, exam_id: str) -> bool:
+    exam = await db.get(Exam, exam_id)
+    if exam is None:
+        return False
+    attempt_ids = list(
+        (
+            await db.execute(
+                select(Attempt.id).where(Attempt.exam_id == exam_id)
+            )
+        ).scalars()
+    )
+    if attempt_ids:
+        await db.execute(
+            delete(Answer).where(Answer.attempt_id.in_(attempt_ids))
+        )
+    await db.execute(delete(Attempt).where(Attempt.exam_id == exam_id))
+    await db.execute(
+        delete(ExamQuestion).where(ExamQuestion.exam_id == exam_id)
+    )
+    sets = list(
+        (
+            await db.execute(select(PaperSet).where(PaperSet.exam_id == exam_id))
+        ).scalars()
+    )
+    for paper_set in sets:
+        paper_set.exam_id = ""
+    await db.delete(exam)
+    await db.commit()
+    return True
+
+
+async def generate_exam_from_set(    db: AsyncSession,
+    set_id: str,
+    duration_minutes: int | None = None,
+) -> Exam:
+    """按已解析的套卷生成一份原顺序试卷；重复调用返回同一份。"""
+    paper_set = await db.get(PaperSet, set_id)
+    if paper_set is None:
+        raise ExamError("套卷不存在。")
+    if paper_set.status not in {"ready", "partial"}:
+        raise ExamError("套卷还没解析完成，请先解析。")
+    if paper_set.exam_id:
+        existing = await db.get(Exam, paper_set.exam_id)
+        if existing is not None:
+            return existing
+
+    questions = list(
+        (
+            await db.execute(
+                select(Question)
+                .where(Question.paper_set_id == paper_set.id)
+                .order_by(Question.question_no)
+            )
+        ).scalars()
+    )
+    if not questions:
+        raise ExamError("套卷里还没有题目，请先解析。")
+
+    duration = duration_minutes or paper_set.duration_minutes or 30
+    duration = max(5, min(180, duration))
+    exam = Exam(
+        id=uuid.uuid4().hex,
+        title=f"{paper_set.title} · {len(questions)} 题",
+        subject="行测",
+        module="资料分析",
+        question_count=len(questions),
+        duration_minutes=duration,
+        difficulty="mixed",
+        config_json=json.dumps(
+            {
+                "paper_set_id": paper_set.id,
+                "material_id": paper_set.material_id,
+                "duration_minutes": duration,
+            },
+            ensure_ascii=False,
+        ),
+        status="ready",
+        source="paper_set",
+    )
+    db.add(exam)
+    total_score = 0.0
+    for index, question in enumerate(questions):
+        score = 8.0 if question.type == "short" else 3.0
+        total_score += score
+        db.add(
+            ExamQuestion(
+                id=uuid.uuid4().hex,
+                exam_id=exam.id,
+                question_id=question.id,
+                order_index=index,
+                score=score,
+            )
+        )
+    warning = ""
+    if paper_set.status == "partial":
+        warning = "这套卷的题目或答案不完整，部分题可能无法判分。"
+    exam.blueprint_json = json.dumps(
+        {
+            "single": sum(1 for q in questions if q.type == "single"),
+            "multiple": sum(1 for q in questions if q.type == "multiple"),
+            "short": sum(1 for q in questions if q.type == "short"),
+            "ai_generated": 0,
+            "warning": warning,
+            "total_score": total_score,
+        },
+        ensure_ascii=False,
+    )
+    paper_set.exam_id = exam.id
+    await db.commit()
+    await db.refresh(exam)
+    return exam
+
+
 def exam_summary(exam: Exam) -> dict:
     try:
         blueprint = json.loads(exam.blueprint_json or "{}")
@@ -393,6 +509,8 @@ async def get_exam_take(db: AsyncSession, exam_id: str) -> dict:
                     if question.image_path
                     else ""
                 ),
+                "material_images": material_images(question),
+                "question_no": question.question_no,
             }
             for link, question in rows
         ],

@@ -465,7 +465,21 @@ function QuestionCard({
               className="mt-2 max-h-40 rounded-lg border border-line bg-white object-contain"
             />
           )}
+          {question.material_images?.length ? (
+            /* eslint-disable-next-line @next/next/no-img-element */
+            <img
+              src={`${API_BASE}${question.material_images[0]}`}
+              alt="题目材料"
+              loading="lazy"
+              className="mt-2 max-h-48 rounded-lg border border-line bg-white object-contain"
+            />
+          ) : null}
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+            {question.question_no ? (
+              <span className="rounded-full bg-[#f1ece2] px-2 py-0.5 text-[10px]">
+                原题 {question.question_no}
+              </span>
+            ) : null}
             {question.tags.map((item) => (
               <span
                 key={item}

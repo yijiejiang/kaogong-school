@@ -51,8 +51,14 @@ from app.rag.video_slides import (
     drain_summary_usage,
     slide_chunks,
 )
+from app.services.answer_key import (
+    dump_answer_map,
+    parse_answer_pdf,
+    parse_answer_pdf_vision,
+)
 from app.services.deepseek_tools import resolve_config as resolve_deepseek
 from app.services.llm import role_model_config
+from app.services.paper_sets import PaperSetError, detect_paper_sets
 from app.services.question_extraction import extract_questions
 from app.services.settings_service import load_llm_settings
 from app.services.usage import record_service_usage, record_usage
@@ -98,6 +104,7 @@ async def create_uploaded_material(
     db: AsyncSession,
     file: UploadFile,
     extract_questions: bool = True,
+    answer_file: UploadFile | None = None,
 ) -> Material:
     settings = get_settings()
     filename = sanitize_filename(file.filename or "document")
@@ -106,6 +113,13 @@ async def create_uploaded_material(
         raise ParseError(
             "当前支持 PDF、DOCX、TXT、Markdown、PNG/JPG 图片和常见音频格式。"
         )
+    answer_name = ""
+    if answer_file is not None and answer_file.filename:
+        answer_name = sanitize_filename(answer_file.filename)
+        if Path(answer_name).suffix.lower() != ".pdf":
+            raise ParseError("答案目前只支持 PDF。")
+        if suffix != ".pdf":
+            raise ParseError("题本和答案都必须是 PDF。")
 
     material_id = uuid.uuid4().hex
     destination = UPLOAD_DIR / material_id / filename
@@ -139,6 +153,48 @@ async def create_uploaded_material(
         await asyncio.to_thread(shutil.rmtree, destination.parent, True)
         raise ParseError("文件为空。")
 
+    answer_path: Path | None = None
+    answer_map: dict[str, dict[int, str]] = {}
+    answer_status = ""
+    if answer_file is not None and answer_name:
+        answer_path = UPLOAD_DIR / material_id / "answers" / answer_name
+        answer_path.parent.mkdir(parents=True, exist_ok=True)
+        answer_size = 0
+        try:
+            with answer_path.open("wb") as handle:
+                while True:
+                    chunk = await answer_file.read(chunk_size)
+                    if not chunk:
+                        break
+                    answer_size += len(chunk)
+                    if answer_size > limit:
+                        raise ParseError("答案文件超过大小上限。")
+                    await asyncio.to_thread(handle.write, chunk)
+            answer_map = await asyncio.to_thread(
+                parse_answer_pdf, answer_path
+            )
+        except ParseError:
+            await asyncio.to_thread(shutil.rmtree, destination.parent, True)
+            raise
+        except Exception as exc:
+            await asyncio.to_thread(shutil.rmtree, destination.parent, True)
+            raise ParseError(f"答案 PDF 解析失败：{exc}") from exc
+        if not answer_map:
+            answer_status = "pending"
+        else:
+            answer_status = "parsed"
+
+    pdf_page_count = 0
+    if suffix == ".pdf":
+        try:
+            import pymupdf
+
+            document = await asyncio.to_thread(pymupdf.open, destination)
+            pdf_page_count = document.page_count
+            document.close()
+        except Exception:  # noqa: BLE001 - 页数拿不到就让后续再试
+            pdf_page_count = 0
+
     if suffix in IMAGE_SUFFIXES:
         kind = "image"
     elif suffix in AUDIO_SUFFIXES:
@@ -146,6 +202,7 @@ async def create_uploaded_material(
     else:
         kind = "file"
 
+    doc_kind = "paper_book" if answer_path is not None else ""
     material = Material(
         id=material_id,
         title=Path(filename).stem[:255],
@@ -155,7 +212,18 @@ async def create_uploaded_material(
         mime_type=file.content_type or "",
         size_bytes=size,
         status="pending",
-        extract_questions=extract_questions,
+        extract_questions=False if doc_kind else extract_questions,
+        doc_kind=doc_kind,
+        answer_file_path=(
+            f"uploads/{material_id}/answers/{answer_name}"
+            if answer_path is not None
+            else ""
+        ),
+        answer_filename=answer_name,
+        answer_map_json=dump_answer_map(answer_map) if answer_map else "",
+        answer_section_count=len(answer_map),
+        answer_status=answer_status,
+        pdf_page_count=pdf_page_count,
     )
     db.add(material)
     await db.commit()
@@ -249,6 +317,63 @@ async def run_ingestion_job(job_id: str, material_id: str) -> None:
             await db.commit()
 
             llm = await load_llm_settings(db)
+            if material.doc_kind == "paper_book":
+                if material.answer_file_path and material.answer_status != "parsed":
+                    job.message = "解析答案"
+                    job.progress = 0.08
+                    await db.commit()
+                    try:
+                        answer_map = await parse_answer_pdf_vision(
+                            DATA_DIR / material.answer_file_path,
+                            llm,
+                            UPLOAD_DIR / material.id / "answer_pages",
+                        )
+                    except Exception as exc:  # noqa: BLE001 - 失败后仍可识别套卷
+                        logger.warning(
+                            "answer pdf vision parse failed: %s", exc
+                        )
+                        answer_map = {}
+                    if answer_map:
+                        material.answer_map_json = dump_answer_map(answer_map)
+                        material.answer_section_count = len(answer_map)
+                        material.answer_status = "parsed"
+                    else:
+                        material.answer_status = "failed"
+                    await db.commit()
+                job.message = "识别套卷"
+                job.progress = 0.1
+                await db.commit()
+
+                async def _paper_progress(done: int, total: int) -> None:
+                    job.progress = 0.1 + 0.8 * (done / max(1, total))
+                    job.message = f"识别套卷 {done}/{total}"
+                    await db.commit()
+
+                try:
+                    result = await detect_paper_sets(
+                        db, material, llm, progress=_paper_progress
+                    )
+                except PaperSetError as exc:
+                    material.status = "failed"
+                    material.detection_status = "failed"
+                    material.detection_error = str(exc)[:1000]
+                    material.error = str(exc)[:1000]
+                    job.status = "failed"
+                    job.message = "套卷识别失败"
+                    job.error = str(exc)[:1000]
+                    await db.commit()
+                    return
+                material.status = "ready"
+                material.error = ""
+                material.chunk_count = 0
+                material.detection_status = "ready"
+                job.status = "done"
+                job.progress = 1.0
+                job.message = f"识别到 {result['sections']} 个套卷"
+                job.result_json = json.dumps(result, ensure_ascii=False)
+                await db.commit()
+                return
+
             deepseek = resolve_deepseek(llm)
             slide_items: list[dict] | None = None
             if material.kind == "url":

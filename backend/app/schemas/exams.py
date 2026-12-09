@@ -25,6 +25,8 @@ class ExamQuestionOut(BaseModel):
     knowledge_point_id: str = ""
     knowledge_point_name: str = ""
     image_url: str = ""
+    material_images: list[str] = Field(default_factory=list)
+    question_no: int = 0
 
 
 class ExamOut(BaseModel):
@@ -80,6 +82,8 @@ class QuestionFeedback(BaseModel):
     max_score: float
     explanation: str = ""
     image_url: str = ""
+    material_images: list[str] = Field(default_factory=list)
+    question_no: int = 0
     knowledge_point_id: str = ""
     knowledge_point_name: str = ""
     rubric: list[dict] = Field(default_factory=list)

@@ -49,10 +49,14 @@ async def upload_material(
     file: Annotated[UploadFile, File(...)],
     db: Annotated[AsyncSession, Depends(get_db)],
     extract_questions: Annotated[bool, Form()] = True,
+    answer_file: Annotated[UploadFile | None, File()] = None,
 ) -> MaterialOut:
     try:
         material = await create_uploaded_material(
-            db, file, extract_questions=extract_questions
+            db,
+            file,
+            extract_questions=extract_questions,
+            answer_file=answer_file,
         )
     except ParseError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

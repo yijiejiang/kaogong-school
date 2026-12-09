@@ -3087,3 +3087,251 @@ def test_paper_grading_flow(tmp_path, monkeypatch) -> None:
             "/api/analytics/overview", params={"user_id": user}
         ).json()
         assert overview["stats"]["attempts"] >= 1
+
+
+def test_answer_key_parser_and_title_matching() -> None:
+    from app.services.answer_key import (
+        load_set_answers,
+        match_answer_sections,
+        parse_answer_text,
+    )
+
+    sections = parse_answer_text(
+        "套题训练1\n1-5 BBDCC\n6-10 CBCAD\n\n套题训练 2\n1-5 CDCBA\n"
+    )
+    assert sections["套题训练1"] == {
+        1: "B",
+        2: "B",
+        3: "D",
+        4: "C",
+        5: "C",
+        6: "C",
+        7: "B",
+        8: "C",
+        9: "A",
+        10: "D",
+    }
+    matched = match_answer_sections(
+        sections, ["套题训练 1", "套题训练 2"]
+    )
+    assert matched["套题训练 1"] == sections["套题训练1"]
+    assert matched["套题训练 2"] == sections["套题训练 2"]
+    assert load_set_answers('{"1": "B", "2": "AC"}') == {
+        1: "B",
+        2: "AC",
+    }
+
+
+def test_paper_set_page_ranges() -> None:
+    from app.services.paper_sets import DetectedSection, _build_ranges
+
+    sections = [
+        DetectedSection("考点刷题 1", 1),
+        DetectedSection("套题训练 1", 54),
+        DetectedSection("套题训练 2", 60),
+    ]
+    ranges = _build_ranges(sections, 2, 65)
+    assert [
+        (section.title, start, end) for section, start, end in ranges
+    ] == [
+        ("考点刷题 1", 3, 55),
+        ("套题训练 1", 56, 61),
+        ("套题训练 2", 62, 65),
+    ]
+
+
+def test_paper_set_payload_normalization() -> None:
+    from app.db.models import PaperSet
+    from app.services.paper_set_extraction import _parse_payload
+
+    paper_set = PaperSet(
+        id="ps-test-payload",
+        material_id="material-test",
+        title="套题训练 1",
+        start_page=56,
+        end_page=61,
+    )
+    payload = {
+        "materials": [
+            {"index": 0, "pages": [54, 55], "bbox": None, "text": "表 1"},
+        ],
+        "questions": [
+            {
+                "no": 1,
+                "material_index": 0,
+                "stem": "第一题题干",
+                "options": [
+                    {"key": "A", "text": "1"},
+                    {"key": "B", "text": "2"},
+                    {"key": "C", "text": "3"},
+                    {"key": "D", "text": "4"},
+                ],
+            },
+            {
+                "no": 2,
+                "material_index": 0,
+                "stem": "第二题题干",
+                "options": [
+                    {"key": "A", "text": "1"},
+                    {"key": "B", "text": "2"},
+                    {"key": "C", "text": "3"},
+                    {"key": "D", "text": "4"},
+                ],
+            },
+        ],
+    }
+    materials, questions = _parse_payload(payload, paper_set, 2)
+    assert materials[0]["pages"] == [56, 57]
+    assert [item["no"] for item in questions] == [1, 2]
+    assert len(questions[0]["options"]) == 4
+
+
+def test_exam_from_paper_set_and_pool_exclusion() -> None:
+    import asyncio
+    import uuid
+
+    from app.db.models import Material, PaperSet, Question
+    from app.db.session import SessionLocal
+
+    material_id = f"paper-book-{uuid.uuid4().hex[:8]}"
+    set_id = f"ps-{uuid.uuid4().hex[:12]}"
+    set_question_ids = [
+        f"q-set-{set_id[3:]}-{number:02d}" for number in (1, 2)
+    ]
+    regular_id = f"q-regular-{uuid.uuid4().hex[:8]}"
+    options = json.dumps(
+        [
+            {"key": "A", "text": "1"},
+            {"key": "B", "text": "2"},
+            {"key": "C", "text": "3"},
+            {"key": "D", "text": "4"},
+        ],
+        ensure_ascii=False,
+    )
+
+    async def seed() -> None:
+        async with SessionLocal() as db:
+            db.add(
+                Material(
+                    id=material_id,
+                    title="测试题本",
+                    kind="file",
+                    status="ready",
+                    doc_kind="paper_book",
+                )
+            )
+            db.add(
+                PaperSet(
+                    id=set_id,
+                    material_id=material_id,
+                    title="套题训练 1",
+                    order_index=0,
+                    start_page=1,
+                    end_page=2,
+                    expected_count=2,
+                    question_count=2,
+                    answer_count=2,
+                    status="ready",
+                    answer_json='{"1": "B", "2": "C"}',
+                )
+            )
+            for number, answer in ((1, "B"), (2, "C")):
+                db.add(
+                    Question(
+                        id=set_question_ids[number - 1],
+                        type="single",
+                        subject="行测",
+                        module="资料分析",
+                        stem=f"套卷测试题 {number}",
+                        options_json=options,
+                        answer_json=json.dumps({"value": answer}),
+                        source="paper_set",
+                        material_id=material_id,
+                        paper_set_id=set_id,
+                        question_no=number,
+                        quality_status="approved",
+                    )
+                )
+            db.add(
+                Question(
+                    id=regular_id,
+                    type="single",
+                    subject="行测",
+                    module="资料分析",
+                    stem="普通题库测试题",
+                    options_json=options,
+                    answer_json=json.dumps({"value": "A"}),
+                    source="material",
+                    quality_status="approved",
+                )
+            )
+            await db.commit()
+
+    with TestClient(app) as client:
+        asyncio.run(seed())
+        created = client.post(
+            "/api/exams/from-set", json={"set_id": set_id}
+        )
+        assert created.status_code == 200, created.text
+        exam = created.json()
+        assert exam["source"] == "paper_set"
+        assert exam["question_count"] == 2
+        take = client.get(f"/api/exams/{exam['id']}").json()
+        assert [item["question_no"] for item in take["questions"]] == [1, 2]
+
+        again = client.post(
+            "/api/exams/from-set", json={"set_id": set_id}
+        )
+        assert again.json()["id"] == exam["id"]
+
+        generated = client.post(
+            "/api/exams/generate",
+            json={
+                "subject": "行测",
+                "module": "资料分析",
+                "question_count": 1,
+                "duration_minutes": 10,
+                "difficulty": "medium",
+            },
+        )
+        assert generated.status_code == 200, generated.text
+        pool_take = client.get(
+            f"/api/exams/{generated.json()['id']}"
+        ).json()
+        selected_ids = {item["id"] for item in pool_take["questions"]}
+        assert not selected_ids & set(set_question_ids)
+
+
+def test_running_header_title_disambiguation() -> None:
+    from app.services.paper_sets import _header_title
+
+    titles = [f"考点刷题 {index}" for index in range(1, 5)] + [
+        f"套题训练 {index}" for index in range(1, 21)
+    ]
+    # OCR 多识别了一个 1：仍然是套题训练 1，不能误判成套题训练 11
+    title, index = _header_title(
+        "四海公考 ｜ 海海刷2期 资料分析\n套题训练11",
+        titles,
+        "套题训练 1",
+        4,
+    )
+    assert title == "套题训练 1"
+    assert index == 4
+
+    title, index = _header_title(
+        "四海公考 ｜ 海海刷2期 资料分析\n套题训练2",
+        titles,
+        "套题训练 1",
+        4,
+    )
+    assert title == "套题训练 2"
+    assert index == 5
+
+
+def test_bbox_items_accepts_bare_array() -> None:
+    from app.services.paper_set_extraction import _raw_items
+
+    bare = '[{"no": 1, "page": 54, "bbox": [0.1, 0.2, 0.9, 0.5]}]'
+    assert _raw_items(bare)[0]["no"] == 1
+    wrapped = '{"items": [{"no": 2, "bbox": [0.1, 0.2, 0.9, 0.5]}]}'
+    assert _raw_items(wrapped)[0]["no"] == 2

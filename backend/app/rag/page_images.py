@@ -52,6 +52,7 @@ def render_pages(
     pdf_path: Path,
     page_numbers: list[int],
     out_dir: Path,
+    dpi: int = RENDER_DPI,
 ) -> list[PageImage]:
     """把指定页渲染成 PNG，返回每页的文件路径。
 
@@ -62,7 +63,7 @@ def render_pages(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     results: list[PageImage] = []
-    zoom = RENDER_DPI / 72.0
+    zoom = dpi / 72.0
     matrix = pymupdf.Matrix(zoom, zoom)
 
     document = pymupdf.open(pdf_path)

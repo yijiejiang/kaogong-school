@@ -31,10 +31,12 @@ import {
   fetchKnowledgeTree,
   fetchMaterial,
   fetchMaterials,
+  fetchPaperSets,
   importUrl,
   reindexMaterial,
   searchMaterials,
   seedSampleMaterial,
+  updatePaperSetAnswers,
   uploadMaterial,
 } from "@/lib/api";
 import type {
@@ -42,6 +44,7 @@ import type {
   Material,
   MaterialChunk,
   MaterialDetail,
+  PaperSet,
   SearchResponse,
 } from "@/lib/types";
 import { cn, formatRelative } from "@/lib/utils";
@@ -90,6 +93,11 @@ export default function LibraryPage() {
   const [searchResult, setSearchResult] = useState<SearchResponse | null>(null);
   const [searching, setSearching] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [bookFile, setBookFile] = useState<File | null>(null);
+  const [answerFile, setAnswerFile] = useState<File | null>(null);
+  const [bookBusy, setBookBusy] = useState(false);
+  const bookInputRef = useRef<HTMLInputElement | null>(null);
+  const answerInputRef = useRef<HTMLInputElement | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -147,6 +155,41 @@ export default function LibraryPage() {
     }
   };
 
+  const handlePaperBook = async () => {
+    if (!bookFile) {
+      setNotice({ kind: "error", text: "请先选择题本 PDF。" });
+      return;
+    }
+    if (!answerFile) {
+      setNotice({ kind: "error", text: "请同时选择答案 PDF。" });
+      return;
+    }
+    setBookBusy(true);
+    setNotice(null);
+    try {
+      const material = await uploadMaterial(bookFile, {
+        extractQuestions: false,
+        answerFile,
+      });
+      setBookFile(null);
+      setAnswerFile(null);
+      if (bookInputRef.current) bookInputRef.current.value = "";
+      if (answerInputRef.current) answerInputRef.current.value = "";
+      setNotice({
+        kind: "success",
+        text: `已上传题本：${material.title}，正在自动识别套卷。`,
+      });
+      await refresh();
+    } catch (error) {
+      setNotice({
+        kind: "error",
+        text: error instanceof Error ? error.message : "题本上传失败",
+      });
+    } finally {
+      setBookBusy(false);
+    }
+  };
+
   const handleUrl = async () => {
     const target = url.trim();
     if (!target) return;
@@ -195,7 +238,13 @@ export default function LibraryPage() {
     setNotice(null);
     try {
       await reindexMaterial(material.id);
-      setNotice({ kind: "success", text: `已提交重新索引：${material.title}` });
+      setNotice({
+        kind: "success",
+        text:
+          material.doc_kind === "paper_book"
+            ? `已提交重新识别套卷：${material.title}`
+            : `已提交重新索引：${material.title}`,
+      });
       await refresh();
     } catch (error) {
       setNotice({
@@ -398,6 +447,70 @@ export default function LibraryPage() {
                   </span>
                 </span>
               </label>
+              <div className="mt-3 rounded-xl border border-[#cfe0d8] bg-[#eef5f2] p-3">
+                <div className="flex items-center gap-1.5 text-xs font-medium text-[#2f5d50]">
+                  <Layers3 className="h-4 w-4" />
+                  题本套卷（自动识别）
+                </div>
+                <p className="mt-1 text-[10px] leading-4 text-[#4a6b60]">
+                  上传整套题本 PDF 和答案 PDF，系统会自动识别目录里的套卷；出题时可直接选择「套题训练 1」这类整套卷。
+                </p>
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  <button
+                    type="button"
+                    onClick={() => bookInputRef.current?.click()}
+                    disabled={bookBusy}
+                    className="flex min-w-0 items-center gap-2 rounded-lg border border-[#bfd8cc] bg-white px-3 py-2 text-left text-[11px] text-[#2f5d50] transition hover:border-[#9fc4b1] disabled:opacity-60"
+                  >
+                    <Upload className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">
+                      {bookFile?.name ?? "选择题本 PDF"}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => answerInputRef.current?.click()}
+                    disabled={bookBusy}
+                    className="flex min-w-0 items-center gap-2 rounded-lg border border-[#bfd8cc] bg-white px-3 py-2 text-left text-[11px] text-[#2f5d50] transition hover:border-[#9fc4b1] disabled:opacity-60"
+                  >
+                    <FileText className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">
+                      {answerFile?.name ?? "选择答案 PDF"}
+                    </span>
+                  </button>
+                </div>
+                <input
+                  ref={bookInputRef}
+                  type="file"
+                  accept=".pdf"
+                  className="hidden"
+                  onChange={(event) =>
+                    setBookFile(event.target.files?.[0] ?? null)
+                  }
+                />
+                <input
+                  ref={answerInputRef}
+                  type="file"
+                  accept=".pdf"
+                  className="hidden"
+                  onChange={(event) =>
+                    setAnswerFile(event.target.files?.[0] ?? null)
+                  }
+                />
+                <button
+                  type="button"
+                  onClick={() => void handlePaperBook()}
+                  disabled={bookBusy || !bookFile || !answerFile}
+                  className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#2f5d50] px-3 py-2 text-[11px] font-medium text-white transition hover:opacity-90 disabled:opacity-50"
+                >
+                  {bookBusy ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Layers3 className="h-3.5 w-3.5" />
+                  )}
+                  {bookBusy ? "上传并识别中…" : "上传题本并自动识别套卷"}
+                </button>
+              </div>
               <input
                 ref={fileInputRef}
                 type="file"
@@ -653,7 +766,11 @@ function MaterialRow({
             <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-muted">
               <span>{kindLabel(material.kind)}</span>
               <span>·</span>
-              <span>{material.chunk_count} 个分块</span>
+              <span>
+                {material.doc_kind === "paper_book"
+                  ? `题本 · 答案 ${material.answer_section_count ?? 0} 段`
+                  : `${material.chunk_count} 个分块`}
+              </span>
               {material.subject && (
                 <>
                   <span>·</span>
@@ -688,7 +805,9 @@ function MaterialRow({
             type="button"
             onClick={onReindex}
             disabled={busy || material.status === "processing"}
-            title="重新索引"
+            title={
+              material.doc_kind === "paper_book" ? "重新识别套卷" : "重新索引"
+            }
             className="flex h-8 w-8 items-center justify-center rounded-lg text-[#8a8475] transition hover:bg-[#f3efe7] disabled:opacity-40"
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -704,7 +823,251 @@ function MaterialRow({
           </button>
         </div>
       </div>
-      {expanded && <MaterialChunks detail={detail} />}
+      {expanded &&
+        (material.doc_kind === "paper_book" ? (
+          <PaperSetsPanel material={material} />
+        ) : (
+          <MaterialChunks detail={detail} />
+        ))}
+    </div>
+  );
+}
+
+
+const PAPER_SET_STATUS: Record<
+  string,
+  { label: string; className: string }
+> = {
+  detected: { label: "待解析", className: "bg-[#f0ebe1] text-[#6b6459]" },
+  extracting: { label: "解析中", className: "bg-[#fff4dd] text-[#8a6a24]" },
+  ready: { label: "已就绪", className: "bg-[#e1efe8] text-[#2f5d50]" },
+  partial: { label: "部分完成", className: "bg-[#fff4dd] text-[#8a6a24]" },
+  failed: { label: "失败", className: "bg-[#fbe9e7] text-[#a33a2a]" },
+};
+
+function PaperSetsPanel({ material }: { material: Material }) {
+  const [sets, setSets] = useState<PaperSet[] | null>(null);
+  const [error, setError] = useState("");
+  const [editing, setEditing] = useState<PaperSet | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchPaperSets(material.id)
+      .then((rows) => {
+        if (!cancelled) setSets(rows);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "加载套卷失败");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [material.id, material.status, material.detection_status]);
+
+  if (error) {
+    return (
+      <div className="border-t border-line bg-[#faf7f1] px-4 py-3 text-[11px] text-red-700">
+        {error}
+      </div>
+    );
+  }
+  if (!sets) {
+    return (
+      <div className="flex items-center gap-2 border-t border-line bg-[#faf7f1] px-4 py-3 text-xs text-muted">
+        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        正在加载套卷…
+      </div>
+    );
+  }
+  return (
+    <div className="border-t border-line bg-[#faf7f1] px-4 py-3">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[10px] text-muted">
+        <span>检测到的套卷</span>
+        <span>
+          {material.answer_status === "parsed"
+            ? `答案 ${material.answer_section_count ?? 0} 段`
+            : "未解析答案"}
+        </span>
+      </div>
+      {sets.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-[#d8d0c4] bg-white/60 px-3 py-4 text-center text-[11px] text-muted">
+          {material.detection_status === "failed"
+            ? material.error || "套卷识别失败。"
+            : material.status === "processing"
+              ? "正在自动识别套卷…"
+              : "没有识别到套卷。"}
+        </div>
+      ) : (
+        <div className="space-y-1.5">
+          {sets.map((item) => {
+            const status =
+              PAPER_SET_STATUS[item.status] ?? PAPER_SET_STATUS.detected;
+            return (
+              <div
+                key={item.id}
+                className="flex flex-wrap items-center gap-2 rounded-lg border border-line bg-white px-3 py-2"
+              >
+                <span className="min-w-0 flex-1 truncate text-[11px] font-medium text-ink">
+                  {item.title}
+                </span>
+                <span className="text-[10px] text-muted">
+                  {item.question_count || item.expected_count || 0} 题
+                </span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[9px] font-medium ${status.className}`}
+                >
+                  {status.label}
+                </span>
+                <Link
+                  href={`/exams?set=${encodeURIComponent(item.id)}`}
+                  className="text-[10px] font-medium text-[#8a6a24] underline-offset-2 hover:underline"
+                >
+                  去出卷
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => setEditing(item)}
+                  className="text-[10px] font-medium text-[#2f5d50] underline-offset-2 hover:underline"
+                >
+                  填写答案
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {editing && (
+        <AnswerEditor
+          paperSet={editing}
+          onClose={() => setEditing(null)}
+          onSaved={(updated) => {
+            setSets((rows) =>
+              (rows ?? []).map((item) =>
+                item.id === updated.id ? updated : item,
+              ),
+            );
+            setEditing(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+
+function AnswerEditor({
+  paperSet,
+  onClose,
+  onSaved,
+}: {
+  paperSet: PaperSet;
+  onClose: () => void;
+  onSaved: (updated: PaperSet) => void;
+}) {
+  const [values, setValues] = useState<Record<string, string>>({
+    ...(paperSet.answers ?? {}),
+  });
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const total = Math.max(
+    paperSet.question_count,
+    paperSet.expected_count,
+    ...Object.keys(values).map(Number).filter((value) => !Number.isNaN(value)),
+    20,
+  );
+
+  const save = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      const updated = await updatePaperSetAnswers(paperSet.id, values);
+      onSaved(updated);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "保存答案失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 p-4"
+    >
+      <div className="w-full max-w-lg rounded-2xl border border-line bg-paper shadow-xl">
+        <div className="flex items-start justify-between gap-3 border-b border-line px-4 py-3">
+          <div>
+            <div className="text-sm font-semibold">手动填写答案</div>
+            <div className="mt-0.5 text-[10px] text-muted">
+              {paperSet.title} · 填 A/B/C/D，多选可填多个字母
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭"
+            className="rounded-lg border border-line p-1.5 text-muted transition hover:bg-[#f3efe7]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+        <div className="max-h-[62vh] overflow-y-auto px-4 py-3">
+          <p className="mb-3 text-[10px] leading-4 text-muted">
+            保存后会立即更新这套卷的答案和已有题目；已生成的试卷下次作答按新答案判分。
+          </p>
+          {error && (
+            <div className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-[11px] text-red-700">
+              {error}
+            </div>
+          )}
+          <div className="grid gap-2 sm:grid-cols-2">
+            {Array.from({ length: total }, (_, index) => String(index + 1)).map(
+              (number) => (
+                <label key={number} className="flex items-center gap-2">
+                  <span className="w-12 shrink-0 text-right text-[11px] text-muted">
+                    第 {number} 题
+                  </span>
+                  <input
+                    value={values[number] ?? ""}
+                    onChange={(event) =>
+                      setValues({
+                        ...values,
+                        [number]: event.target.value
+                          .toUpperCase()
+                          .replace(/[^A-D]/g, "")
+                          .slice(0, 4),
+                      })
+                    }
+                    placeholder="A"
+                    className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-white px-2 text-center text-xs uppercase outline-none focus:border-[#cfc4b5]"
+                  />
+                </label>
+              ),
+            )}
+          </div>
+        </div>
+        <div className="flex justify-end gap-2 border-t border-line px-4 py-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-line bg-white px-3 py-2 text-[11px] text-ink"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={() => void save()}
+            disabled={saving}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-ink px-4 py-2 text-[11px] font-medium text-white disabled:opacity-60"
+          >
+            {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {saving ? "保存中" : "保存答案"}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

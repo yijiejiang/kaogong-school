@@ -131,6 +131,40 @@ export type Material = {
   source_url: string;
   size_bytes: number;
   embedding_model: string;
+  doc_kind?: string;
+  answer_filename?: string;
+  answer_status?: string;
+  answer_section_count?: number;
+  detection_status?: string;
+  pdf_page_count?: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type PaperSetStatus =
+  | "detected"
+  | "extracting"
+  | "ready"
+  | "partial"
+  | "failed";
+
+export type PaperSet = {
+  id: string;
+  material_id: string;
+  material_title?: string;
+  title: string;
+  order_index: number;
+  printed_start_page: number;
+  start_page: number;
+  end_page: number;
+  expected_count: number;
+  question_count: number;
+  answer_count: number;
+  status: PaperSetStatus;
+  exam_id: string;
+  duration_minutes: number;
+  error: string;
+  answers?: Record<string, string>;
   created_at: string;
   updated_at: string;
 };
@@ -458,7 +492,9 @@ export type BankQuestion = {
   material_id: string;
   image_url?: string;
   page_image_url?: string;
+  material_images?: string[];
   source_page?: number;
+  question_no?: number;
   crop_bbox?: number[];
   tags: string[];
   created_at: string;
@@ -513,6 +549,8 @@ export type ExamQuestion = {
   knowledge_point_id: string;
   knowledge_point_name: string;
   image_url?: string;
+  material_images?: string[];
+  question_no?: number;
 };
 
 export type ExamTake = ExamSummary & {
@@ -569,6 +607,8 @@ export type QuestionFeedback = {
   max_score: number;
   explanation: string;
   image_url?: string;
+  material_images?: string[];
+  question_no?: number;
   knowledge_point_id: string;
   knowledge_point_name: string;
   rubric: RubricPoint[];

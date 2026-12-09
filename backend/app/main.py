@@ -20,6 +20,7 @@ from app.api import (
     materials,
     notifications,
     paper_grading,
+    paper_sets,
     plan,
     questions,
     settings,
@@ -103,6 +104,7 @@ app.include_router(materials.router)
 app.include_router(knowledge.router)
 app.include_router(questions.router)
 app.include_router(paper_grading.router)
+app.include_router(paper_sets.router)
 app.include_router(asr.router)
 app.include_router(exams.router)
 app.include_router(analytics.router)

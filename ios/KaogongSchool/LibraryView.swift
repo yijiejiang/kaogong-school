@@ -7,6 +7,7 @@ struct LibraryView: View {
     @State private var loading = true
     @State private var error: String?
     @State private var showImporter = false
+    @State private var showPaperBookUpload = false
     @State private var showURLAlert = false
     @State private var urlText = ""
     @State private var busy = false
@@ -89,6 +90,11 @@ struct LibraryView: View {
                         Label("上传文件", systemImage: "square.and.arrow.up")
                     }
                     Button {
+                        showPaperBookUpload = true
+                    } label: {
+                        Label("上传题本套卷", systemImage: "books.vertical")
+                    }
+                    Button {
                         urlText = ""
                         showURLAlert = true
                     } label: {
@@ -132,6 +138,13 @@ struct LibraryView: View {
             }
         } message: {
             Text("只支持公网 http/https 地址。")
+        }
+        .sheet(isPresented: $showPaperBookUpload) {
+            PaperBookUploadView { material in
+                materials.insert(material, at: 0)
+                showPaperBookUpload = false
+                Task { await waitForReady(material.id) }
+            }
         }
         .task { await load() }
         .refreshable { await load() }
@@ -234,7 +247,11 @@ struct LibraryView: View {
             HStack(spacing: 6) {
                 Text(kindLabel(material.kind))
                 Text("·")
-                Text("\(material.chunkCount) 个分块")
+                if material.docKind == "paper_book" {
+                    Text("题本 · 答案 \(material.answerSectionCount ?? 0) 段")
+                } else {
+                    Text("\(material.chunkCount) 个分块")
+                }
                 if !material.subject.isEmpty || !material.module.isEmpty {
                     Text("·")
                     Text([material.subject, material.module]
@@ -356,6 +373,122 @@ struct LibraryView: View {
     }
 }
 
+private struct PaperBookUploadView: View {
+    @Environment(\.dismiss) private var dismiss
+    let onUploaded: (MaterialItem) -> Void
+
+    @State private var bookURL: URL?
+    @State private var answerURL: URL?
+    @State private var showBookPicker = false
+    @State private var showAnswerPicker = false
+    @State private var busy = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("题本 PDF") {
+                    Button {
+                        showBookPicker = true
+                    } label: {
+                        Label(
+                            bookURL?.lastPathComponent ?? "选择题本 PDF",
+                            systemImage: "doc.text"
+                        )
+                        .lineLimit(1)
+                    }
+                }
+                Section("答案 PDF") {
+                    Button {
+                        showAnswerPicker = true
+                    } label: {
+                        Label(
+                            answerURL?.lastPathComponent ?? "选择答案 PDF",
+                            systemImage: "checklist"
+                        )
+                        .lineLimit(1)
+                    }
+                }
+                Section {
+                    Text("上传后会自动解析答案、读目录识别套卷；出题时可直接选某一套。")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                }
+                if let error {
+                    Section {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("上传题本套卷")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        Task { await upload() }
+                    } label: {
+                        if busy { ProgressView() } else { Text("上传") }
+                    }
+                    .disabled(busy || bookURL == nil || answerURL == nil)
+                }
+            }
+            .fileImporter(
+                isPresented: $showBookPicker,
+                allowedContentTypes: [.pdf],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result { bookURL = urls.first }
+            }
+            .fileImporter(
+                isPresented: $showAnswerPicker,
+                allowedContentTypes: [.pdf],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result { answerURL = urls.first }
+            }
+        }
+    }
+
+    private func upload() async {
+        guard let bookURL, let answerURL else { return }
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            let book = try read(bookURL)
+            let answer = try read(answerURL)
+            let material = try await APIClient.shared.uploadMaterial(
+                data: book.data,
+                filename: book.name,
+                mimeType: book.mime,
+                answerData: answer.data,
+                answerFilename: answer.name,
+                answerMimeType: answer.mime,
+                extractQuestions: false
+            )
+            onUploaded(material)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func read(_ url: URL) throws -> (data: Data, name: String, mime: String) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let data = try Data(contentsOf: url)
+        let name = url.lastPathComponent
+        let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+            ?? "application/pdf"
+        return (data, name, mime)
+    }
+}
+
 private struct MaterialDetailView: View {
     let materialId: String
 
@@ -366,6 +499,8 @@ private struct MaterialDetailView: View {
     @State private var busy = false
     @State private var showDelete = false
     @State private var selectedChunk: MaterialChunk?
+    @State private var sets: [PaperSetModel] = []
+    @State private var editingSet: PaperSetModel?
 
     var body: some View {
         Group {
@@ -384,6 +519,16 @@ private struct MaterialDetailView: View {
                             LabeledContent("模块", value: detail.material.module)
                         }
                         LabeledContent("分块", value: "\(detail.material.chunkCount)")
+                        if detail.material.docKind == "paper_book" {
+                            LabeledContent(
+                                "答案",
+                                value: paperAnswerLabel(detail.material)
+                            )
+                            LabeledContent(
+                                "PDF 页数",
+                                value: "\(detail.material.pdfPageCount ?? 0)"
+                            )
+                        }
                         if let model = detail.material.embeddingModel, !model.isEmpty {
                             LabeledContent("向量模型", value: model)
                         }
@@ -401,7 +546,12 @@ private struct MaterialDetailView: View {
                         Button {
                             Task { await reindex() }
                         } label: {
-                            Label("重新索引", systemImage: "arrow.clockwise")
+                            Label(
+                                detail.material.docKind == "paper_book"
+                                    ? "重新识别套卷"
+                                    : "重新索引",
+                                systemImage: "arrow.clockwise"
+                            )
                         }
                         .disabled(busy)
                         Button(role: .destructive) {
@@ -410,6 +560,43 @@ private struct MaterialDetailView: View {
                             Label("删除资料", systemImage: "trash")
                         }
                         .disabled(busy)
+                    }
+
+                    if detail.material.docKind == "paper_book" {
+                        Section("套卷") {
+                            if sets.isEmpty {
+                                Text("正在识别套卷，或没有识别到套卷。")
+                                    .font(.caption)
+                                    .foregroundStyle(Theme.muted)
+                            } else {
+                                ForEach(sets) { item in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack {
+                                            Text(item.title)
+                                                .font(.subheadline.bold())
+                                            Spacer()
+                                            Text(paperSetStatusLabel(item.status))
+                                                .font(.caption2.bold())
+                                                .foregroundStyle(
+                                                    item.status == "ready"
+                                                        ? Theme.accent
+                                                        : Theme.muted
+                                                )
+                                        }
+                                        Text(
+                                            "第 \(item.startPage)–\(item.endPage) 页 · \(item.questionCount)/\(item.expectedCount) 题 · 答案 \(item.answerCount)"
+                                        )
+                                        .font(.caption2)
+                                        .foregroundStyle(Theme.muted)
+                                        Button("填写答案") {
+                                            editingSet = item
+                                        }
+                                        .font(.caption)
+                                    }
+                                    .padding(.vertical, 2)
+                                }
+                            }
+                        }
                     }
 
                     Section("分块内容") {
@@ -441,8 +628,14 @@ private struct MaterialDetailView: View {
         .background(Theme.background.ignoresSafeArea())
         .navigationTitle(detail?.material.title ?? "资料详情")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await load() }
-        .refreshable { await load() }
+        .task {
+            await load()
+            await loadSets()
+        }
+        .refreshable {
+            await load()
+            await loadSets()
+        }
         .confirmationDialog(
             "删除这份资料？",
             isPresented: $showDelete,
@@ -460,6 +653,46 @@ private struct MaterialDetailView: View {
                 chunk: chunk,
                 material: detail?.material
             )
+        }
+        .sheet(item: $editingSet) { item in
+            PaperSetAnswersSheet(paperSet: item) { updated in
+                if let index = sets.firstIndex(where: { $0.id == updated.id }) {
+                    sets[index] = updated
+                }
+                editingSet = nil
+            }
+        }
+    }
+
+    private func loadSets() async {
+        guard detail?.material.docKind == "paper_book" else { return }
+        do {
+            sets = try await APIClient.shared.paperSets(materialId: materialId)
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func paperAnswerLabel(_ material: MaterialItem) -> String {
+        switch material.answerStatus {
+        case "parsed":
+            return "已解析 \(material.answerSectionCount ?? 0) 段"
+        case "pending":
+            return "解析中"
+        case "failed":
+            return "解析失败，可手动填写"
+        default:
+            return "未上传"
+        }
+    }
+
+    private func paperSetStatusLabel(_ status: String) -> String {
+        switch status {
+        case "ready": return "已就绪"
+        case "partial": return "部分完成"
+        case "extracting": return "解析中"
+        case "failed": return "失败"
+        default: return "待解析"
         }
     }
 
@@ -801,6 +1034,113 @@ private func chunkTimeLabel(_ start: Double, _ end: Double?) -> String {
         return "\(format(start))–\(format(end))"
     }
     return format(start)
+}
+
+private struct PaperSetAnswersSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let paperSet: PaperSetModel
+    let onSaved: (PaperSetModel) -> Void
+
+    @State private var values: [String: String]
+    @State private var busy = false
+    @State private var error: String?
+
+    init(
+        paperSet: PaperSetModel,
+        onSaved: @escaping (PaperSetModel) -> Void
+    ) {
+        self.paperSet = paperSet
+        self.onSaved = onSaved
+        _values = State(initialValue: paperSet.answers ?? [:])
+    }
+
+    private var total: Int {
+        max(
+            paperSet.questionCount,
+            paperSet.expectedCount,
+            (values.keys.compactMap(Int.init).max() ?? 0),
+            20
+        )
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("填 A/B/C/D，多选可填多个字母。保存后更新这套卷和已有题目。")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                }
+                Section(paperSet.title) {
+                    ForEach(1...total, id: \.self) { number in
+                        HStack {
+                            Text("第 \(number) 题")
+                                .font(.caption)
+                                .foregroundStyle(Theme.muted)
+                                .frame(width: 64, alignment: .trailing)
+                            TextField(
+                                "A",
+                                text: binding(number)
+                            )
+                            .multilineTextAlignment(.center)
+                            .textInputAutocapitalization(.characters)
+                            .autocorrectionDisabled()
+                        }
+                    }
+                }
+                if let error {
+                    Section {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .navigationTitle("填写答案")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        Task { await save() }
+                    } label: {
+                        if busy { ProgressView() } else { Text("保存") }
+                    }
+                    .disabled(busy)
+                }
+            }
+        }
+    }
+
+    private func binding(_ number: Int) -> Binding<String> {
+        Binding(
+            get: { values[String(number)] ?? "" },
+            set: { newValue in
+                let cleaned = String(
+                    newValue.uppercased().filter { "ABCD".contains($0) }.prefix(4)
+                )
+                values[String(number)] = cleaned
+            }
+        )
+    }
+
+    private func save() async {
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            let updated = try await APIClient.shared.updatePaperSetAnswers(
+                id: paperSet.id,
+                answers: values.filter { !$0.value.isEmpty }
+            )
+            onSaved(updated)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
 }
 
 private struct ChunkDetailSheet: View {

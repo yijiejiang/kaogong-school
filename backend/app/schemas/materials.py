@@ -18,6 +18,12 @@ class MaterialOut(BaseModel):
     source_url: str = ""
     size_bytes: int = 0
     embedding_model: str = ""
+    doc_kind: str = ""
+    answer_filename: str = ""
+    answer_status: str = ""
+    answer_section_count: int = 0
+    detection_status: str = ""
+    pdf_page_count: int = 0
     created_at: datetime
     updated_at: datetime
 

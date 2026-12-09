@@ -25,6 +25,7 @@ from app.db.models import (
 from app.schemas.settings import LlmSettings
 from app.services.llm import normalize_model, role_model_config
 from app.services.llm_json import extract_json as _extract_json
+from app.services.question_assets import material_images
 from app.services.question_validation import is_usable_answer
 from app.services.settings_service import load_llm_settings
 from app.services.skill_matching import load_skill_index, match_skills
@@ -540,6 +541,8 @@ async def grade_attempt(
                 if question.image_path
                 else ""
             ),
+            "material_images": material_images(question),
+            "question_no": question.question_no,
             "knowledge_point_id": question.knowledge_point_id,
             "knowledge_point_name": question.knowledge_point_name,
             "rubric": rubric,

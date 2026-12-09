@@ -367,6 +367,11 @@ function FeedbackCard({
               {feedback.knowledge_point_name}
             </span>
           )}
+          {feedback.question_no ? (
+            <span className="rounded-full bg-[#f1ece2] px-2 py-0.5 text-[10px]">
+              原题 {feedback.question_no}
+            </span>
+          ) : null}
         </div>
         <div className="flex items-center gap-2">
           <span
@@ -389,6 +394,21 @@ function FeedbackCard({
           </span>
         </div>
       </div>
+
+      {feedback.material_images?.length ? (
+        <div className="mt-3 space-y-2">
+          {feedback.material_images.map((url) => (
+            /* eslint-disable-next-line @next/next/no-img-element */
+            <img
+              key={url}
+              src={`${API_BASE}${url}`}
+              alt="题目材料"
+              loading="lazy"
+              className="max-h-[70vh] w-full rounded-xl border border-line bg-white object-contain"
+            />
+          ))}
+        </div>
+      ) : null}
 
       <p className="mt-3 whitespace-pre-wrap text-sm leading-7 text-ink">
         {feedback.stem}

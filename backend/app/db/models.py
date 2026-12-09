@@ -1,6 +1,15 @@
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -40,7 +49,58 @@ class Material(Base):
     chunk_count: Mapped[int] = mapped_column(Integer, default=0)
     # 这份资料入库时是否抽题目。解析篇、纯讲义这类可以关掉
     extract_questions: Mapped[bool] = mapped_column(Boolean, default=True)
+    # paper_book：题本 + 答案解析，跳过普通文本入库，按套卷处理
+    doc_kind: Mapped[str] = mapped_column(String(16), default="")
+    answer_file_path: Mapped[str] = mapped_column(String(512), default="")
+    answer_filename: Mapped[str] = mapped_column(String(255), default="")
+    # {章节标题: {题号: 选项}}
+    answer_map_json: Mapped[str] = mapped_column(Text, default="")
+    answer_section_count: Mapped[int] = mapped_column(Integer, default=0)
+    answer_status: Mapped[str] = mapped_column(String(16), default="")
+    toc_json: Mapped[str] = mapped_column(Text, default="")
+    page_offset: Mapped[int] = mapped_column(Integer, default=0)
+    pdf_page_count: Mapped[int] = mapped_column(Integer, default=0)
+    detection_status: Mapped[str] = mapped_column(String(16), default="")
+    detection_error: Mapped[str] = mapped_column(Text, default="")
     embedding_model: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class PaperSet(Base):
+    """题本里自动识别出的一套卷（套题训练/模拟卷/考点刷题等）。"""
+
+    __tablename__ = "paper_sets"
+    __table_args__ = (
+        UniqueConstraint(
+            "material_id", "order_index", name="uq_paper_sets_material_order"
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    material_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("materials.id", ondelete="CASCADE"), index=True
+    )
+    title: Mapped[str] = mapped_column(String(255), default="")
+    order_index: Mapped[int] = mapped_column(Integer, default=0)
+    printed_start_page: Mapped[int] = mapped_column(Integer, default=0)
+    start_page: Mapped[int] = mapped_column(Integer, default=0)
+    end_page: Mapped[int] = mapped_column(Integer, default=0)
+    expected_count: Mapped[int] = mapped_column(Integer, default=0)
+    question_count: Mapped[int] = mapped_column(Integer, default=0)
+    answer_count: Mapped[int] = mapped_column(Integer, default=0)
+    answer_json: Mapped[str] = mapped_column(Text, default="")
+    # detected|extracting|ready|partial|failed
+    status: Mapped[str] = mapped_column(String(16), default="detected", index=True)
+    exam_id: Mapped[str] = mapped_column(String(36), default="")
+    duration_minutes: Mapped[int] = mapped_column(Integer, default=30)
+    model: Mapped[str] = mapped_column(String(128), default="")
+    raw_json: Mapped[str] = mapped_column(Text, default="")
+    error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow
     )
@@ -250,6 +310,11 @@ class Question(Base):
     # 题干指纹，用来跨资料/纸卷去重
     content_hash: Mapped[str] = mapped_column(String(64), default="", index=True)
     paper_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    # 套卷题：所属套卷、套内题号、材料分组和材料页图
+    paper_set_id: Mapped[str] = mapped_column(String(36), default="", index=True)
+    question_no: Mapped[int] = mapped_column(Integer, default=0)
+    material_group: Mapped[int] = mapped_column(Integer, default=0)
+    material_images_json: Mapped[str] = mapped_column(Text, default="[]")
     quality_status: Mapped[str] = mapped_column(String(16), default="approved")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow

@@ -26,6 +26,7 @@ import type {
   NotificationList,
   PaperDetail,
   PaperQuestion,
+  PaperSet,
   PaperSummary,
   PlanTask,
   SearchResponse,
@@ -176,7 +177,7 @@ export async function fetchMaterial(id: string): Promise<MaterialDetail> {
 
 export async function uploadMaterial(
   file: File,
-  options?: { extractQuestions?: boolean },
+  options?: { extractQuestions?: boolean; answerFile?: File | null },
 ): Promise<Material> {
   const form = new FormData();
   form.append("file", file);
@@ -184,6 +185,9 @@ export async function uploadMaterial(
     "extract_questions",
     options?.extractQuestions === false ? "false" : "true",
   );
+  if (options?.answerFile) {
+    form.append("answer_file", options.answerFile);
+  }
   const response = await fetch(`${API_BASE}/api/materials/upload`, {
     method: "POST",
     body: form,
@@ -542,6 +546,65 @@ export async function fetchExtractJob(jobId: string): Promise<ExtractJob> {
 
 export async function fetchExam(id: string): Promise<ExamTake> {
   return request(`/api/exams/${encodeURIComponent(id)}`);
+}
+
+export type PaperSetJob = {
+  id: string;
+  type: string;
+  status: string;
+  progress: number;
+  message: string;
+  error: string;
+};
+
+export async function fetchPaperSets(materialId?: string): Promise<PaperSet[]> {
+  const params = new URLSearchParams();
+  if (materialId) params.set("material_id", materialId);
+  const suffix = params.toString() ? `?${params.toString()}` : "";
+  return request(`/api/paper-sets${suffix}`);
+}
+
+export async function fetchPaperSet(id: string): Promise<PaperSet> {
+  return request(`/api/paper-sets/${encodeURIComponent(id)}`);
+}
+
+export async function extractPaperSet(id: string): Promise<PaperSetJob> {
+  return request(`/api/paper-sets/${encodeURIComponent(id)}/extract`, {
+    method: "POST",
+  });
+}
+
+export async function updatePaperSetAnswers(
+  id: string,
+  answers: Record<string, string>,
+): Promise<PaperSet> {
+  return request(`/api/paper-sets/${encodeURIComponent(id)}/answers`, {
+    method: "PUT",
+    body: JSON.stringify({ answers }),
+  });
+}
+
+export async function fetchJob(id: string): Promise<PaperSetJob> {
+  return request(`/api/jobs/${encodeURIComponent(id)}`);
+}
+
+export async function generateExamFromSet(
+  setId: string,
+  durationMinutes?: number,
+): Promise<ExamSummary> {
+  return request("/api/exams/from-set", {
+    method: "POST",
+    body: JSON.stringify({
+      set_id: setId,
+      duration_minutes: durationMinutes,
+    }),
+  });
+}
+
+export async function deleteExam(id: string): Promise<{ ok: boolean }> {
+  return request(`/api/exams/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
 }
 
 export async function startAttempt(

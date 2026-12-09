@@ -68,11 +68,11 @@ export default function ExamPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [timeUp, setTimeUp] = useState(false);
 
   const answersRef = useRef<Record<string, unknown>>({});
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const submittedRef = useRef(false);
-  const autoSubmittedRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -119,9 +119,9 @@ export default function ExamPage() {
   );
 
   const handleSubmit = useCallback(
-    async (auto = false) => {
+    async () => {
       if (!attemptId || submittedRef.current) return;
-      if (!auto && !window.confirm("确定交卷吗？交卷后不能修改答案。")) {
+      if (!window.confirm("确定交卷吗？交卷后不能修改答案。")) {
         return;
       }
       submittedRef.current = true;
@@ -153,18 +153,15 @@ export default function ExamPage() {
       setRemaining((previous) => {
         if (previous <= 1) {
           clearInterval(timer);
-          if (!autoSubmittedRef.current) {
-            autoSubmittedRef.current = true;
-            setNotice("时间到，正在自动交卷…");
-            void handleSubmit(true);
-          }
+          setTimeUp(true);
+          setNotice("考试时间已到，请检查后手动交卷；交卷后才会批改。");
           return 0;
         }
         return previous - 1;
       });
     }, 1000);
     return () => clearInterval(timer);
-  }, [attemptId, handleSubmit, loading, submitting]);
+  }, [attemptId, loading, submitting]);
 
   const updateAnswer = useCallback(
     (questionId: string, value: unknown) => {
@@ -260,6 +257,7 @@ export default function ExamPage() {
                 remaining <= 300
                   ? "border-red-200 bg-red-50 text-red-700"
                   : "border-line bg-paper text-ink",
+                timeUp && "border-red-300 bg-red-100",
               )}
             >
               <Clock3 className="h-4 w-4" />
@@ -303,11 +301,30 @@ export default function ExamPage() {
                   <span className="rounded-full bg-[#e6edf5] px-2 py-0.5 text-[10px] text-[#3f5f7f]">
                     {currentQuestion.knowledge_point_name || "资料分析"}
                   </span>
+                  {currentQuestion.question_no ? (
+                    <span className="rounded-full bg-[#f1ece2] px-2 py-0.5 text-[10px]">
+                      原题 {currentQuestion.question_no}
+                    </span>
+                  ) : null}
                 </div>
                 <span className="text-[10px] text-muted">
                   本题 {currentQuestion.score} 分
                 </span>
               </div>
+
+              {currentQuestion.material_images?.length ? (
+                <div className="mt-4 space-y-2">
+                  {currentQuestion.material_images.map((url) => (
+                    /* eslint-disable-next-line @next/next/no-img-element */
+                    <img
+                      key={url}
+                      src={`${API_BASE}${url}`}
+                      alt="题目材料"
+                      className="max-h-[70vh] w-full rounded-xl border border-line bg-white object-contain"
+                    />
+                  ))}
+                </div>
+              ) : null}
 
               <h1 className="mt-5 whitespace-pre-wrap text-base font-medium leading-7 text-ink">
                 {currentQuestion.stem}
@@ -478,7 +495,7 @@ export default function ExamPage() {
               交卷并看报告
             </button>
             <p className="mt-2 text-center text-[10px] leading-4 text-muted">
-              答案会自动保存；时间到会自动交卷。
+              答案会自动保存；时间到后请手动交卷，交卷后才会批改。
             </p>
           </div>
 

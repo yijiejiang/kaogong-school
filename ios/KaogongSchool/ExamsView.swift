@@ -12,6 +12,19 @@ struct ExamsView: View {
     @State private var error: String?
     @State private var showGenerate = false
     @State private var path: [ExamRoute] = []
+    @State private var examFilter = "all"
+    @State private var pendingDeleteExam: ExamSummary?
+
+    private var visibleExams: [ExamSummary] {
+        switch examFilter {
+        case "set":
+            return exams.filter { $0.source == "paper_set" }
+        case "normal":
+            return exams.filter { $0.source != "paper_set" }
+        default:
+            return exams
+        }
+    }
 
     private var graded: [AttemptSummary] {
         attempts.filter { $0.status == "graded" }
@@ -83,16 +96,29 @@ struct ExamsView: View {
                 }
 
                 Section("最近试卷") {
+                    Picker("筛选", selection: $examFilter) {
+                        Text("全部").tag("all")
+                        Text("套卷").tag("set")
+                        Text("普通").tag("normal")
+                    }
+                    .pickerStyle(.segmented)
                     if loading {
                         ProgressView("正在加载试卷…")
-                    } else if exams.isEmpty {
+                    } else if visibleExams.isEmpty {
                         Text("还没有试卷。点右上角生成一套，或在对话里让出卷老师出卷。")
                             .font(.caption)
                             .foregroundStyle(Theme.muted)
                     } else {
-                        ForEach(exams) { exam in
+                        ForEach(visibleExams) { exam in
                             NavigationLink(value: ExamRoute.take(exam.id)) {
                                 examRow(exam)
+                            }
+                            .swipeActions {
+                                Button(role: .destructive) {
+                                    pendingDeleteExam = exam
+                                } label: {
+                                    Label("删除", systemImage: "trash")
+                                }
                             }
                         }
                     }
@@ -125,6 +151,22 @@ struct ExamsView: View {
                     showGenerate = false
                     path.append(.take(exam.id))
                 }
+            }
+            .confirmationDialog(
+                "删除这份试卷？",
+                isPresented: Binding(
+                    get: { pendingDeleteExam != nil },
+                    set: { if !$0 { pendingDeleteExam = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: pendingDeleteExam
+            ) { exam in
+                Button("删除", role: .destructive) {
+                    Task { await deleteExam(exam) }
+                }
+                Button("取消", role: .cancel) { pendingDeleteExam = nil }
+            } message: { _ in
+                Text("相关作答记录会一起删除，无法恢复。")
             }
             .task { await load() }
             .refreshable { await load() }
@@ -169,6 +211,15 @@ struct ExamsView: View {
             Text(exam.title)
                 .font(.subheadline.bold())
             HStack(spacing: 6) {
+                if exam.source == "paper_set" {
+                    Text("套卷")
+                        .font(.caption2.bold())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Theme.accentSoft)
+                        .foregroundStyle(Theme.accent)
+                        .clipShape(Capsule())
+                }
                 Text("\(exam.questionCount) 题")
                 Text("·")
                 Text("\(exam.durationMinutes) 分钟")
@@ -181,6 +232,18 @@ struct ExamsView: View {
             .foregroundStyle(Theme.muted)
         }
         .padding(.vertical, 2)
+    }
+
+    private func deleteExam(_ exam: ExamSummary) async {
+        do {
+            try await APIClient.shared.deleteExam(id: exam.id)
+            exams.removeAll { $0.id == exam.id }
+            attempts.removeAll { $0.examId == exam.id }
+            pendingDeleteExam = nil
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     private func attemptRow(_ attempt: AttemptSummary) -> some View {
@@ -236,6 +299,7 @@ private struct GenerateExamSheet: View {
     @Environment(\.dismiss) private var dismiss
     let onCreate: (ExamSummary) -> Void
 
+    @State private var mode = "custom"
     @State private var subject = "行测"
     @State private var module = "资料分析"
     @State private var count = 10
@@ -244,61 +308,166 @@ private struct GenerateExamSheet: View {
     @State private var aiCount = 0
     @State private var busy = false
     @State private var error: String?
+    @State private var sets: [PaperSetModel] = []
+    @State private var selectedSetId = ""
+    @State private var setMessage = ""
 
     private let modules: [String: [String]] = [
         "行测": ["资料分析", "言语理解与表达", "数量关系", "判断推理", "常识判断"],
         "申论": ["归纳概括", "综合分析", "提出对策", "贯彻执行", "文章写作"],
     ]
 
+    private var selectedSet: PaperSetModel? {
+        sets.first { $0.id == selectedSetId }
+    }
+
     var body: some View {
         NavigationStack {
             Form {
-                Picker("科目", selection: $subject) {
-                    Text("行测").tag("行测")
-                    Text("申论").tag("申论")
+                Section {
+                    Picker("方式", selection: $mode) {
+                        Text("按条件").tag("custom")
+                        Text("按套卷").tag("set")
+                    }
+                    .pickerStyle(.segmented)
                 }
-                .onChange(of: subject) {
-                    module = modules[subject]?.first ?? "资料分析"
-                }
-                Picker("模块", selection: $module) {
-                    ForEach(modules[subject] ?? [], id: \.self) { item in
-                        Text(item).tag(item)
+
+                if mode == "custom" {
+                    Section {
+                        Picker("科目", selection: $subject) {
+                            Text("行测").tag("行测")
+                            Text("申论").tag("申论")
+                        }
+                        .onChange(of: subject) {
+                            module = modules[subject]?.first ?? "资料分析"
+                        }
+                        Picker("模块", selection: $module) {
+                            ForEach(modules[subject] ?? [], id: \.self) { item in
+                                Text(item).tag(item)
+                            }
+                        }
+                        Stepper("题量：\(count)", value: $count, in: 1...60)
+                        Stepper("限时：\(minutes) 分钟", value: $minutes, in: 5...180, step: 5)
+                        Picker("难度", selection: $difficulty) {
+                            Text("简单").tag("easy")
+                            Text("中等").tag("medium")
+                            Text("困难").tag("hard")
+                            Text("混合").tag("mixed")
+                        }
+                        Stepper(
+                            "AI 网上选题：\(aiCount)",
+                            value: $aiCount,
+                            in: 0...min(10, count)
+                        )
+                    }
+                } else {
+                    Section("套卷") {
+                        if sets.isEmpty {
+                            Text("还没有识别到套卷。先在资料库上传题本 + 答案 PDF。")
+                                .font(.caption)
+                                .foregroundStyle(Theme.muted)
+                        } else {
+                            Picker("选择套卷", selection: $selectedSetId) {
+                                ForEach(sets) { item in
+                                    Text(
+                                        "\(item.materialTitle ?? "资料") · \(item.title)（\(item.questionCount)/\(item.expectedCount) 题）"
+                                    )
+                                    .tag(item.id)
+                                }
+                            }
+                            if let set = selectedSet {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(
+                                        "第 \(set.startPage)–\(set.endPage) 页 · 答案 \(set.answerCount) 个"
+                                    )
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.muted)
+                                    Text(setStatusLabel(set.status))
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(
+                                            set.status == "ready" ? Theme.accent : Theme.muted
+                                        )
+                                    if !set.error.isEmpty {
+                                        Text(set.error)
+                                            .font(.caption2)
+                                            .foregroundStyle(.red)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
-                Stepper("题量：\(count)", value: $count, in: 1...60)
-                Stepper("限时：\(minutes) 分钟", value: $minutes, in: 5...180, step: 5)
-                Picker("难度", selection: $difficulty) {
-                    Text("简单").tag("easy")
-                    Text("中等").tag("medium")
-                    Text("困难").tag("hard")
-                    Text("混合").tag("mixed")
-                }
-                Stepper(
-                    "AI 网上选题：\(aiCount)",
-                    value: $aiCount,
-                    in: 0...min(10, count)
-                )
+
                 if let error {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.red)
+                    Section {
+                        Text(error)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+                if !setMessage.isEmpty {
+                    Section {
+                        Text(setMessage)
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                    }
                 }
             }
             .navigationTitle("生成试卷")
             .navigationBarTitleDisplayMode(.inline)
+            .task { await loadSets() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button {
-                        Task { await create() }
+                        if mode == "custom" {
+                            Task { await create() }
+                        } else {
+                            Task { await createSet() }
+                        }
                     } label: {
-                        if busy { ProgressView() } else { Text("生成") }
+                        if busy {
+                            ProgressView()
+                        } else {
+                            Text(
+                                mode == "set" &&
+                                    selectedSet?.status != "ready" &&
+                                    selectedSet?.status != "partial"
+                                    ? "解析并生成"
+                                    : "生成"
+                            )
+                        }
                     }
-                    .disabled(busy)
+                    .disabled(
+                        busy ||
+                            (mode == "set" && selectedSetId.isEmpty)
+                    )
                 }
             }
+        }
+    }
+
+    private func loadSets() async {
+        guard sets.isEmpty else { return }
+        do {
+            sets = try await APIClient.shared.paperSets()
+            if selectedSetId.isEmpty {
+                selectedSetId = sets.first?.id ?? ""
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func setStatusLabel(_ status: String) -> String {
+        switch status {
+        case "ready": return "已就绪"
+        case "partial": return "部分完成"
+        case "extracting": return "解析中"
+        case "failed": return "失败"
+        default: return "待解析"
         }
     }
 
@@ -323,6 +492,68 @@ private struct GenerateExamSheet: View {
             self.error = error.localizedDescription
         }
         busy = false
+    }
+
+    private func createSet() async {
+        guard let initial = selectedSet else { return }
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            var current = initial
+            if current.status != "ready" && current.status != "partial" {
+                let job = try await APIClient.shared.extractPaperSet(id: current.id)
+                var finished = false
+                for _ in 0..<150 {
+                    try? await Task.sleep(for: .seconds(2))
+                    let status = try await APIClient.shared.job(id: job.id)
+                    setMessage = status.message
+                    if status.status == "done" {
+                        finished = true
+                        break
+                    }
+                    if status.status == "failed" {
+                        throw NSError(
+                            domain: "PaperSet",
+                            code: 1,
+                            userInfo: [
+                                NSLocalizedDescriptionKey:
+                                    status.error.isEmpty
+                                        ? "套卷解析失败"
+                                        : status.error,
+                            ]
+                        )
+                    }
+                }
+                if !finished {
+                    throw NSError(
+                        domain: "PaperSet",
+                        code: 2,
+                        userInfo: [NSLocalizedDescriptionKey: "套卷解析超时"]
+                    )
+                }
+                current = try await APIClient.shared.paperSet(id: current.id)
+                if let index = sets.firstIndex(where: { $0.id == current.id }) {
+                    sets[index] = current
+                }
+            }
+            if current.status == "failed" {
+                throw NSError(
+                    domain: "PaperSet",
+                    code: 3,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            current.error.isEmpty
+                                ? "套卷解析失败"
+                                : current.error,
+                    ]
+                )
+            }
+            let exam = try await APIClient.shared.examFromSet(setId: current.id)
+            onCreate(exam)
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }
 
@@ -485,6 +716,11 @@ private struct ExamPlayerView: View {
                 Text("已答 \(answeredCount) / \(attempt.exam.questions.count) 题")
                     .font(.caption2)
                     .foregroundStyle(Theme.muted)
+                if remaining == 0 {
+                    Text("时间到，请手动交卷")
+                        .font(.caption2.bold())
+                        .foregroundStyle(.red)
+                }
             }
             Spacer()
             Button {
@@ -573,7 +809,6 @@ private struct ExamPlayerView: View {
                     if Task.isCancelled { break }
                     remaining = max(0, remaining - 1)
                     if remaining == 0 {
-                        await submit(auto: true)
                         break
                     }
                 }
@@ -593,6 +828,11 @@ private struct ExamPlayerView: View {
                 Text(question.knowledgePointName)
                     .font(.caption2)
                     .foregroundStyle(Theme.muted)
+                if let number = question.questionNo {
+                    Text("原题 \(number)")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
+                }
                 Spacer()
                 Button {
                     scratchIndex = index - 1
@@ -615,6 +855,20 @@ private struct ExamPlayerView: View {
                 Text("\(Int(question.score)) 分")
                     .font(.caption2)
                     .foregroundStyle(Theme.muted)
+            }
+            if let paths = question.materialImages, !paths.isEmpty {
+                ForEach(paths, id: \.self) { path in
+                    if let url = APIClient.shared.frameURL(path) {
+                        AsyncImage(url: url) { image in
+                            image.resizable().scaledToFit()
+                        } placeholder: {
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(Theme.line.opacity(0.3))
+                                .frame(height: 160)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                }
             }
             Text(question.stem)
                 .font(.subheadline)
@@ -706,7 +960,7 @@ private struct ExamPlayerView: View {
         }
     }
 
-    private func submit(auto: Bool = false) async {
+    private func submit() async {
         guard let attempt, !busy else { return }
         if report != nil { return }
         busy = true
@@ -719,9 +973,7 @@ private struct ExamPlayerView: View {
             ticker?.cancel()
             report = result
         } catch {
-            if !auto {
-                self.error = error.localizedDescription
-            }
+            self.error = error.localizedDescription
         }
     }
 
@@ -948,12 +1200,31 @@ struct ReportView: View {
                         .font(.caption2)
                         .foregroundStyle(Theme.muted)
                 }
+                if let number = feedback.questionNo {
+                    Text("原题 \(number)")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
+                }
                 Spacer()
                 Text(correct ? "正确" : "错误")
                     .font(.caption2.bold())
                     .foregroundStyle(correct ? Theme.accent : .red)
                 Text("\(feedback.score)/\(feedback.maxScore)")
                     .font(.caption.bold())
+            }
+            if let paths = feedback.materialImages, !paths.isEmpty {
+                ForEach(paths, id: \.self) { path in
+                    if let url = APIClient.shared.frameURL(path) {
+                        AsyncImage(url: url) { image in
+                            image.resizable().scaledToFit()
+                        } placeholder: {
+                            RoundedRectangle(cornerRadius: 10)
+                                .fill(Theme.line.opacity(0.3))
+                                .frame(height: 160)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                }
             }
             Text(feedback.stem)
                 .font(.subheadline)

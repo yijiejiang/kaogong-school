@@ -328,6 +328,8 @@ struct ExamQuestion: Decodable, Identifiable {
     let score: Double
     let knowledgePointName: String
     let imageURL: String?
+    let materialImages: [String]?
+    let questionNo: Int?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -338,6 +340,8 @@ struct ExamQuestion: Decodable, Identifiable {
         case score
         case knowledgePointName = "knowledge_point_name"
         case imageURL = "image_url"
+        case materialImages = "material_images"
+        case questionNo = "question_no"
     }
 }
 
@@ -485,6 +489,8 @@ struct QuestionFeedback: Decodable, Identifiable {
     let maxScore: Double
     let explanation: String
     let imageURL: String?
+    let materialImages: [String]?
+    let questionNo: Int?
     let knowledgePointId: String
     let knowledgePointName: String
     let rubric: [RubricPoint]
@@ -509,6 +515,8 @@ struct QuestionFeedback: Decodable, Identifiable {
         case maxScore = "max_score"
         case explanation
         case imageURL = "image_url"
+        case materialImages = "material_images"
+        case questionNo = "question_no"
         case knowledgePointId = "knowledge_point_id"
         case knowledgePointName = "knowledge_point_name"
         case rubric
@@ -773,6 +781,12 @@ struct MaterialItem: Decodable, Identifiable {
     let sourceUrl: String?
     let sizeBytes: Int?
     let embeddingModel: String?
+    let docKind: String?
+    let answerFilename: String?
+    let answerStatus: String?
+    let answerSectionCount: Int?
+    let detectionStatus: String?
+    let pdfPageCount: Int?
     let createdAt: String?
     let updatedAt: String?
 
@@ -789,9 +803,61 @@ struct MaterialItem: Decodable, Identifiable {
         case sourceUrl = "source_url"
         case sizeBytes = "size_bytes"
         case embeddingModel = "embedding_model"
+        case docKind = "doc_kind"
+        case answerFilename = "answer_filename"
+        case answerStatus = "answer_status"
+        case answerSectionCount = "answer_section_count"
+        case detectionStatus = "detection_status"
+        case pdfPageCount = "pdf_page_count"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
     }
+}
+
+struct PaperSetModel: Decodable, Identifiable, Hashable {
+    let id: String
+    let materialId: String
+    let materialTitle: String?
+    let title: String
+    let orderIndex: Int
+    let printedStartPage: Int
+    let startPage: Int
+    let endPage: Int
+    let expectedCount: Int
+    let questionCount: Int
+    let answerCount: Int
+    let status: String
+    let examId: String
+    let durationMinutes: Int
+    let error: String
+    let answers: [String: String]?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case materialId = "material_id"
+        case materialTitle = "material_title"
+        case title
+        case orderIndex = "order_index"
+        case printedStartPage = "printed_start_page"
+        case startPage = "start_page"
+        case endPage = "end_page"
+        case expectedCount = "expected_count"
+        case questionCount = "question_count"
+        case answerCount = "answer_count"
+        case status
+        case examId = "exam_id"
+        case durationMinutes = "duration_minutes"
+        case error
+        case answers
+    }
+}
+
+struct JobModel: Decodable {
+    let id: String
+    let status: String
+    let progress: Double
+    let message: String
+    let error: String
 }
 
 struct ChunkLabel: Decodable, Identifiable {

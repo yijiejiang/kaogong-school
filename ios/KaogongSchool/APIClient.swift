@@ -304,6 +304,62 @@ actor APIClient {
         )
     }
 
+    func paperSets(materialId: String? = nil) async throws -> [PaperSetModel] {
+        var query: [String: String] = [:]
+        if let materialId, !materialId.isEmpty {
+            query["material_id"] = materialId
+        }
+        return try await get("/api/paper-sets", query: query)
+    }
+
+    func paperSet(id: String) async throws -> PaperSetModel {
+        try await get("/api/paper-sets/\(id)")
+    }
+
+    func extractPaperSet(id: String) async throws -> JobModel {
+        try await send(
+            "/api/paper-sets/\(id)/extract",
+            method: "POST",
+            json: [:]
+        )
+    }
+
+    func job(id: String) async throws -> JobModel {
+        try await get("/api/jobs/\(id)")
+    }
+
+    func examFromSet(
+        setId: String,
+        minutes: Int? = nil
+    ) async throws -> ExamSummary {
+        var payload: [String: Any] = ["set_id": setId]
+        if let minutes { payload["duration_minutes"] = minutes }
+        return try await send(
+            "/api/exams/from-set",
+            method: "POST",
+            json: payload
+        )
+    }
+
+    func updatePaperSetAnswers(
+        id: String,
+        answers: [String: String]
+    ) async throws -> PaperSetModel {
+        try await send(
+            "/api/paper-sets/\(id)/answers",
+            method: "PUT",
+            json: ["answers": answers]
+        )
+    }
+
+    func deleteExam(id: String) async throws {
+        struct Response: Decodable { let ok: Bool }
+        let _: Response = try await perform(
+            "/api/exams/\(id)",
+            method: "DELETE"
+        )
+    }
+
     func startAttempt(examId: String) async throws -> AttemptStart {
         try await send(
             "/api/exams/\(examId)/start",
@@ -621,7 +677,15 @@ actor APIClient {
         return URL(string: baseURLString + path)
     }
 
-    func uploadMaterial(data: Data, filename: String, mimeType: String) async throws -> MaterialItem {
+    func uploadMaterial(
+        data: Data,
+        filename: String,
+        mimeType: String,
+        answerData: Data? = nil,
+        answerFilename: String? = nil,
+        answerMimeType: String? = nil,
+        extractQuestions: Bool = true
+    ) async throws -> MaterialItem {
         let boundary = "Boundary-\(UUID().uuidString)"
         var request = URLRequest(url: try url("/api/materials/upload"))
         request.httpMethod = "POST"
@@ -636,7 +700,29 @@ actor APIClient {
         )
         body.append("Content-Type: \(mimeType)\r\n\r\n".data(using: .utf8)!)
         body.append(data)
-        body.append("\r\n--\(boundary)--\r\n".data(using: .utf8)!)
+        body.append("\r\n".data(using: .utf8)!)
+
+        body.append("--\(boundary)\r\n".data(using: .utf8)!)
+        body.append(
+            "Content-Disposition: form-data; name=\"extract_questions\"\r\n\r\n"
+                .data(using: .utf8)!
+        )
+        body.append((answerData == nil && extractQuestions ? "true" : "false").data(using: .utf8)!)
+        body.append("\r\n".data(using: .utf8)!)
+
+        if let answerData, let answerFilename {
+            let mime = answerMimeType ?? "application/pdf"
+            body.append("--\(boundary)\r\n".data(using: .utf8)!)
+            body.append(
+                "Content-Disposition: form-data; name=\"answer_file\"; filename=\"\(answerFilename)\"\r\n"
+                    .data(using: .utf8)!
+            )
+            body.append("Content-Type: \(mime)\r\n\r\n".data(using: .utf8)!)
+            body.append(answerData)
+            body.append("\r\n".data(using: .utf8)!)
+        }
+
+        body.append("--\(boundary)--\r\n".data(using: .utf8)!)
         request.httpBody = body
 
         let (responseData, response) = try await URLSession.shared.data(for: request)

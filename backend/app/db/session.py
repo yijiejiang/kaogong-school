@@ -87,6 +87,10 @@ QUESTION_COLUMNS = {
     "crop_bbox_json": "TEXT NOT NULL DEFAULT ''",
     "content_hash": "VARCHAR(64) NOT NULL DEFAULT ''",
     "paper_id": "VARCHAR(36) NOT NULL DEFAULT ''",
+    "paper_set_id": "VARCHAR(36) NOT NULL DEFAULT ''",
+    "question_no": "INTEGER NOT NULL DEFAULT 0",
+    "material_group": "INTEGER NOT NULL DEFAULT 0",
+    "material_images_json": "TEXT NOT NULL DEFAULT '[]'",
 }
 
 EXAM_COLUMNS = {
@@ -95,6 +99,15 @@ EXAM_COLUMNS = {
 
 PAPER_QUESTION_COLUMNS = {
     "comment": "TEXT NOT NULL DEFAULT ''",
+}
+
+PAPER_SET_COLUMNS = {
+    "answer_json": "TEXT NOT NULL DEFAULT ''",
+    "exam_id": "VARCHAR(36) NOT NULL DEFAULT ''",
+    "duration_minutes": "INTEGER NOT NULL DEFAULT 30",
+    "model": "VARCHAR(128) NOT NULL DEFAULT ''",
+    "raw_json": "TEXT NOT NULL DEFAULT ''",
+    "error": "TEXT NOT NULL DEFAULT ''",
 }
 
 USAGE_COLUMNS = {
@@ -111,6 +124,17 @@ NOTIFICATION_COLUMNS = {
 
 MATERIAL_COLUMNS = {
     "extract_questions": "BOOLEAN NOT NULL DEFAULT 1",
+    "doc_kind": "VARCHAR(16) NOT NULL DEFAULT ''",
+    "answer_file_path": "VARCHAR(512) NOT NULL DEFAULT ''",
+    "answer_filename": "VARCHAR(255) NOT NULL DEFAULT ''",
+    "answer_map_json": "TEXT NOT NULL DEFAULT ''",
+    "answer_section_count": "INTEGER NOT NULL DEFAULT 0",
+    "answer_status": "VARCHAR(16) NOT NULL DEFAULT ''",
+    "toc_json": "TEXT NOT NULL DEFAULT ''",
+    "page_offset": "INTEGER NOT NULL DEFAULT 0",
+    "pdf_page_count": "INTEGER NOT NULL DEFAULT 0",
+    "detection_status": "VARCHAR(16) NOT NULL DEFAULT ''",
+    "detection_error": "TEXT NOT NULL DEFAULT ''",
 }
 
 _TABLE_COLUMNS = {
@@ -120,6 +144,7 @@ _TABLE_COLUMNS = {
     "questions": QUESTION_COLUMNS,
     "exams": EXAM_COLUMNS,
     "paper_questions": PAPER_QUESTION_COLUMNS,
+    "paper_sets": PAPER_SET_COLUMNS,
     "llm_usage": USAGE_COLUMNS,
     "notifications": NOTIFICATION_COLUMNS,
     "materials": MATERIAL_COLUMNS,
@@ -216,6 +241,12 @@ async def init_db() -> None:
             text(
                 "CREATE INDEX IF NOT EXISTS ix_questions_material_id "
                 "ON questions (material_id)"
+            )
+        )
+        await conn.execute(
+            text(
+                "CREATE INDEX IF NOT EXISTS ix_questions_paper_set_id "
+                "ON questions (paper_set_id)"
             )
         )
 

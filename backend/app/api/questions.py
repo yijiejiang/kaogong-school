@@ -17,6 +17,7 @@ from app.db.models import ExtractScope, Job, Material, Question
 from app.db.session import get_db
 from app.rag.page_images import render_pages
 from app.services.paper_images import crop_question
+from app.services.question_assets import material_images
 from app.services.question_extraction import start_question_extraction
 
 router = APIRouter(prefix="/api/questions", tags=["questions"])
@@ -38,7 +39,9 @@ class QuestionOut(BaseModel):
     material_id: str = ""
     image_url: str = ""
     page_image_url: str = ""
+    material_images: list[str] = Field(default_factory=list)
     source_page: int = 0
+    question_no: int = 0
     crop_bbox: list[float] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
     created_at: datetime
@@ -97,7 +100,9 @@ def _question_out(row: Question) -> QuestionOut:
         page_image_url=(
             f"/api/questions/{row.id}/page-image" if has_page else ""
         ),
+        material_images=material_images(row),
         source_page=row.source_page,
+        question_no=row.question_no,
         crop_bbox=crop_bbox,
         tags=_loads(row.tags_json, []),
         created_at=row.created_at,
@@ -209,8 +214,7 @@ async def question_image(
 
 
 @router.get("/{question_id}/page-image")
-async def question_page_image(
-    question_id: str,
+async def question_page_image(    question_id: str,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> FileResponse:
     row = await db.get(Question, question_id)
@@ -222,6 +226,40 @@ async def question_page_image(
     return FileResponse(
         path,
         media_type="image/png",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@router.get("/{question_id}/material/{index}")
+async def question_material_image(
+    question_id: str,
+    index: int,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> FileResponse:
+    row = await db.get(Question, question_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="题目不存在。")
+    try:
+        paths = json.loads(row.material_images_json or "[]")
+    except json.JSONDecodeError:
+        paths = []
+    if (
+        not isinstance(paths, list)
+        or index < 0
+        or index >= len(paths)
+        or not isinstance(paths[index], str)
+    ):
+        raise HTTPException(status_code=404, detail="材料图片不存在。")
+    root = UPLOAD_DIR.resolve()
+    path = (root / paths[index]).resolve()
+    if root not in path.parents or not path.is_file():
+        raise HTTPException(status_code=404, detail="材料图片不存在。")
+    media_type = (
+        "image/png" if path.suffix.lower() == ".png" else "image/jpeg"
+    )
+    return FileResponse(
+        path,
+        media_type=media_type,
         headers={"Cache-Control": "no-cache"},
     )
 

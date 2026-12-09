@@ -7,6 +7,7 @@ from app.db.models import Attempt
 from app.db.session import get_db
 from app.exams.service import (
     ExamError,
+    delete_exam,
     exam_summary,
     generate_exam,
     get_attempt_state,
@@ -60,6 +61,15 @@ async def generate(
 @router.get("/exams", response_model=list[ExamOut])
 async def exams(db: Annotated[AsyncSession, Depends(get_db)]) -> list[ExamOut]:
     return [ExamOut(**item) for item in await list_exams(db)]
+
+
+@router.delete("/exams/{exam_id}")
+async def remove_exam(
+    exam_id: str, db: Annotated[AsyncSession, Depends(get_db)]
+) -> dict:
+    if not await delete_exam(db, exam_id):
+        raise HTTPException(status_code=404, detail="试卷不存在。")
+    return {"ok": True}
 
 
 @router.get("/exams/{exam_id}", response_model=ExamTake)
