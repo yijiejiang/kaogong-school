@@ -4,9 +4,13 @@ import {
   ArrowLeft,
   ChevronDown,
   Crop,
+  Crosshair,
   FileQuestion,
   Loader2,
+  Maximize2,
+  Minus,
   Pencil,
+  Plus,
   RefreshCw,
   Search,
   Tag,
@@ -597,6 +601,13 @@ function CropDialog({
   const [crop, setCrop] = useState<CropBox>(initial);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
+  const [baseSize, setBaseSize] = useState<{ w: number; h: number } | null>(
+    null,
+  );
+  const [zoom, setZoom] = useState(1);
+  const centeredRef = useRef(false);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const dragRef = useRef<{
     mode: CropMode;
@@ -605,6 +616,99 @@ function CropDialog({
     rect: DOMRect;
     crop: CropBox;
   } | null>(null);
+
+  const computeBase = useCallback(() => {
+    const scroller = scrollRef.current;
+    if (!scroller || !natural) return;
+    const maxW = Math.max(240, scroller.clientWidth - 16);
+    const maxH = Math.max(
+      240,
+      Math.min(window.innerHeight * 0.72, scroller.clientHeight - 12),
+    );
+    const scale = Math.min(maxW / natural.w, maxH / natural.h);
+    setBaseSize({ w: natural.w * scale, h: natural.h * scale });
+  }, [natural]);
+
+  useEffect(() => {
+    computeBase();
+  }, [computeBase]);
+
+  useEffect(() => {
+    if (!natural) return;
+    const onResize = () => computeBase();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [natural, computeBase]);
+
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller || !natural) return;
+    const observer = new ResizeObserver(() => computeBase());
+    observer.observe(scroller);
+    return () => observer.disconnect();
+  }, [natural, computeBase]);
+
+  const centerOnCrop = useCallback(
+    (nextZoom: number) => {
+      const scroller = scrollRef.current;
+      if (!scroller || !baseSize) return;
+      const width = baseSize.w * nextZoom;
+      const height = baseSize.h * nextZoom;
+      const centerX = (crop.x + crop.w / 2) * width;
+      const centerY = (crop.y + crop.h / 2) * height;
+      scroller.scrollLeft = Math.max(0, centerX - scroller.clientWidth / 2);
+      scroller.scrollTop = Math.max(0, centerY - scroller.clientHeight / 2);
+    },
+    [baseSize, crop],
+  );
+
+  const scheduleCenter = useCallback(
+    (nextZoom: number) => {
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => centerOnCrop(nextZoom)),
+      );
+    },
+    [centerOnCrop],
+  );
+
+  useEffect(() => {
+    if (!baseSize || centeredRef.current) return;
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const partial = crop.w < 0.95 || crop.h < 0.95;
+    const cropW = Math.max(1, crop.w * baseSize.w);
+    const cropH = Math.max(1, crop.h * baseSize.h);
+    const nextZoom = partial
+      ? Math.min(
+          6,
+          Math.max(
+            1,
+            Math.min(
+              (scroller.clientWidth * 0.8) / cropW,
+              (scroller.clientHeight * 0.8) / cropH,
+            ),
+          ),
+        )
+      : 1;
+    setZoom(nextZoom);
+    centeredRef.current = true;
+    scheduleCenter(nextZoom);
+  }, [baseSize, crop, scheduleCenter]);
+
+  const applyZoom = (value: number) => {
+    const next = Math.min(6, Math.max(1, Math.round(value * 10) / 10));
+    setZoom(next);
+    scheduleCenter(next);
+  };
+
+  const fitPage = () => {
+    setZoom(1);
+    const scroller = scrollRef.current;
+    if (scroller) {
+      scroller.scrollLeft = 0;
+      scroller.scrollTop = 0;
+    }
+  };
 
   const beginDrag = (
     event: ReactPointerEvent<HTMLElement>,
@@ -704,17 +808,39 @@ function CropDialog({
         </button>
       </div>
 
-      <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto py-3">
+      <div
+        ref={scrollRef}
+        className="min-h-0 flex-1 overflow-auto overscroll-contain py-3"
+      >
         <div
           ref={wrapperRef}
-          className="relative inline-block overflow-hidden rounded-lg bg-white"
+          className="relative mx-auto block w-fit overflow-hidden rounded-lg bg-white"
         >
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src={`${API_BASE}${question.page_image_url ?? ""}`}
             alt="题目原页"
             draggable={false}
-            className="block max-h-[72vh] w-auto max-w-full select-none"
+            className={cn(
+              "block select-none",
+              baseSize
+                ? "max-h-none max-w-none"
+                : "max-h-[72vh] w-auto max-w-full",
+            )}
+            style={
+              baseSize
+                ? {
+                    width: `${baseSize.w * zoom}px`,
+                    height: `${baseSize.h * zoom}px`,
+                  }
+                : undefined
+            }
+            onLoad={(event) =>
+              setNatural({
+                w: event.currentTarget.naturalWidth,
+                h: event.currentTarget.naturalHeight,
+              })
+            }
           />
           <div
             className="absolute cursor-move touch-none border-2 border-white"
@@ -754,33 +880,77 @@ function CropDialog({
 
       <div className="shrink-0 space-y-2">
         <p className="text-[11px] leading-5 text-white/60">
-          拖动框内移动，拖四角缩放；框外区域会被裁掉。保存后题库和考试里的题图会立即更新。
+          打开时会定位到当前选框；拖动框内移动，拖四角缩放。框外区域会被裁掉，保存后题库和考试里的题图会立即更新。
         </p>
         {error && <p className="text-[11px] text-[#f0a99a]">{error}</p>}
-        <div className="flex flex-wrap justify-end gap-2">
-          <button
-            type="button"
-            onClick={() => setCrop({ x: 0, y: 0, w: 1, h: 1 })}
-            className="rounded-lg border border-white/20 px-3 py-2 text-[11px] text-white/80"
-          >
-            恢复整页
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg border border-white/20 px-3 py-2 text-[11px] text-white/80"
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            onClick={() => void save()}
-            disabled={saving}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-[11px] font-medium text-[#1f2328] disabled:opacity-50"
-          >
-            {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            {saving ? "保存中" : "保存裁剪"}
-          </button>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => applyZoom(zoom - 0.5)}
+              disabled={zoom <= 1}
+              aria-label="缩小"
+              className="inline-flex items-center justify-center rounded-lg border border-white/20 p-1.5 text-white/80 transition hover:bg-white/10 disabled:opacity-40"
+            >
+              <Minus className="h-3.5 w-3.5" />
+            </button>
+            <span className="w-11 text-center text-[11px] tabular-nums text-white/70">
+              {Math.round(zoom * 100)}%
+            </span>
+            <button
+              type="button"
+              onClick={() => applyZoom(zoom + 0.5)}
+              disabled={zoom >= 6}
+              aria-label="放大"
+              className="inline-flex items-center justify-center rounded-lg border border-white/20 p-1.5 text-white/80 transition hover:bg-white/10 disabled:opacity-40"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={fitPage}
+              className="ml-1 inline-flex items-center gap-1 rounded-lg border border-white/20 px-2.5 py-1.5 text-[11px] text-white/80 transition hover:bg-white/10"
+            >
+              <Maximize2 className="h-3.5 w-3.5" />
+              看整页
+            </button>
+            <button
+              type="button"
+              onClick={() => scheduleCenter(zoom)}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/20 px-2.5 py-1.5 text-[11px] text-white/80 transition hover:bg-white/10"
+            >
+              <Crosshair className="h-3.5 w-3.5" />
+              定位选框
+            </button>
+          </div>
+          <div className="flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setCrop({ x: 0, y: 0, w: 1, h: 1 });
+                fitPage();
+              }}
+              className="rounded-lg border border-white/20 px-3 py-2 text-[11px] text-white/80"
+            >
+              重置选框
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-white/20 px-3 py-2 text-[11px] text-white/80"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              onClick={() => void save()}
+              disabled={saving}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white px-4 py-2 text-[11px] font-medium text-[#1f2328] disabled:opacity-50"
+            >
+              {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {saving ? "保存中" : "保存裁剪"}
+            </button>
+          </div>
         </div>
       </div>
     </div>

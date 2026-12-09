@@ -347,19 +347,25 @@ async def test_llm(
 
     litellm_model = _normalize_model(model)
     started = time.perf_counter()
+    kwargs = {
+        "model": litellm_model,
+        "api_base": api_base or None,
+        "api_key": api_key or None,
+        "messages": messages,
+        "max_tokens": 16 if vision else 8,
+        "temperature": 0,
+        "extra_headers": extra_headers(api_base, "settings-test") or None,
+    }
     try:
-        response = await asyncio.wait_for(
-            acompletion(
-                model=litellm_model,
-                api_base=api_base or None,
-                api_key=api_key or None,
-                messages=messages,
-                max_tokens=16 if vision else 8,
-                temperature=0,
-                extra_headers=extra_headers(api_base, "settings-test") or None,
-            ),
-            timeout=45,
-        )
+        try:
+            response = await asyncio.wait_for(acompletion(**kwargs), timeout=45)
+        except Exception as exc:
+            # GPT-6 Luna 这类 reasoning 模型不接受 temperature=0
+            text = str(exc).lower()
+            if "temperature=0" not in text or "reasoning" not in text:
+                raise
+            kwargs["reasoning_effort"] = "none"
+            response = await asyncio.wait_for(acompletion(**kwargs), timeout=45)
         latency = int((time.perf_counter() - started) * 1000)
         sample = ""
         choices = getattr(response, "choices", None)

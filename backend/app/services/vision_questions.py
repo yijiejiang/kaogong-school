@@ -130,29 +130,41 @@ def _stem_fingerprint(stem: str) -> str:
     return hashlib.sha1(cleaned[:80].encode()).hexdigest()[:16]
 
 
-def _expand_bboxes(items: list[dict]) -> None:
-    """模型框常漏掉下方选项：按题目顺序把下边界延伸到下一题开始处。"""
+def _expand_bboxes(
+    items: list[dict],
+    *,
+    bottom_pad: float = 0.08,
+    last_extra: float = 0.08,
+    last_floor: float = 0.9,
+) -> None:
+    """模型框常漏掉下方选项：按题目顺序补下边界，同时避免把下一题标题带进来。"""
     items.sort(
         key=lambda item: (item["bbox"][1] if item.get("bbox") else 1.0)
     )
+    tops = [
+        item["bbox"][1] if item.get("bbox") else None for item in items
+    ]
     for position, item in enumerate(items):
         bbox = item.get("bbox")
         if not bbox:
             continue
         top = max(0.0, bbox[1] - 0.01)
-        next_box = (
-            items[position + 1].get("bbox")
-            if position + 1 < len(items)
-            else None
+        next_top = next(
+            (
+                tops[index]
+                for index in range(position + 1, len(tops))
+                if tops[index] is not None
+            ),
+            None,
         )
-        if next_box:
-            bottom = min(
-                0.99,
-                max(bbox[3] + 0.05, next_box[1] - 0.002),
-            )
+        if next_top is not None:
+            # 离下一题还远，多半是漏了选项；已经贴近下一题就只留很小的余量
+            gap = next_top - bbox[3]
+            pad = bottom_pad if gap > 0.02 else min(bottom_pad, 0.02)
+            bottom = max(bbox[3], min(next_top - 0.004, bbox[3] + pad))
         else:
-            bottom = min(0.99, max(bbox[3] + 0.12, 0.95))
-        item["bbox"] = [0.01, top, 0.99, bottom]
+            bottom = max(bbox[3] + last_extra, last_floor)
+        item["bbox"] = [0.01, top, 0.99, min(0.99, bottom)]
 
 
 def _vision_question_id(material_id: str, page: int, stem: str) -> str:

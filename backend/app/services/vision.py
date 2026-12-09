@@ -89,6 +89,24 @@ def _image_part(path: Path) -> dict:
     }
 
 
+async def _acompletion_with_reasoning_fallback(kwargs: dict):
+    """Reasoning 模型（如 gpt-6-luna）不接受 temperature=0，先关掉 reasoning 再降级。"""
+    try:
+        return await litellm.acompletion(**kwargs)
+    except Exception as exc:
+        text = str(exc).lower()
+        if "temperature=0" not in text or "reasoning" not in text:
+            raise
+        retry = dict(kwargs)
+        retry["reasoning_effort"] = "none"
+        try:
+            return await litellm.acompletion(**retry)
+        except Exception:  # noqa: BLE001 - 网关可能不支持 reasoning_effort
+            retry.pop("reasoning_effort", None)
+            retry["temperature"] = 1
+            return await litellm.acompletion(**retry)
+
+
 async def _call_once(
     endpoint: VisionEndpoint,
     system: str,
@@ -117,7 +135,7 @@ async def _call_once(
     if headers:
         kwargs["extra_headers"] = headers
 
-    response = await litellm.acompletion(**kwargs)
+    response = await _acompletion_with_reasoning_fallback(kwargs)
     choices = getattr(response, "choices", None)
     if not choices:
         raise VisionError("视觉模型没有返回内容。")

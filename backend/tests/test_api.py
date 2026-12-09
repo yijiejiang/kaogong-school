@@ -910,7 +910,7 @@ def test_vision_bbox_expands_to_include_options() -> None:
     assert items[0]["bbox"][0] == 0.01
     assert items[0]["bbox"][2] == 0.99
     assert items[0]["bbox"][3] >= 0.62
-    assert items[1]["bbox"][3] >= 0.99
+    assert items[1]["bbox"][3] >= 0.95
 
 
 def test_vision_question_cleans_stem_and_uses_answer_key() -> None:
