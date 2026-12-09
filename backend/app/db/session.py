@@ -231,12 +231,55 @@ async def _relax_knowledge_unit_source(conn) -> None:
     )
 
 
+async def _dedupe_active_attempts(conn) -> None:
+    """同一试卷/学习者只保留一条 in_progress 作答；历史并发重复的合并掉。"""
+    rows = (
+        await conn.execute(
+            text(
+                "SELECT id, exam_id, user_id FROM attempts "
+                "WHERE status='in_progress' ORDER BY created_at DESC, id DESC"
+            )
+        )
+    ).all()
+    keep: dict[tuple[str, str], str] = {}
+    for attempt_id, exam_id, user_id in rows:
+        key = (str(exam_id), str(user_id))
+        keeper = keep.get(key)
+        if keeper is None:
+            keep[key] = str(attempt_id)
+            continue
+        await conn.execute(
+            text(
+                "UPDATE answers SET attempt_id=:keeper "
+                "WHERE attempt_id=:duplicate AND question_id NOT IN ("
+                " SELECT question_id FROM answers WHERE attempt_id=:keeper)"
+            ),
+            {"keeper": keeper, "duplicate": attempt_id},
+        )
+        await conn.execute(
+            text("DELETE FROM answers WHERE attempt_id=:duplicate"),
+            {"duplicate": attempt_id},
+        )
+        await conn.execute(
+            text("DELETE FROM attempts WHERE id=:duplicate"),
+            {"duplicate": attempt_id},
+        )
+
+
 async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await _ensure_columns(conn)
         if engine.dialect.name == "sqlite":
             await _relax_knowledge_unit_source(conn)
+        await _dedupe_active_attempts(conn)
+        await conn.execute(
+            text(
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_attempts_active "
+                "ON attempts (exam_id, user_id) "
+                "WHERE status='in_progress'"
+            )
+        )
         await conn.execute(
             text(
                 "CREATE INDEX IF NOT EXISTS ix_questions_material_id "

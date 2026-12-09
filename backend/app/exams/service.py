@@ -9,6 +9,7 @@ from datetime import UTC
 from typing import Any
 
 from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -568,8 +569,27 @@ async def start_attempt(db: AsyncSession, exam_id: str, user_id: str) -> dict:
             total_score=total_score,
         )
         db.add(existing)
-        await db.commit()
-        await db.refresh(existing)
+        try:
+            await db.commit()
+            await db.refresh(existing)
+        except IntegrityError:
+            # 并发打开同一份试卷时，唯一索引只允许一条 in_progress；
+            # 输的一方回滚后复用赢家创建的作答记录。
+            await db.rollback()
+            existing = (
+                await db.execute(
+                    select(Attempt)
+                    .where(
+                        Attempt.exam_id == exam_id,
+                        Attempt.user_id == user_id,
+                        Attempt.status == "in_progress",
+                    )
+                    .order_by(Attempt.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if existing is None:
+                raise ExamError("开始考试失败，请稍后重试。") from None
 
     started = _aware(existing.started_at) or utcnow()
     remaining = max(
