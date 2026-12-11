@@ -3421,10 +3421,10 @@ async def test_paper_set_relocates_wrong_crop_before_publishing(tmp_path, monkey
     from PIL import Image
     from sqlalchemy import select
 
+    from app.api.paper_sets import _set_out
     from app.db.models import Material, PaperSet, Question
     from app.db.session import SessionLocal, init_db
     from app.schemas.settings import LlmSettings
-    from app.api.paper_sets import _set_out
     from app.services import paper_set_extraction as extraction
     from app.services import paper_set_verification as verification
     from app.services.vision import VisionResult
