@@ -493,12 +493,12 @@ async def grade_attempt(
             wrong_count += 1
         # 无法评分的题既不算对也不算错，不进错题本、不污染掌握度
 
-        matched_skills = match_skills(
+        matched_skills = [] if original_only else match_skills(
             f"{question.stem}\n{question.explanation}",
             question.knowledge_point_id,
             skill_index,
         )
-        if question.skill_id:
+        if question.skill_id and not original_only:
             forced = next(
                 (
                     item

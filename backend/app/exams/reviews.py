@@ -20,6 +20,7 @@ from app.schemas.settings import LlmSettings
 from app.services.paper_set_pdf import original_pdf_path
 from app.services.question_assets import PAPER_ORIGINAL_SOURCE
 from app.services.settings_service import load_llm_settings
+from app.services.skill_matching import load_skill_index
 from app.services.vision import VisionError, VisionNotConfigured, vision_json
 
 logger = logging.getLogger(__name__)
@@ -48,17 +49,28 @@ def _status(answer_id: str, raw: str) -> dict:
 
 async def attach_reviews(db: AsyncSession, attempt: Attempt, report: dict) -> None:
     answers = {
-        answer.question_id: answer
-        for answer in await db.scalars(select(Answer).where(Answer.attempt_id == attempt.id))
+        answer.question_id: (answer, source)
+        for answer, source in await db.execute(
+            select(Answer, Question.source).join(Question, Answer.question_id == Question.id)
+            .where(Answer.attempt_id == attempt.id)
+        )
     }
     count = 0
     for feedback in report.get("questions", []):
         if feedback.get("explanation") == _legacy_note:
             feedback["explanation"] = ""
-        answer = answers.get(feedback["question_id"])
-        if answer and _is_reviewable(feedback):
+        record = answers.get(feedback["question_id"])
+        if record is None:
+            continue
+        answer, source = record
+        review = _status(answer.id, answer.feedback_json)
+        if source == PAPER_ORIGINAL_SOURCE:
+            feedback["use_original_pdf"] = True
+            feedback["skills"] = review.get("skills", [])
+            feedback.pop("skill_usage", None)
+        if _is_reviewable(feedback):
             count += 1
-            feedback["review"] = _status(answer.id, answer.feedback_json)
+            feedback["review"] = review
     report["error_book_added"] = count
 
 
@@ -72,20 +84,24 @@ async def list_mistakes(db: AsyncSession, user_id: str) -> list[dict]:
             Attempt.submitted_at,
             Exam.id,
             Exam.title,
+            Question.source,
         )
         .join(Attempt, Answer.attempt_id == Attempt.id)
         .join(Exam, Attempt.exam_id == Exam.id)
+        .join(Question, Question.id == Answer.question_id)
         .where(Attempt.user_id == user_id, Attempt.status == "graded", Answer.is_correct.is_(False))
         .order_by(Attempt.submitted_at.desc(), Attempt.id, Answer.question_id)
     )
     mistakes: dict[str, dict] = {}
-    for answer_id, raw, question_id, attempt_id, when, exam_id, title in rows:
+    for answer_id, raw, question_id, attempt_id, when, exam_id, title, source in rows:
         feedback = json.loads(raw or "{}")
         if not _is_reviewable(feedback):
             continue
         if item := mistakes.get(question_id):
             item["times_wrong"] += 1
             continue
+        review = _status(answer_id, raw)
+        skills = review.get("skills", []) if source == PAPER_ORIGINAL_SOURCE else feedback.get("skills", [])
         mistakes[question_id] = {
             "question_id": question_id,
             "attempt_id": attempt_id,
@@ -97,7 +113,8 @@ async def list_mistakes(db: AsyncSession, user_id: str) -> list[dict]:
             "correct_answer": feedback.get("correct_answer"),
             "times_wrong": 1,
             "submitted_at": when.isoformat() if when else None,
-            "review_status": _status(answer_id, raw)["status"],
+            "review_status": review["status"],
+            "skill_names": [skill["name"] for skill in skills],
         }
     return list(mistakes.values())
 
@@ -105,9 +122,10 @@ async def list_mistakes(db: AsyncSession, user_id: str) -> list[dict]:
 async def question_review(
     db: AsyncSession, attempt_id: str, question_id: str, user_id: str, *, start: bool = False
 ) -> dict:
-    answer = await db.scalar(
-        select(Answer)
+    record = (await db.execute(
+        select(Answer, Question.source)
         .join(Attempt, Answer.attempt_id == Attempt.id)
+        .join(Question, Answer.question_id == Question.id)
         .where(
             Attempt.id == attempt_id,
             Attempt.user_id == user_id,
@@ -115,11 +133,15 @@ async def question_review(
             Answer.question_id == question_id,
             Answer.is_correct.is_(False),
         )
-    )
-    if answer is None or not _is_reviewable(json.loads(answer.feedback_json or "{}")):
+    )).one_or_none()
+    if record is None:
+        raise ReviewError("没有找到可解析的错题。")
+    answer, source = record
+    if not _is_reviewable(json.loads(answer.feedback_json or "{}")):
         raise ReviewError("没有找到可解析的错题。")
     current = _status(answer.id, answer.feedback_json)
-    if start and current["status"] in {"idle", "failed", "needs_review"}:
+    legacy = source == PAPER_ORIGINAL_SOURCE and current["status"] == "ready" and "skills" not in current
+    if start and (legacy or current["status"] in {"idle", "failed", "needs_review"}):
         _jobs[answer.id] = asyncio.create_task(_run_review(answer.id))
         return {"status": "running"}
     return current
@@ -143,6 +165,9 @@ async def _run_review(answer_id: str) -> None:
                 answer = await db.get(Answer, answer_id)
                 if answer is not None:
                     feedback = json.loads(answer.feedback_json or "{}")
+                    previous = feedback.get("review") or {}
+                    if previous.get("status") == "ready" and review["status"] != "ready":
+                        review = {**previous, "skill_message": review.get("message")}
                     feedback["review"] = review
                     answer.feedback_json = json.dumps(feedback, ensure_ascii=False)
                     await db.commit()
@@ -161,7 +186,9 @@ async def _generate_review(answer_id: str) -> dict:
             raise ReviewError("找不到这次作答。")
         feedback = json.loads(answer.feedback_json)
         existing = feedback.get("review") or {}
-        if existing.get("status") == "ready":
+        if existing.get("status") == "ready" and (
+            question.source != PAPER_ORIGINAL_SOURCE or "skills" in existing
+        ):
             return existing
         llm = await load_llm_settings(db)
         if question.source != PAPER_ORIGINAL_SOURCE:
@@ -198,6 +225,13 @@ async def _generate_review(answer_id: str) -> dict:
         number = question.question_no
         material_id = question.material_id
         hints = _region_pages(json.loads(paper_set.raw_json or "{}"), number)
+        index = await load_skill_index(db)
+        candidates = [
+            skill for group in index.values() for skill in group
+            if skill["subject"] == question.subject and skill["module"] == question.module
+            and skill["status"] == "approved"
+        ]
+        candidates.sort(key=lambda skill: (skill["name"], skill["id"]))
 
     if type(first) is not int or type(last) is not int or not 1 <= first <= last or not number:
         raise ReviewError("原卷页范围或题号无效。")
@@ -210,6 +244,7 @@ async def _generate_review(answer_id: str) -> dict:
         hints,
         feedback,
         llm,
+        candidates,
     )
     if config.get("presentation") == "pdf":
         result["source_pdf_url"] = f"/api/exams/{exam_id}/source.pdf"
@@ -257,6 +292,7 @@ async def _review_pdf(
     hints: list[int],
     feedback: dict,
     llm: LlmSettings,
+    candidates: list[dict],
 ) -> dict:
     hints = [page for page in hints if first <= page <= last]
     anchor = await asyncio.to_thread(_text_page, path, first, last, number)
@@ -308,6 +344,10 @@ async def _review_pdf(
         }
         selected = _choices(feedback.get("user_answer"))
         expected = _choices(feedback.get("correct_answer"))
+        skill_list = "\n".join(
+            f"{index}. {skill['name']}：{skill['summary'][:160]}"
+            for index, skill in enumerate(candidates, start=1)
+        )
         prompt = (
             f"只解析印刷题号 {number}。该题的候选起始位置是原 PDF 第 {anchor} 页。"
             "先确认题号，在相邻页找齐题干、图表、共用材料和所有选项。按原页独立求解。"
@@ -315,8 +355,12 @@ async def _review_pdf(
             "解析须说明数据出处、公式和得出正确选项的步骤。有学生选项时，说明该选项具体错在哪，"
             "不要猜测他的计算过程。未作答时给出切入点。"
             "若图表、材料或选项不完整，将 complete 设为 false，不要补造数据。"
+            "从候选技能中选一个实际用于求解此题的最具体技能。证据写出本题所用的公式、条件或操作。"
+            "仅有相同术语、只有通用技巧或没有合适的候选时，skill 填 0。"
             '返回 {"number":印刷题号,"page":题目起始PDF页号,"complete":true或false,'
-            '"answer":"独立推导的选项字母","explanation":"解题过程","choice_note":"错项陷阱或切入点"}。'
+            '"answer":"独立推导的选项字母","explanation":"解题过程","choice_note":"错项陷阱或切入点",'
+            '"skill":候选编号或0,"skill_evidence":"本题的技能使用依据"}。'
+            f"\n候选技能：\n{skill_list or '无'}"
         )
         for before, after in [(1, 1), (3, 2)]:
             window = range(max(first, anchor - before), min(last, anchor + after) + 1)
@@ -342,11 +386,17 @@ async def _review_pdf(
                         "message": f"原页推导为 {answer}，答案册为 {expected}。请核对原题和答案册。",
                     }
                 note = data.get("choice_note")
+                skill_no, evidence = data.get("skill"), data.get("skill_evidence")
+                skills = []
+                if (type(skill_no) is int and 1 <= skill_no <= len(candidates)
+                        and isinstance(evidence, str) and evidence.strip()):
+                    skills = [{**candidates[skill_no - 1], "evidence": evidence.strip()[:300]}]
                 return {
                     "status": "ready",
                     **source,
                     "explanation": explanation.strip()[:4000],
                     "choice_note": note.strip()[:1500] if isinstance(note, str) else "",
+                    "skills": skills,
                 }
         return {
             "status": "needs_review",

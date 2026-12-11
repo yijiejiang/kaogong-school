@@ -616,6 +616,7 @@ export type FeedbackSkill = {
   steps: string[];
   pitfalls: string[];
   variants: string[];
+  evidence?: string;
 };
 
 export type QuestionFeedback = QuestionContextFields & {
@@ -644,6 +645,7 @@ export type QuestionFeedback = QuestionContextFields & {
   skill_usage?: string;
   teaching_model?: string;
   review?: MistakeReview;
+  use_original_pdf?: boolean;
 };
 
 export type MistakeReview = {
@@ -655,6 +657,8 @@ export type MistakeReview = {
   source_url?: string;
   source_pdf_url?: string;
   variants?: FeedbackVariant[];
+  skills?: FeedbackSkill[];
+  skill_message?: string;
 };
 
 export type ExamMistake = {
@@ -668,6 +672,7 @@ export type ExamMistake = {
   correct_answer: unknown;
   times_wrong: number;
   review_status: MistakeReview["status"];
+  skill_names?: string[];
 };
 
 export type MasteryChange = {

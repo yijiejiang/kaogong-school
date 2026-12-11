@@ -509,6 +509,7 @@ struct FeedbackSkill: Decodable, Identifiable {
     let steps: [String]
     let pitfalls: [String]
     let variants: [String]
+    let evidence: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -519,6 +520,7 @@ struct FeedbackSkill: Decodable, Identifiable {
         case steps
         case pitfalls
         case variants
+        case evidence
     }
 }
 
@@ -550,6 +552,7 @@ struct QuestionFeedback: Decodable, Identifiable {
     let variants: [FeedbackVariant]
     let skills: [FeedbackSkill]?
     let review: MistakeReview?
+    let useOriginalPDF: Bool?
 
     var id: String { questionId }
 
@@ -581,6 +584,7 @@ struct QuestionFeedback: Decodable, Identifiable {
         case variants
         case skills
         case review
+        case useOriginalPDF = "use_original_pdf"
     }
 }
 
@@ -593,9 +597,12 @@ struct MistakeReview: Decodable {
     let sourceURL: String?
     let sourcePdfURL: String?
     let variants: [FeedbackVariant]?
+    let skills: [FeedbackSkill]?
+    let skillMessage: String?
 
     enum CodingKeys: String, CodingKey {
-        case status, explanation, message, variants
+        case status, explanation, message, variants, skills
+        case skillMessage = "skill_message"
         case choiceNote = "choice_note"
         case sourcePage = "source_page"
         case sourceURL = "source_url"
@@ -613,6 +620,7 @@ struct ExamMistake: Decodable, Identifiable {
     let correctAnswer: JSONValue?
     let timesWrong: Int
     let reviewStatus: String
+    let skillNames: [String]?
 
     var id: String { questionId }
 
@@ -626,6 +634,7 @@ struct ExamMistake: Decodable, Identifiable {
         case correctAnswer = "correct_answer"
         case timesWrong = "times_wrong"
         case reviewStatus = "review_status"
+        case skillNames = "skill_names"
     }
 }
 

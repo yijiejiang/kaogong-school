@@ -61,6 +61,9 @@ export default function ExamMistakesPage() {
                 <p className="text-xs text-muted">
                   错 {item.times_wrong} 次 · {item.review_status === "ready" ? "已有解析" : "查看作答"}
                 </p>
+                {Boolean(item.skill_names?.length) && (
+                  <p className="text-xs text-muted">{item.skill_names?.join("、")}</p>
+                )}
               </Link>
             </li>
           ))}

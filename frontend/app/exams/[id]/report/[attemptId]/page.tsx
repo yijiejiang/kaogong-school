@@ -366,6 +366,7 @@ function FeedbackCard({
   const [review, setReview] = useState(feedback.review);
   const [starting, setStarting] = useState(false);
   const variants = review?.variants ?? feedback.variants;
+  const skills = feedback.use_original_pdf ? (review?.skills ?? []) : feedback.skills;
 
   useEffect(() => {
     if (review?.status !== "running") return;
@@ -519,6 +520,15 @@ function FeedbackCard({
               <h3 className="font-semibold">错题解析</h3>
               <p className="whitespace-pre-wrap">{review.explanation}</p>
               {review.choice_note && <p className="whitespace-pre-wrap">{review.choice_note}</p>}
+              {feedback.use_original_pdf && review.skills === undefined && (
+                <>
+                  {review.skill_message && <p className="text-muted">{review.skill_message}</p>}
+                  <button type="button" onClick={startReview}
+                    className="rounded-lg border border-line bg-paper px-3 py-1.5 font-medium text-ink">
+                    补识别技能
+                  </button>
+                </>
+              )}
             </>
           ) : (
             <>
@@ -549,8 +559,14 @@ function FeedbackCard({
         <RubricBlock feedback={feedback} />
       )}
 
-      {feedback.skills?.length > 0 && (
-        <SkillInsight skills={feedback.skills} />
+      {skills?.length > 0 ? (
+        <SkillInsight skills={skills} />
+      ) : feedback.use_original_pdf && (
+        <p className="mt-3 text-xs text-muted">
+          {review?.status === "ready" && review.skills !== undefined
+            ? "技能地图中暂无能确认的对应技能。"
+            : "本题技能待识别。"}
+        </p>
       )}
 
       {feedback.skill_usage && (
@@ -642,6 +658,7 @@ function SkillInsight({ skills }: { skills: FeedbackSkill[] }) {
         {skills.map((skill) => (
           <div key={skill.id} className="rounded-lg bg-white/70 px-2.5 py-2">
             <div className="font-medium text-ink">{skill.name}</div>
+            {skill.evidence && <div className="mt-0.5">本题依据：{skill.evidence}</div>}
             {skill.summary && (
               <div className="mt-0.5 text-[#4a5561]">{skill.summary}</div>
             )}

@@ -3679,14 +3679,17 @@ def test_original_pdf_exam_uses_answer_key_without_extraction(tmp_path, monkeypa
     from uuid import uuid4
 
     import pymupdf
+    from sqlalchemy import select
 
-    from app.db.models import Material, PaperSet
+    from app.db.models import Answer, Attempt, Material, PaperSet, Skill
     from app.db.session import SessionLocal
     from app.exams import reviews
     from app.services import paper_set_pdf
     from app.services.vision import VisionResult
 
     material_id, set_id = uuid4().hex, uuid4().hex
+    skill_id = uuid4().hex
+    skill_name = "原卷测试同比增速"
     model_calls = []
     monkeypatch.setattr(paper_set_pdf, "DATA_DIR", tmp_path)
     async def review_pdf(_llm, *, prompt, image_paths, image_labels, **_kwargs):
@@ -3694,11 +3697,17 @@ def test_original_pdf_exam_uses_answer_key_without_extraction(tmp_path, monkeypa
         assert image_labels == ["原 PDF 第 2 页", "原 PDF 第 3 页"]
         assert all(path.is_file() for path in image_paths)
         model_calls.append(prompt)
+        skill_number = next(
+            int(line.split(".", 1)[0]) for line in prompt.splitlines()
+            if f". {skill_name}：" in line
+        )
         return VisionResult(
             {"number": 2, "page": 3, "complete": True,
-             "answer": "A" if len(model_calls) == 1 else "B",
+             "answer": "A" if len(model_calls) in {1, 3} else "B",
              "explanation": "用共用材料中的本期量除以基期量后减 1。",
-             "choice_note": "A 把两个时期的量算反了。"},
+             "choice_note": "A 把两个时期的量算反了。",
+             "skill": skill_number if len(model_calls) != 4 else 9999,
+             "skill_evidence": "用本期量除以基期量减 1，求同比增速。"},
             "test-vision",
         )
 
@@ -3719,6 +3728,28 @@ def test_original_pdf_exam_uses_answer_key_without_extraction(tmp_path, monkeypa
                 start_page=2, end_page=3, expected_count=2,
                 answer_count=2, answer_json='{"1":"C","2":"B"}',
             ))
+            db.add(Skill(
+                id=skill_id, name=skill_name, normalized_name=skill_name,
+                subject="行测", module="资料分析", status="approved",
+                summary="在已知本期量和基期量时计算同比增速。",
+            ))
+            await db.commit()
+
+    async def make_legacy_report(attempt_id, wrong_question_id):
+        async with SessionLocal() as db:
+            attempt = await db.get(Attempt, attempt_id)
+            snapshot = json.loads(attempt.report_json)
+            stale_skills = [{"id": "stale", "name": "选项差距判断"}]
+            for item in snapshot["questions"]:
+                item["skills"] = stale_skills
+            attempt.report_json = json.dumps(snapshot)
+            answer = await db.scalar(select(Answer).where(
+                Answer.attempt_id == attempt_id, Answer.question_id == wrong_question_id,
+            ))
+            feedback = json.loads(answer.feedback_json)
+            feedback["skills"] = stale_skills
+            feedback["review"].pop("skills")
+            answer.feedback_json = json.dumps(feedback)
             await db.commit()
 
     with TestClient(app) as client:
@@ -3758,6 +3789,7 @@ def test_original_pdf_exam_uses_answer_key_without_extraction(tmp_path, monkeypa
         assert report["score"] == 3 and report["total_score"] == 6
         assert [item["correct_answer"] for item in report["questions"]] == ["C", "B"]
         assert report["questions"][1]["explanation"] == ""
+        assert all(item["use_original_pdf"] and item["skills"] == [] for item in report["questions"])
         assert report["questions"][1]["review"] == {"status": "idle"}
         assert not model_calls
         mistakes = client.get("/api/exam-mistakes", params={"user_id": set_id}).json()
@@ -3775,16 +3807,32 @@ def test_original_pdf_exam_uses_answer_key_without_extraction(tmp_path, monkeypa
                 time.sleep(0.05)
             pytest.fail("Review did not complete")
 
-        assert run_review()["status"] == "needs_review"
+        rejected = run_review()
+        assert rejected["status"] == "needs_review" and "skills" not in rejected
         result = run_review()
         assert result["status"] == "ready"
         assert result["source_page"] == 3
         assert result["choice_note"] == "A 把两个时期的量算反了。"
+        assert [skill["id"] for skill in result["skills"]] == [skill_id]
+        assert result["skills"][0]["evidence"] == "用本期量除以基期量减 1，求同比增速。"
         assert client.post(url, params={"user_id": set_id}).json() == result
         assert len(model_calls) == 2
         report = client.get(f"/api/attempts/{attempt_id}/report").json()
         assert report["score"] == 3
         assert report["questions"][1]["review"] == result
+        assert report["questions"][1]["skills"] == result["skills"]
+        assert client.get("/api/exam-mistakes", params={"user_id": set_id}).json()[0]["skill_names"] == [skill_name]
+
+        asyncio.run(make_legacy_report(attempt_id, questions[1]["id"]))
+        report = client.get(f"/api/attempts/{attempt_id}/report").json()
+        assert all(item["skills"] == [] for item in report["questions"])
+        assert client.get("/api/exam-mistakes", params={"user_id": set_id}).json()[0]["skill_names"] == []
+        preserved = run_review()
+        assert preserved["status"] == "ready" and preserved["explanation"] == result["explanation"]
+        assert "答案册" in preserved["skill_message"] and "skills" not in preserved
+        unmatched = run_review()
+        assert unmatched["status"] == "ready" and unmatched["skills"] == []
+        assert client.post(url, params={"user_id": set_id}).json() == unmatched
 
 
 def test_exam_timer_persists_paused_time_and_resumes(monkeypatch):

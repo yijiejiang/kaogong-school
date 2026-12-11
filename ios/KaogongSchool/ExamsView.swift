@@ -1688,6 +1688,11 @@ private struct ExamMistakesView: View {
                         Text("错 \(item.timesWrong) 次 · \(item.reviewStatus == "ready" ? "已有解析" : "查看作答")")
                             .font(.caption2)
                             .foregroundStyle(Theme.accent)
+                        if let skillNames = item.skillNames, !skillNames.isEmpty {
+                            Text(skillNames.joined(separator: "、"))
+                                .font(.caption2)
+                                .foregroundStyle(Theme.muted)
+                        }
                     }
                 }
             }
@@ -2043,12 +2048,12 @@ struct ReportView: View {
                 }
             }
             if let review {
-                mistakeReview(feedback.id, review: review)
+                mistakeReview(feedback.id, review: review, original: feedback.useOriginalPDF == true)
                     .task {
                         if review.status == "running" { await loadReview(feedback.id, start: false) }
                     }
             }
-            if let skills = feedback.skills, !skills.isEmpty {
+            if let skills = feedback.useOriginalPDF == true ? review?.skills : feedback.skills, !skills.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
                     Text("这题对应的技能")
                         .font(.caption.bold())
@@ -2056,6 +2061,9 @@ struct ReportView: View {
                     ForEach(skills.prefix(2)) { skill in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(skill.name).font(.caption.weight(.medium))
+                            if let evidence = skill.evidence {
+                                Text("本题依据：\(evidence)").font(.caption2).foregroundStyle(Theme.muted)
+                            }
                             if let pattern = skill.examPatterns.first {
                                 Text("怎么考：\(pattern)")
                                     .font(.caption2)
@@ -2077,6 +2085,12 @@ struct ReportView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8))
                     }
                 }
+            }
+            if feedback.useOriginalPDF == true && (review?.skills?.isEmpty ?? true) {
+                Text(review?.status == "ready" && review?.skills != nil
+                    ? "技能地图中暂无能确认的对应技能。" : "本题技能待识别。")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
             }
             if !variants.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -2106,7 +2120,7 @@ struct ReportView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
-    private func mistakeReview(_ questionId: String, review: MistakeReview) -> some View {
+    private func mistakeReview(_ questionId: String, review: MistakeReview, original: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if reviewing.contains(questionId) {
                 ProgressView("正在生成解析…")
@@ -2115,6 +2129,13 @@ struct ReportView: View {
                 MarkdownText(content: explanation)
                 if let note = review.choiceNote, !note.isEmpty {
                     MarkdownText(content: note)
+                }
+                if original && review.skills == nil {
+                    if let message = reviewErrors[questionId] ?? review.skillMessage {
+                        Text(message).foregroundStyle(Theme.muted)
+                    }
+                    Button("补识别技能") { Task { await loadReview(questionId, start: true) } }
+                        .buttonStyle(.bordered)
                 }
             } else {
                 if let message = reviewErrors[questionId] ?? review.message {
