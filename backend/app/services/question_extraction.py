@@ -8,9 +8,10 @@ import logging
 import re
 import uuid
 from collections.abc import Awaitable, Callable
+from weakref import WeakValueDictionary
 
 import litellm
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -21,7 +22,21 @@ from app.services.extract_scopes import build_scopes, scope_chunk_ids
 from app.services.llm import normalize_model, role_model_config
 from app.services.material_classifier import detect_answer_key
 from app.services.opencode import extra_headers
-from app.services.question_validation import check_question
+from app.services.question_context import (
+    context_gap,
+    load_question_contexts,
+    numbered_conditions,
+    question_number,
+    shared_contexts,
+    store_context,
+)
+from app.services.question_identity import (
+    question_has_visuals,
+    question_is_referenced,
+    revise_question,
+    text_fingerprint,
+)
+from app.services.question_validation import answer_payload, check_question, objective_answer
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +49,7 @@ MAX_TAGS = 6
 LLM_MAX_TOKENS = 16000
 
 ProgressCallback = Callable[[int, int], Awaitable[None]]
+_material_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
 OPTION_RE = re.compile(
     r"^\s*[（(]?\s*([A-D])[\s.．、:：)）]\s*(.+)$", re.MULTILINE
@@ -367,18 +383,23 @@ def split_material(
     chunks: list[tuple[str, str]],
     limit: int = 800,
 ) -> list[tuple[str, str]]:
+    return [(ids[0], block) for ids, block in _split_material_regions(chunks, limit)]
+
+
+def _split_material_regions(
+    chunks: list[tuple[str, str]], limit: int,
+) -> list[tuple[tuple[str, ...], str]]:
     """Split a whole material into question blocks, stitching across chunks.
 
     Args:
         chunks: [(chunk_id, content)] in reading order.
 
     Returns:
-        [(chunk_id, block)]; a block that spans two chunks is attributed to the
-        chunk it started in.
+        [(chunk_ids, block)] in the order the source chunks appear.
     """
-    results: list[tuple[str, str]] = []
+    results = []
     # 先按分块累积文本，跨块把「题号缺失的续行」接回上一块
-    merged: list[tuple[str, str]] = []
+    merged: list[list[tuple[str, str]]] = []
     option_start = re.compile(r"^\s*[A-DＡ-Ｄ][\s.．、:：)）]")
     number_start = re.compile(r"^\s*\d{1,3}[.．、]")
     for chunk_id, content in chunks:
@@ -388,22 +409,36 @@ def split_material(
             and stripped
             and (option_start.match(stripped) or not number_start.match(stripped))
         ):
-            merged[-1] = (merged[-1][0], f"{merged[-1][1]}\n{content}")
+            merged[-1].append((chunk_id, content))
         else:
-            merged.append((chunk_id, content))
+            merged.append([(chunk_id, content)])
 
-    for chunk_id, content in merged:
+    for group in merged:
         if len(results) >= limit:
             break
+        content = "\n".join(text for _, text in group)
+        offsets = []
+        start = 0
+        for chunk_id, text in group:
+            end = start + len(text)
+            offsets.append((chunk_id, start, end))
+            start = end + 1
+        cursor = 0
         for block in split_questions(content, limit=limit - len(results)):
-            results.append((chunk_id, block))
+            start = content.find(block, cursor)
+            if start < 0:
+                results.append(((group[0][0],), block))
+                continue
+            cursor = start + len(block)
+            ids = tuple(chunk_id for chunk_id, left, right in offsets if left < cursor and right > start)
+            results.append((ids or (group[0][0],), block))
     return results
 
 
 def _build_prompt(questions: list[str], skill_names: list[str]) -> str:
     skill_line = "、".join(skill_names[:80])
     blocks = "\n\n".join(
-        f"[{index}] {block[:2000]}" for index, block in enumerate(questions)
+        f"[{index}] {block}" for index, block in enumerate(questions)
     )
     return (
         "你是公务员考试题库整理专家。请判断下面每段内容是否是一道完整的题目，"
@@ -421,7 +456,8 @@ def _build_prompt(questions: list[str], skill_names: list[str]) -> str:
         "   accepted = 确认是完整题目；\n"
         "   rejected = 明确不是题目（目录、页眉、纯解析、广告等）；\n"
         "   uncertain = 像题但信息不全（缺题干、缺选项、图表没识别出来等）。\n"
-        "2. stem 只保留题干，不要带选项；options 按 A/B/C/D 拆开；"
+        "2. stem 必须保留题干及全部作答条件，尤其是（1）（2）等编号条目，不要带选项。"
+        "明确标注的共用材料单独保存，无需复写进 stem；options 按 A/B/C/D 拆开；"
         "没有选项就留空数组，type 填 short。\n"
         "3. answer 只填选项字母。**看不出来就留空并在 verdict 填 uncertain**，"
         "不要猜。答案空缺的题会被标为待审，但绝不进试卷。\n"
@@ -605,7 +641,8 @@ async def _call_llm(blocks: list[str], kwargs: dict) -> list[dict]:
                 "module": module[:64],
                 "stem": stem[:4000],
                 "options": options,
-                "answer": str(item.get("answer") or "").strip()[:8],
+                "answer": item.get("answer") if isinstance(item.get("answer"), list)
+                else str(item.get("answer") or "").strip()[:20],
                 "explanation": str(item.get("explanation") or "").strip()[:2000],
                 "tags": _normalize_tags(tags) or _rule_tags(stem, module),
                 "difficulty": max(1, min(5, int(item.get("difficulty") or 3))),
@@ -647,11 +684,11 @@ def _format_tags(tags: list[str]) -> str:
     return json.dumps(tags, ensure_ascii=False)
 
 
-def _question_id(material_id: str, chunk_id: str, stem: str) -> str:
+def _question_id(material_id: str, fingerprint: str) -> str:
     import hashlib
 
     digest = hashlib.sha1(
-        f"{material_id}|{chunk_id}|{stem[:200]}".encode()
+        f"{material_id}|{fingerprint}".encode()
     ).hexdigest()[:16]
     return f"q-{digest}"
 
@@ -682,6 +719,20 @@ async def extract_questions(
     force: bool = False,
     only_scope: str = "",
 ) -> dict:
+    # 重试和自动抽题可能同时到达，同一份资料的候选入库应依次执行。
+    lock = _material_locks.setdefault(material_id, asyncio.Lock())
+    async with lock:
+        return await _extract_questions(db, material_id, llm, progress, force, only_scope)
+
+
+async def _extract_questions(
+    db: AsyncSession,
+    material_id: str,
+    llm: LlmSettings,
+    progress: ProgressCallback | None,
+    force: bool,
+    only_scope: str,
+) -> dict:
     """Scan a material's chunks, extract questions and tag them.
 
     Long materials are processed in LLM-sized batches; one failed batch falls
@@ -695,16 +746,14 @@ async def extract_questions(
         await db.commit()
         return {"questions": 0, "model": "", "warning": ""}
 
-    if not only_scope:
-        await db.execute(
-            delete(Question).where(Question.material_id == material_id)
-        )
-
     # 按范围清单处理：长资料不再只取前若干块，全书都会被覆盖到
     scope_rows = await build_scopes(db, material, kind="question")
     if only_scope:
         # 重跑单段：其余范围保持原样，不清空已抽到的题
         scope_rows = [r for r in scope_rows if r.id == only_scope]
+        if not scope_rows:
+            return {"questions": 0, "model": "", "warning": "找不到要重试的识别范围。"}
+    material_chunks = None
     if scope_rows:
         by_id = {
             row.id: row
@@ -714,6 +763,7 @@ async def extract_questions(
                 )
             ).scalars()
         }
+        material_chunks = sorted(by_id.values(), key=lambda chunk: chunk.chunk_index)
         ordered_ids: list[str] = []
         for scope in sorted(scope_rows, key=lambda r: r.order_index):
             for cid in scope_chunk_ids(scope):
@@ -731,10 +781,6 @@ async def extract_questions(
                 )
             ).scalars()
         )
-    if not chunks:
-        await db.commit()
-        return {"questions": 0, "model": "", "warning": ""}
-
     verdict = detect_answer_key([chunk.content for chunk in chunks[:60]])
     if verdict.is_answer_key and not force:
         await db.commit()
@@ -748,25 +794,31 @@ async def extract_questions(
             ),
         }
 
-    pairs = split_material(
+    pairs = _split_material_regions(
         [(chunk.id, chunk.content) for chunk in chunks],
         limit=MAX_QUESTIONS_PER_MATERIAL,
     )
-    if not pairs:
-        await db.commit()
-        return {"questions": 0, "model": "", "warning": ""}
-
     by_id = {chunk.id: chunk for chunk in chunks}
     blocks = [block for _, block in pairs]
-    owners = [by_id[chunk_id] for chunk_id, _ in pairs]
+    contexts_by_no = shared_contexts(
+        material_chunks or chunks,
+    )
+    contexts = [contexts_by_no.get(question_number(block)) for block in blocks]
 
     warning = ""
     items: list[dict] = []
     model_used = "rule"
-    batches = [
-        (start, min(start + LLM_BATCH_SIZE, len(blocks)))
-        for start in range(0, len(blocks), LLM_BATCH_SIZE)
-    ]
+    batches = []
+    start = 0
+    chars = 0
+    for index, (block, context) in enumerate(zip(blocks, contexts, strict=True)):
+        count = len(block) + (len(context.text) if context else 0)
+        if index > start and (index - start >= LLM_BATCH_SIZE or chars + count > 15000):
+            batches.append((start, index))
+            start, chars = index, 0
+        chars += count
+    if start < len(blocks):
+        batches.append((start, len(blocks)))
 
     skill_names = [
         row.name for row in (await db.execute(select(Skill))).scalars()
@@ -781,7 +833,10 @@ async def extract_questions(
         async with semaphore:
             try:
                 items_out = await _llm_questions(
-                    db, batch_blocks, llm, skill_names, f"questions:{material_id}"
+                    db, [
+                        f"【当前题】\n{block}\n【该题共用材料】\n{context.text}" if context else block
+                        for block, context in zip(batch_blocks, contexts[start:end], strict=True)
+                    ], llm, skill_names, f"questions:{material_id}",
                 )
                 items_out = _fill_missing(batch_blocks, items_out)
             except Exception as exc:  # noqa: BLE001 - keep going with rules
@@ -792,8 +847,12 @@ async def extract_questions(
                     llm_failed += 1
             for offset, item in enumerate(items_out):
                 position = start + item.pop("chunk_index", offset)
-                if 0 <= position < len(owners):
-                    item["chunk"] = owners[position]
+                if start <= position < end:
+                    ids, block = pairs[position]
+                    item["chunk"] = by_id[ids[0]]
+                    item["block"] = block
+                    item["pages"] = sorted({by_id[chunk_id].page for chunk_id in ids if by_id[chunk_id].page})
+                    item["context"] = contexts[position]
         async with lock:
             done += 1
             if progress is not None:
@@ -824,6 +883,8 @@ async def extract_questions(
                 chunk_to_scope[cid] = scope
         counts: dict[str, int] = {}
         for item in items:
+            if item.get("rejected") or not item.get("stem"):
+                continue
             chunk = item.get("chunk")
             scope = chunk_to_scope.get(chunk.id) if chunk is not None else None
             if scope is None:
@@ -837,17 +898,18 @@ async def extract_questions(
         await db.commit()
 
     created = 0
-    seen: set[str] = set()
-    # 同一道题可能来自题库里的另一份资料（例如题本与解析篇），题干指纹去重。
-    existing = {
-        _stem_fingerprint(stem)
-        for stem in (
-            await db.execute(
-                select(Question.stem).where(Question.material_id != material_id)
-            )
-        ).scalars()
-    }
+    existing: dict[str, list[Question]] = {}
+    existing_rows = list(await db.scalars(select(Question).where(
+        Question.paper_set_id == "", Question.source != "paper_set_original",
+    ).order_by(Question.created_at, Question.id)))
+    stored_contexts = await load_question_contexts(db, existing_rows)
+    for row in existing_rows:
+        if not question_has_visuals(row):
+            existing.setdefault(text_fingerprint(row.stem, row.options_json), []).append(row)
     review_reasons: dict[str, int] = {}
+    updated = 0
+    complete_pages: set[int] = set()
+    incomplete_pages: set[int] = set()
     for item in items:
         chunk: Chunk | None = item.get("chunk")
         if chunk is None:
@@ -856,21 +918,23 @@ async def extract_questions(
         if item.get("rejected"):
             continue
         if not item.get("stem"):
+            if chunk.page and item.get("verdict") == "uncertain":
+                incomplete_pages.add(chunk.page)
             continue
-        fingerprint = _stem_fingerprint(item["stem"])
-        if fingerprint in existing:
-            continue
-        existing.add(fingerprint)
-        qid = _question_id(material_id, chunk.id, item["stem"])
-        if qid in seen:
-            continue
-        seen.add(qid)
-        answer = item.get("answer") or ""
-
+        source_block = item["block"]
+        original_conditions = numbered_conditions(source_block)
+        output_conditions = numbered_conditions(item["stem"])
+        if original_conditions and output_conditions != original_conditions:
+            original_stem, _ = _parse_options(source_block)
+            if len(numbered_conditions(original_stem)) == len(original_conditions):
+                item["stem"] = original_stem
+        context = item["context"]
         # 准入校验：判不了的题只能进待审，不能进可组卷池
         options_json = json.dumps(item["options"], ensure_ascii=False)
-        answer_json = json.dumps(
-            {"value": answer.upper()} if answer else {}, ensure_ascii=False
+        answer_json = json.dumps(answer_payload(item["type"], item.get("answer")), ensure_ascii=False)
+        base = text_fingerprint(item["stem"], options_json)
+        fingerprint = text_fingerprint(
+            f"{item['stem']}\n{context.text}" if context else item["stem"], options_json,
         )
         ok, reason = check_question(
             qtype=item["type"],
@@ -878,12 +942,66 @@ async def extract_questions(
             options_json=options_json,
             answer_json=answer_json,
         )
+        if item.get("verdict") == "uncertain":
+            ok, reason = False, item.get("reason") or "题目内容不完整"
+        material_text = context.text if context else ""
+        gap = context_gap(item["stem"], options_json, material_text=material_text)
+        if not gap and not original_conditions:
+            source_stem, _ = _parse_options(source_block)
+            gap = context_gap(source_stem, options_json, material_text=material_text)
+        if gap:
+            ok, reason = False, gap
+        if chunk.page:
+            (complete_pages if ok else incomplete_pages).add(chunk.page)
+        matches = [
+            row for row in existing.get(base, []) if (
+                row.content_hash == fingerprint
+                or (row.context_id in stored_contexts and context and stored_contexts[row.context_id].text == context.text)
+                or (not row.context_id and (not context or (
+                    row.material_id == material_id and row.source_page == chunk.page
+                )))
+            )
+        ]
+        local = next((row for row in matches if row.material_id == material_id and row.source == "material"
+                      and row.quality_status != "archived"), None)
+        if local is not None:
+            if context and not local.context_id and not gap:
+                if await question_is_referenced(db, local.id):
+                    local = await revise_question(db, local)
+                local.context_id = await store_context(db, material_id, context)
+                local.content_hash = fingerprint
+                updated += 1
+            if gap:
+                local.context_review = gap
+                local.quality_status = "needs_review"
+            if local.source_page == 0 and chunk.page:
+                local.source_page = chunk.page
+                local.image_page_path = chunk.page_image_path
+                updated += 1
+            if ok and local.quality_status == "needs_review" and not await question_is_referenced(db, local.id):
+                local.answer_json = answer_json
+                local.type = item["type"]
+                local.explanation = item.get("explanation", "")
+                local.quality_status = "approved"
+                local.context_review = ""
+                updated += 1
+            if item["pages"] and not await question_is_referenced(db, local.id):
+                local.source_pages_json = json.dumps(item["pages"])
+            continue
+        if any(row.material_id == material_id and row.quality_status == "archived" for row in matches):
+            continue
+        approved_matches = [row for row in matches if row.quality_status == "approved"]
+        if ok and approved_matches:
+            keys, _ = objective_answer(item["type"], answer_json, options_json)
+            if keys and any(objective_answer(row.type, row.answer_json, row.options_json)[0] == keys
+                            for row in approved_matches):
+                continue
+            ok, reason = False, "相同题目存在不同答案"
         if not ok:
             review_reasons[reason] = review_reasons.get(reason, 0) + 1
         quality = "approved" if ok else "needs_review"
-        db.add(
-            Question(
-                id=qid,
+        row = Question(
+                id=_question_id(material_id, fingerprint),
                 type=item["type"],
                 subject=item["subject"],
                 module=item["module"],
@@ -896,10 +1014,17 @@ async def extract_questions(
                 difficulty=item.get("difficulty", 3),
                 source="material",
                 material_id=material_id,
+                source_page=chunk.page or 0,
+                source_pages_json=json.dumps(item["pages"]),
+                context_id=await store_context(db, material_id, context) if context else "",
+                context_review=gap,
+                image_page_path=chunk.page_image_path,
+                content_hash=fingerprint,
                 tags_json=_format_tags(item.get("tags") or []),
                 quality_status=quality,
-            )
         )
+        db.add(row)
+        existing.setdefault(base, []).append(row)
         created += 1
         # 分批提交：一次写完全部题目会变成超长写事务，占着写锁把读请求拖死，
         # 最后一批还好几百行，中途出错则整批回滚、白跑一遍 LLM。
@@ -909,14 +1034,21 @@ async def extract_questions(
     await db.commit()
     vision_count = 0
     vision_needs_review = 0
-    if created == 0 and (material.filename or "").lower().endswith(".pdf"):
-        # 图形推理这类 PDF 的选项常是图片，纯文本抽不出完整题；
-        # 文字层没抽到题时，用多模态模型识别题目页并保留原图。
+    if (material.filename or "").lower().endswith(".pdf"):
         try:
-            from app.services.vision_questions import extract_vision_questions
+            from app.services.vision_questions import extract_vision_questions, visual_review_pages
 
-            vision = await extract_vision_questions(
-                db, material, llm, progress=progress
+            pages = visual_review_pages(
+                chunks, complete_pages=complete_pages, incomplete_pages=incomplete_pages,
+                page_count=material.pdf_page_count if not only_scope else 0,
+            )
+
+            vision = (
+                await extract_vision_questions(
+                    db, material, llm, progress=progress, candidate_pages=pages,
+                    context_pages=incomplete_pages | (set(pages) - complete_pages),
+                )
+                if pages else {}
             )
         except Exception as exc:
             logger.warning("vision question extraction failed", exc_info=True)
@@ -933,6 +1065,7 @@ async def extract_questions(
             warning = f"{warning} {vision['warning']}".strip()
     return {
         "questions": created,
+        "updated_questions": updated,
         "vision_questions": vision_count,
         "vision_needs_review": vision_needs_review,
         "model": model_used,

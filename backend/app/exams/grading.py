@@ -25,8 +25,9 @@ from app.db.models import (
 from app.schemas.settings import LlmSettings
 from app.services.llm import normalize_model, role_model_config
 from app.services.llm_json import extract_json as _extract_json
-from app.services.question_assets import material_images
-from app.services.question_validation import is_usable_answer
+from app.services.question_assets import PAPER_ORIGINAL_SOURCE, material_images
+from app.services.question_context import context_payload, load_question_contexts
+from app.services.question_validation import answer_choices, objective_answer
 from app.services.settings_service import load_llm_settings
 from app.services.skill_matching import load_skill_index, match_skills
 
@@ -246,23 +247,14 @@ def _objective_correct(question: Question, response: Any, answer_value: Any) -> 
     原来的写法用 str 比较，未作答（空串）和缺失答案（空串）会被判为相等，
     等于白送分——这类题还会污染掌握度。
     """
-    if not is_usable_answer(question.answer_json, question.options_json):
+    expected, _ = objective_answer(question.type, question.answer_json, question.options_json)
+    if not expected or answer_choices(answer_value) != expected:
         return False
-    if response is None:
+    if question.type == "multiple" and not isinstance(response, list):
         return False
-
-    if question.type == "multiple":
-        if not isinstance(response, list) or not response:
-            return False
-        picked = sorted(str(item).strip().upper() for item in response if str(item).strip())
-        expected = sorted(str(item) for item in (answer_value or []))
-        return bool(picked) and picked == expected
-
-    text = str(response).strip().upper()
-    if not text:
+    if question.type == "single" and not isinstance(response, str):
         return False
-    expected = str(answer_value or "").strip().upper()
-    return bool(expected) and text == expected
+    return answer_choices(response) == expected
 
 
 def _variants_for(question: Question) -> list[dict]:
@@ -408,6 +400,7 @@ async def grade_attempt(
     enrich: bool = True,
 ) -> dict:
     llm = await load_llm_settings(db)
+    contexts = await load_question_contexts(db, [question for _, question in rows])
     answer_by_question = {row.question_id: row for row in answer_rows}
     skill_index = await load_skill_index(db)
     mastery_before: dict[str, dict] = {}
@@ -423,6 +416,7 @@ async def grade_attempt(
     wrong_count = 0
 
     for link, question in rows:
+        original_only = question.source == PAPER_ORIGINAL_SOURCE
         answer_row = answer_by_question.get(question.id)
         if answer_row is None:
             answer_row = Answer(
@@ -478,10 +472,9 @@ async def grade_attempt(
             correct_answer = answer_data.get("reference", "")
             gradable_question = True
         else:
-            correct_answer = answer_data.get("value")
-            gradable_question = is_usable_answer(
-                question.answer_json, question.options_json
-            )
+            keys, _ = objective_answer(question.type, question.answer_json, question.options_json)
+            correct_answer = (list(keys) if question.type == "multiple" else keys[0]) if keys else None
+            gradable_question = bool(keys)
             is_correct = _objective_correct(question, response, correct_answer)
             score = link.score if is_correct else 0.0
             if not gradable_question:
@@ -535,13 +528,15 @@ async def grade_attempt(
             "is_correct": is_correct,
             "score": round(score, 1),
             "max_score": round(link.score, 1),
-            "explanation": question.explanation,
+            "explanation": "" if original_only else question.explanation,
+            "gradable": gradable_question,
             "image_url": (
                 f"/api/questions/{question.id}/image"
                 if question.image_path
                 else ""
             ),
             "material_images": material_images(question),
+            **context_payload(question, contexts),
             "question_no": question.question_no,
             "knowledge_point_id": question.knowledge_point_id,
             "knowledge_point_name": question.knowledge_point_name,
@@ -549,13 +544,19 @@ async def grade_attempt(
             "hit_points": hit_points,
             "missed_points": missed_points,
             "comment": comment,
-            "variants": [] if is_correct else _variants_for(question),
+            "variants": [] if is_correct or original_only else _variants_for(question),
             "skills": matched_skills,
         }
         feedbacks.append(feedback)
 
+        answer_row.response_json = json.dumps(response, ensure_ascii=False)
+        answer_row.score = score
+        answer_row.max_score = link.score
+        answer_row.is_correct = is_correct
+        answer_row.feedback_json = json.dumps(feedback, ensure_ascii=False)
+
         # 无法评分的题不参与掌握度统计，否则会凭空拉低水平
-        if not gradable_question:
+        if not gradable_question or original_only:
             continue
 
         kp_id = question.knowledge_point_id or question.module or "unclassified"
@@ -603,12 +604,6 @@ async def grade_attempt(
                         knowledge_point_name=kp_name,
                     )
                 )
-
-        answer_row.response_json = json.dumps(response, ensure_ascii=False)
-        answer_row.score = score
-        answer_row.max_score = link.score
-        answer_row.is_correct = is_correct
-        answer_row.feedback_json = json.dumps(feedback, ensure_ascii=False)
 
     # 错题的讲解和变式交给老师模型现场生成：读题干、正确答案、学生作答和
     # 对应技能，针对这一道题讲清楚。生成失败就保留前面按模块填的模板。
@@ -752,7 +747,7 @@ async def _enrich_with_teaching(
         if not feedback.get("skills") and not feedback.get("stem"):
             continue
         question = question_by_id.get(feedback.get("question_id"))
-        if question is None:
+        if question is None or question.source == PAPER_ORIGINAL_SOURCE:
             continue
         try:
             raw = json.loads(response_by_question.get(question.id) or "null")
@@ -766,7 +761,8 @@ async def _enrich_with_teaching(
         async with semaphore:
             try:
                 result = await generate_teaching(
-                    question, feedback.get("skills") or [], student_answer, llm
+                    question, feedback.get("skills") or [], student_answer, llm,
+                    context_text=feedback.get("context_text") or "",
                 )
             except Exception:
                 logger.warning("teaching enrich failed", exc_info=True)

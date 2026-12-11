@@ -259,7 +259,10 @@ async def reindex(
 async def remove_material(
     material_id: str, db: Annotated[AsyncSession, Depends(get_db)]
 ) -> dict:
-    deleted = await delete_material(db, material_id)
+    try:
+        deleted = await delete_material(db, material_id)
+    except ParseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not deleted:
         raise HTTPException(status_code=404, detail="资料不存在。")
     return {"ok": True}

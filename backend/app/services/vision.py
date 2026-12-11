@@ -114,9 +114,13 @@ async def _call_once(
     image_paths: list[Path],
     session_hint: str,
     max_tokens: int,
+    image_labels: list[str] | None = None,
 ) -> tuple[str, bool, int, int]:
     content: list[dict] = [{"type": "text", "text": prompt}]
-    content.extend(_image_part(path) for path in image_paths)
+    for index, path in enumerate(image_paths):
+        if image_labels is not None:
+            content.append({"type": "text", "text": image_labels[index]})
+        content.append(_image_part(path))
     kwargs: dict = {
         "model": normalize_model(endpoint.model),
         "messages": [
@@ -156,12 +160,15 @@ async def vision_json(
     image_paths: list[Path],
     session_hint: str = "",
     max_tokens: int = VISION_MAX_TOKENS,
+    image_labels: list[str] | None = None,
 ) -> VisionResult:
     endpoint = resolve_vision_endpoint(llm)
     if not endpoint.model:
         raise VisionNotConfigured("还没有配置多模态模型，请到设置页填写。")
     if not image_paths:
         raise VisionError("没有可识别的图片。")
+    if image_labels is not None and len(image_labels) != len(image_paths):
+        raise VisionError("图片与标签的数量不一致。")
 
     prompt_tokens = 0
     completion_tokens = 0
@@ -183,6 +190,7 @@ async def vision_json(
                     image_paths,
                     session_hint,
                     max_tokens,
+                    image_labels,
                 )
             except Exception as exc:
                 logger.warning("vision call failed: %s", exc, exc_info=True)

@@ -36,13 +36,16 @@ import {
   fetchMaterials,
   fetchQuestions,
   fetchQuestionTags,
+  recheckQuestionContext,
   updateQuestion,
 } from "@/lib/api";
+import { QuestionContext } from "@/components/QuestionContext";
 import type {
   BankQuestion,
   BankTagsResponse,
   ExtractJob,
   Material,
+  QuestionBankView,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -55,6 +58,8 @@ const DIFFICULTY_LABEL: Record<number, string> = {
 };
 
 const POLL_INTERVAL_MS = 1500;
+const PAGE_SIZE = 50;
+const BANK_VIEWS = { ready: "可练", review: "待复核", original: "原卷", } as const;
 
 async function pollExtractJob(
   jobId: string,
@@ -78,6 +83,11 @@ export default function QuestionBankPage() {
   const [tag, setTag] = useState("");
   const [module, setModule] = useState("");
   const [search, setSearch] = useState("");
+  const [view, setView] = useState<QuestionBankView>("ready");
+  const [offset, setOffset] = useState(0);
+  const [total, setTotal] = useState(0);
+  const [refresh, setRefresh] = useState(0);
+  const requestVersion = useRef(0);
   const [busy, setBusy] = useState("");
   const [notice, setNotice] = useState<{
     kind: "success" | "error" | "busy";
@@ -88,26 +98,33 @@ export default function QuestionBankPage() {
   const [cropping, setCropping] = useState<BankQuestion | null>(null);
 
   const load = useCallback(async () => {
+    const version = ++requestVersion.current;
+    setLoading(true);
     try {
-      const [rows, tags] = await Promise.all([
-        fetchQuestions({ tag, module, search, limit: 300 }),
-        fetchQuestionTags(),
+      const [page, tags] = await Promise.all([
+        fetchQuestions({ tag, module, search, view, offset, limit: PAGE_SIZE }),
+        fetchQuestionTags(view),
       ]);
-      setQuestions(rows);
+      if (version !== requestVersion.current) return;
+      setQuestions(page.items);
+      setTotal(page.total);
       setTagData(tags);
+      if (offset && page.items.length === 0) setOffset(Math.max(0, offset - PAGE_SIZE));
     } catch (error) {
+      if (version !== requestVersion.current) return;
       setNotice({
         kind: "error",
         text: error instanceof Error ? error.message : "加载题库失败",
       });
     } finally {
-      setLoading(false);
+      if (version === requestVersion.current) setLoading(false);
     }
-  }, [module, search, tag]);
+  }, [module, search, tag, view, offset]);
 
   useEffect(() => {
     void load();
-  }, [load]);
+    return () => { requestVersion.current += 1; };
+  }, [load, refresh]);
 
   useEffect(() => {
     fetchMaterials().then(setMaterials).catch(() => setMaterials([]));
@@ -154,7 +171,7 @@ export default function QuestionBankPage() {
           }`,
         });
       }
-      await load();
+      setRefresh((value) => value + 1);
     } catch (error) {
       setNotice({
         kind: "error",
@@ -169,12 +186,26 @@ export default function QuestionBankPage() {
     setBusy(id);
     try {
       await deleteQuestion(id);
-      setQuestions((current) => current.filter((item) => item.id !== id));
+      setRefresh((value) => value + 1);
     } catch (error) {
       setNotice({
         kind: "error",
         text: error instanceof Error ? error.message : "删除失败",
       });
+    } finally {
+      setBusy("");
+    }
+  };
+
+  const recheck = async (question: BankQuestion) => {
+    setBusy(question.id);
+    setNotice({ kind: "busy", text: "正在核对 PDF 原页…" });
+    try {
+      const updated = await recheckQuestionContext(question.id);
+      setNotice({ kind: "success", text: updated.quality_status === "approved" ? "已补齐作答条件，题目已移入可练。" : "已补齐作答条件，答案仍待复核。" });
+      setRefresh((value) => value + 1);
+    } catch (error) {
+      setNotice({ kind: "error", text: error instanceof Error ? error.message : "暂时无法补读原页。" });
     } finally {
       setBusy("");
     }
@@ -191,7 +222,7 @@ export default function QuestionBankPage() {
         current.map((item) => (item.id === updated.id ? updated : item)),
       );
       setEditing(null);
-      await load();
+      setRefresh((value) => value + 1);
     } catch (error) {
       setNotice({
         kind: "error",
@@ -225,7 +256,7 @@ export default function QuestionBankPage() {
           <div className="flex items-center gap-2">
             <select
               value={module}
-              onChange={(event) => setModule(event.target.value)}
+              onChange={(event) => { setModule(event.target.value); setOffset(0); }}
               className="h-9 rounded-lg border border-[#d8d0c4] bg-white px-2.5 text-xs outline-none focus:border-ink"
             >
               <option value="">全部模块</option>
@@ -296,30 +327,31 @@ export default function QuestionBankPage() {
           </div>
         )}
 
-        <div className="mt-5 flex flex-wrap items-center gap-3">
+        <div aria-label="题库分类" className="mt-5 flex gap-2">
+          {(Object.keys(BANK_VIEWS) as QuestionBankView[]).map((key) => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={view === key}
+              className={cn("rounded-lg border px-3 py-2 text-xs", view === key ? "border-ink bg-ink text-white" : "border-line bg-white")}
+              onClick={() => { setView(key); setModule(""); setTag(""); setOffset(0); }}
+            >
+              {BANK_VIEWS[key]}
+            </button>
+          ))}
+        </div>
+        <div className="mt-4 flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2 rounded-lg border border-[#d8d0c4] bg-white px-2.5">
             <Search className="h-3.5 w-3.5 text-[#a59d90]" />
             <input
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => { setSearch(event.target.value); setOffset(0); }}
               placeholder="搜索题干"
               className="h-9 w-48 bg-transparent text-xs outline-none"
             />
           </div>
           <span className="text-[11px] text-[#8a8475]">
-            {tag || module || search ? (
-              <>
-                筛选出 <strong className="text-ink">{questions.length}</strong> 道
-                {questions.length >= 300 ? "（上限 300，可再收窄条件）" : ""}
-                {module ? ` · 模块「${module}」` : ""}
-                {tag ? ` · 标签「${tag}」` : ""}
-              </>
-            ) : (
-              <>
-                共 <strong className="text-ink">{tagData?.total ?? 0}</strong> 道题
-                {questions.length >= 300 ? "，当前显示前 300 道" : ""}
-              </>
-            )}
+            共 <strong className="text-ink">{total}</strong> 道题
           </span>
           {(tag || module || search) && (
             <button
@@ -328,6 +360,7 @@ export default function QuestionBankPage() {
                 setTag("");
                 setModule("");
                 setSearch("");
+                setOffset(0);
               }}
               className="rounded-md border border-[#d8d0c4] bg-white px-2 py-1 text-[10px] text-[#6b6459] hover:border-ink hover:text-ink"
             >
@@ -340,7 +373,7 @@ export default function QuestionBankPage() {
           <div className="mt-3 flex flex-wrap gap-1.5">
             <button
               type="button"
-              onClick={() => setTag("")}
+              onClick={() => { setTag(""); setOffset(0); }}
               className={cn(
                 "rounded-full border px-2.5 py-1 text-[10px] font-medium",
                 tag === ""
@@ -354,7 +387,7 @@ export default function QuestionBankPage() {
               <button
                 key={item.tag}
                 type="button"
-                onClick={() => setTag(tag === item.tag ? "" : item.tag)}
+                onClick={() => { setTag(tag === item.tag ? "" : item.tag); setOffset(0); }}
                 className={cn(
                   "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[10px] font-medium",
                   tag === item.tag
@@ -379,7 +412,7 @@ export default function QuestionBankPage() {
           <div className="mt-5 space-y-2">
             {questions.length === 0 ? (
               <div className="rounded-xl border border-dashed border-[#d8d0c4] bg-white/50 px-6 py-12 text-center text-xs leading-6 text-[#8a8475]">
-                题库还是空的。上传带题目的资料后会自动识别，也可以在上面选一份资料重新识别。
+                这里暂无题目。
               </div>
             ) : (
               questions.map((question) => (
@@ -390,10 +423,18 @@ export default function QuestionBankPage() {
                   onEdit={() => setEditing(question)}
                   onCrop={() => setCropping(question)}
                   onDelete={() => void remove(question.id)}
+                  onRecheck={() => void recheck(question)}
                 />
               ))
             )}
           </div>
+        )}
+        {!loading && total > PAGE_SIZE && (
+          <nav aria-label="题库分页" className="mt-4 flex items-center justify-between text-sm">
+            <button type="button" className="disabled:opacity-40" disabled={offset === 0} onClick={() => setOffset(offset - PAGE_SIZE)}>上一页</button>
+            <span>{offset + 1}–{Math.min(offset + PAGE_SIZE, total)} / {total}</span>
+            <button type="button" className="disabled:opacity-40" disabled={offset + PAGE_SIZE >= total} onClick={() => setOffset(offset + PAGE_SIZE)}>下一页</button>
+          </nav>
         )}
       </div>
 
@@ -438,12 +479,14 @@ function QuestionCard({
   onEdit,
   onCrop,
   onDelete,
+  onRecheck,
 }: {
   question: BankQuestion;
   busy: boolean;
   onEdit: () => void;
   onCrop: () => void;
   onDelete: () => void;
+  onRecheck: () => void;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -465,15 +508,6 @@ function QuestionCard({
               className="mt-2 max-h-40 rounded-lg border border-line bg-white object-contain"
             />
           )}
-          {question.material_images?.length ? (
-            /* eslint-disable-next-line @next/next/no-img-element */
-            <img
-              src={`${API_BASE}${question.material_images[0]}`}
-              alt="题目材料"
-              loading="lazy"
-              className="mt-2 max-h-48 rounded-lg border border-line bg-white object-contain"
-            />
-          ) : null}
           <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
             {question.question_no ? (
               <span className="rounded-full bg-[#f1ece2] px-2 py-0.5 text-[10px]">
@@ -496,7 +530,7 @@ function QuestionCard({
         </div>
         <div className="flex shrink-0 items-center gap-1">
           {busy && <Loader2 className="h-3.5 w-3.5 animate-spin text-[#8a8475]" />}
-          {question.page_image_url && (
+          {question.page_image_url && question.quality_status !== "source_only" && (
             <button
               type="button"
               onClick={onCrop}
@@ -508,6 +542,11 @@ function QuestionCard({
               <Crop className="h-3 w-3" />
             </button>
           )}
+          {question.quality_status === "source_only" ? (
+            <Link href={`/exams?set=${encodeURIComponent(question.paper_set_id)}`} className="rounded-md border px-2 py-1 text-xs">
+              打开套卷
+            </Link>
+          ) : <>
           <button
             type="button"
             onClick={onEdit}
@@ -522,10 +561,11 @@ function QuestionCard({
             onClick={onDelete}
             disabled={busy}
             className="rounded-md border border-[#ecc9c2] p-1.5 text-[#a33a2a] disabled:opacity-40"
-            aria-label="删除题目"
+            aria-label="从题库移出"
           >
             <Trash2 className="h-3 w-3" />
           </button>
+          </>}
         </div>
       </div>
 
@@ -542,6 +582,19 @@ function QuestionCard({
 
       {open && (
         <div className="mt-2 space-y-2 rounded-lg bg-[#faf7f1] px-3 py-2 text-[11px] leading-5 text-[#5f5a4d]">
+          <QuestionContext question={question} />
+          {question.material_images?.map((url, index) => (
+            /* eslint-disable-next-line @next/next/no-img-element */
+            <img key={url} src={`${API_BASE}${url}`} alt={`题目材料 ${index + 1}`} loading="lazy"
+              className="max-w-full rounded-lg border border-line bg-white" />
+          ))}
+          <p className="whitespace-pre-wrap text-sm leading-6">{question.stem}</p>
+          {question.source === "material" && question.context_review === "缺少题干列出的作答条件" && question.source_page ? (
+            <button type="button" disabled={busy} onClick={onRecheck}
+              className="rounded-md border border-line bg-white px-2 py-1 text-xs">
+              从原页补读条件
+            </button>
+          ) : null}
           {question.options.length > 0 && (
             <div className="space-y-1">
               {question.options.map((option) => (
@@ -549,7 +602,7 @@ function QuestionCard({
                   <span
                     className={cn(
                       "shrink-0 font-medium",
-                      option.key === question.answer
+                      question.answer.split("、").includes(option.key)
                         ? "text-[#2f5d50]"
                         : "text-[#8a8475]",
                     )}
@@ -571,7 +624,11 @@ function QuestionCard({
             <p className="text-[9px] text-[#a59d90]">
               来源：{question.source}
               {question.material_id ? ` · ${question.material_id.slice(0, 8)}` : ""}
+              {question.source_page ? ` · 原 PDF 第 ${question.source_page} 页` : ""}
             </p>
+          )}
+          {question.quality_status === "needs_review" && (
+            <p>{question.review_reason || "请核对原题内容、材料和答案。"}</p>
           )}
         </div>
       )}
@@ -986,6 +1043,7 @@ function EditDrawer({
   const [module, setModule] = useState(question.module);
   const [answer, setAnswer] = useState(question.answer);
   const [difficulty, setDifficulty] = useState(question.difficulty);
+  const [approve, setApprove] = useState(false);
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/30 p-0 sm:p-4">
@@ -1067,6 +1125,12 @@ function EditDrawer({
           </label>
         </div>
 
+        {question.quality_status === "needs_review" && !question.paper_set_id && (
+          <label className="mt-4 flex items-center gap-2 text-xs">
+            <input type="checkbox" checked={approve} onChange={(event) => setApprove(event.target.checked)} />
+            题干、选项和答案已核对，移入可练
+          </label>
+        )}
         <button
           type="button"
           disabled={busy}
@@ -1074,6 +1138,7 @@ function EditDrawer({
             onSave({
               module,
               answer,
+              review_approved: approve,
               difficulty,
               tags: tagText
                 .split(/[、,，;；\s]+/)

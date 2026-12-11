@@ -1,10 +1,14 @@
+import asyncio
+import json
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Attempt
+from app.db.models import Attempt, Exam, Material
 from app.db.session import get_db
+from app.exams.reviews import ReviewError, list_mistakes, question_review
 from app.exams.service import (
     ExamError,
     delete_exam,
@@ -16,6 +20,7 @@ from app.exams.service import (
     list_attempts,
     list_exams,
     save_answers,
+    set_attempt_timer,
     start_attempt,
     submit_attempt,
 )
@@ -24,14 +29,39 @@ from app.schemas.exams import (
     AttemptStart,
     AttemptState,
     AttemptSummary,
+    AttemptTimer,
+    AttemptTimerUpdate,
     ExamGenerateRequest,
     ExamOut,
     ExamTake,
     SubmitRequest,
 )
+from app.services.paper_set_pdf import copy_pdf_pages, original_pdf_path
 from app.services.settings_service import load_llm_settings
 
 router = APIRouter(prefix="/api", tags=["exams"])
+
+
+@router.get("/exams/{exam_id}/source.pdf")
+async def exam_source_pdf(
+    exam_id: str, db: Annotated[AsyncSession, Depends(get_db)]
+) -> Response:
+    exam = await db.get(Exam, exam_id)
+    config = json.loads(exam.config_json or "{}") if exam and exam.source == "paper_set" else {}
+    if config.get("presentation") != "pdf":
+        raise HTTPException(status_code=404, detail="试卷没有可查看的原 PDF。")
+    material = await db.get(Material, config["material_id"])
+    path = original_pdf_path(material)
+    if path is None:
+        raise HTTPException(status_code=404, detail="原 PDF 不存在。")
+    try:
+        data = await asyncio.to_thread(copy_pdf_pages, path, config["start_page"], config["end_page"])
+    except (ValueError, RuntimeError, OSError) as exc:
+        raise HTTPException(status_code=422, detail="无法读取套卷的 PDF 原页。") from exc
+    return Response(
+        data, media_type="application/pdf",
+        headers={"Content-Disposition": "inline", "Cache-Control": "private, max-age=3600"},
+    )
 
 
 @router.post("/exams/generate", response_model=ExamOut)
@@ -117,6 +147,20 @@ async def attempt_state(
     return AttemptState(**data)
 
 
+@router.put("/attempts/{attempt_id}/timer", response_model=AttemptTimer)
+async def update_attempt_timer(
+    attempt_id: str,
+    payload: AttemptTimerUpdate,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user_id: str = "local-user",
+) -> AttemptTimer:
+    try:
+        state = await set_attempt_timer(db, attempt_id, user_id, payload.paused)
+    except ExamError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return AttemptTimer(**state)
+
+
 @router.post("/attempts/{attempt_id}/answers")
 async def save(
     attempt_id: str,
@@ -138,11 +182,7 @@ async def submit(
     payload: SubmitRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
-    """交卷：保存答案后立即返回，批改在后台跑，完成后发通知。
-
-    批改要给每道错题生成讲解，几十秒到几分钟。同步等会让学生一直卡在
-    交卷界面，所以改成先返回 grading 状态。
-    """
+    """保存答案后在后台判分，逐题讲解由报告页触发。"""
     try:
         await submit_attempt(
             db, attempt_id, [item.model_dump() for item in payload.answers]
@@ -165,3 +205,25 @@ async def report(
     except ExamError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return data
+
+
+@router.get("/exam-mistakes")
+async def exam_mistakes(
+    db: Annotated[AsyncSession, Depends(get_db)], user_id: str = "local-user"
+) -> list[dict]:
+    return await list_mistakes(db, user_id)
+
+
+@router.get("/attempts/{attempt_id}/questions/{question_id}/review")
+@router.post("/attempts/{attempt_id}/questions/{question_id}/review")
+async def attempt_question_review(
+    attempt_id: str,
+    question_id: str,
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user_id: str = "local-user",
+) -> dict:
+    try:
+        return await question_review(db, attempt_id, question_id, user_id, start=request.method == "POST")
+    except ReviewError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc

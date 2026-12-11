@@ -6,13 +6,16 @@ import type {
   AttemptStart,
   AttemptState,
   AttemptSummary,
+  AttemptTimer,
   BankQuestion,
+  BankQuestionPage,
   BankTagsResponse,
   ExtractJob,
   BillingOverview,
   ChatMessage,
   ConnectInfo,
   ExamConfig,
+  ExamMistake,
   ExamSummary,
   ExamTake,
   ExtractionResult,
@@ -22,12 +25,14 @@ import type {
   Material,
   MaterialDetail,
   ModelListResult,
+  MistakeReview,
   NotificationItem,
   NotificationList,
   PaperDetail,
   PaperQuestion,
   PaperSet,
   PaperSummary,
+  QuestionBankView,
   PlanTask,
   SearchResponse,
   SessionSummary,
@@ -475,19 +480,23 @@ export async function fetchQuestions(options?: {
   materialId?: string;
   search?: string;
   limit?: number;
-}): Promise<BankQuestion[]> {
+  offset?: number;
+  view?: QuestionBankView;
+}): Promise<BankQuestionPage> {
   const params = new URLSearchParams();
   if (options?.tag) params.set("tag", options.tag);
   if (options?.module) params.set("module", options.module);
   if (options?.subject) params.set("subject", options.subject);
   if (options?.materialId) params.set("material_id", options.materialId);
   if (options?.search) params.set("search", options.search);
-  params.set("limit", String(options?.limit ?? 200));
-  return request(`/api/questions?${params.toString()}`);
+  params.set("limit", String(options?.limit ?? 50));
+  params.set("offset", String(options?.offset ?? 0));
+  params.set("view", options?.view ?? "ready");
+  return request(`/api/questions/page?${params.toString()}`);
 }
 
-export async function fetchQuestionTags(): Promise<BankTagsResponse> {
-  return request("/api/questions/tags");
+export async function fetchQuestionTags(view: QuestionBankView): Promise<BankTagsResponse> {
+  return request(`/api/questions/tags?view=${view}`);
 }
 
 export async function cropQuestion(
@@ -498,6 +507,10 @@ export async function cropQuestion(
     method: "POST",
     body: JSON.stringify({ bbox }),
   });
+}
+
+export function recheckQuestionContext(id: string): Promise<BankQuestion> {
+  return request(`/api/questions/${encodeURIComponent(id)}/context/recheck`, { method: "POST" });
 }
 
 export async function updateQuestion(
@@ -515,7 +528,7 @@ export async function updateQuestion(
       | "difficulty"
       | "tags"
     >
-  >,
+  > & { review_approved?: boolean },
 ): Promise<BankQuestion> {
   return request(`/api/questions/${encodeURIComponent(id)}`, {
     method: "PATCH",
@@ -617,6 +630,13 @@ export async function startAttempt(
   );
 }
 
+export function setAttemptTimer(attemptId: string, paused: boolean): Promise<AttemptTimer> {
+  return request(
+    `/api/attempts/${encodeURIComponent(attemptId)}/timer?user_id=${encodeURIComponent(getUserId())}`,
+    { method: "PUT", body: JSON.stringify({ paused }) },
+  );
+}
+
 export async function saveAttemptAnswers(
   attemptId: string,
   answers: AnswerItem[],
@@ -647,6 +667,19 @@ export async function fetchAttemptReport(
   attemptId: string,
 ): Promise<AttemptReport> {
   return request(`/api/attempts/${encodeURIComponent(attemptId)}/report`);
+}
+
+export function fetchExamMistakes(): Promise<ExamMistake[]> {
+  return request(`/api/exam-mistakes?user_id=${encodeURIComponent(getUserId())}`);
+}
+
+export function fetchQuestionReview(
+  attemptId: string, questionId: string, start: boolean,
+): Promise<MistakeReview> {
+  return request(
+    `/api/attempts/${encodeURIComponent(attemptId)}/questions/${encodeURIComponent(questionId)}/review?user_id=${encodeURIComponent(getUserId())}`,
+    { method: start ? "POST" : "GET" },
+  );
 }
 
 export async function fetchAttemptState(

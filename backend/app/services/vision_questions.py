@@ -20,9 +20,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import DATA_DIR, UPLOAD_DIR, get_settings
 from app.db.models import Chunk, KnowledgePoint, Material, Question
-from app.rag.page_images import render_pages
+from app.rag.page_images import is_sparse_page, render_pages
 from app.schemas.settings import LlmSettings
 from app.services.paper_images import crop_question
+from app.services.question_context import SharedContext, context_gap, store_context
+from app.services.question_identity import (
+    question_is_referenced,
+    requires_question_image,
+    text_fingerprint,
+)
 from app.services.question_validation import check_question
 from app.services.usage import record_usage
 from app.services.vision import (
@@ -63,7 +69,7 @@ _PAGE_PROMPT = """你是考公题目识别助手。下面是一页讲义或题�
   "answer":"A/B/C/D 或空字符串",
   "explanation":"...",
   "bbox":[x1,y1,x2,y2],
-  "confidence":0.0
+  "confidence":0.0,"context_complete":true,"material_text":"","material_pages":[]
 }]}
 
 规则：
@@ -76,7 +82,11 @@ _PAGE_PROMPT = """你是考公题目识别助手。下面是一页讲义或题�
 5. 不要识别目录、纯知识点讲解、没有选项的正文。
 6. 一页有多道题就全部返回；没有完整题就返回空数组。
 7. number 优先填页面上的「案例 X.Y.Z」编号；没有就填页内题号。
-8. 不要输出 Markdown 代码块或任何解释性文字。"""
+8. 只识别标记为目标页且在该页开始的题。相邻页仅用于补读题目或共用材料。
+9. 保留全部编号条件。将明确属于该题的共用材料原文放进 material_text，其页码按图片标签填入
+   material_pages。跨页续文或图表也要填入其页码。只有确认题干、条件、图表及选项齐全才把
+   context_complete 设为 true。缺页或材料归属不清时设为 false；不要补造文字。
+10. 不要输出 Markdown 代码块或任何解释性文字。"""
 
 
 def _clip(value: object, limit: int) -> str:
@@ -122,14 +132,6 @@ def _normalize_bbox(raw: object) -> list[float] | None:
     return [x1, y1, x2, y2]
 
 
-def _stem_fingerprint(stem: str) -> str:
-    cleaned = re.sub(r"^[\s\d.．、]+", "", stem)
-    cleaned = re.sub(
-        r"[\s　]+|[“”\"'，。、；：？！,.;:?!【】（）()]", "", cleaned
-    )
-    return hashlib.sha1(cleaned[:80].encode()).hexdigest()[:16]
-
-
 def _expand_bboxes(
     items: list[dict],
     *,
@@ -167,15 +169,29 @@ def _expand_bboxes(
         item["bbox"] = [0.01, top, 0.99, min(0.99, bottom)]
 
 
-def _vision_question_id(material_id: str, page: int, stem: str) -> str:
+def _vision_question_id(
+    material_id: str, page: int, fingerprint: str, position: int, bbox: list[float] | None
+) -> str:
+    anchor = round(bbox[1] * 200) if bbox else ""
     digest = hashlib.sha1(
-        f"vision|{material_id}|{page}|{stem[:200]}".encode()
+        f"vision|{material_id}|{page}|{fingerprint}|{position}|{anchor}".encode()
     ).hexdigest()[:16]
     return f"q-vision-{digest}"
 
 
 def _relative(path: Path) -> str:
     return str(path.resolve().relative_to(UPLOAD_DIR.resolve()))
+
+
+def _nearby_crop(raw: str, bbox: list[float]) -> bool:
+    try:
+        old = _normalize_bbox(json.loads(raw))
+    except (TypeError, ValueError):
+        return False
+    if old is None:
+        return False
+    overlap = min(old[3], bbox[3]) - max(old[1], bbox[1])
+    return abs(old[1] - bbox[1]) < 0.035 and overlap >= 0.65 * max(old[3] - old[1], bbox[3] - bbox[1])
 
 
 def _candidate_pages(chunks: list[Chunk]) -> list[int]:
@@ -206,6 +222,26 @@ def _candidate_pages(chunks: list[Chunk]) -> list[int]:
     return sorted(pages)
 
 
+def visual_review_pages(
+    chunks: list[Chunk], *, complete_pages: set[int], incomplete_pages: set[int], page_count: int
+) -> list[int]:
+    texts: dict[int, list[str]] = {}
+    visual = set()
+    for chunk in chunks:
+        if not chunk.page:
+            continue
+        texts.setdefault(chunk.page, []).append(chunk.content or "")
+        if chunk.figure_paths_json not in (None, "", "[]") or re.search(
+            r"如图|下图|下表|如表|图形中|见图|图表|图\s*[\d一二三]", chunk.content or ""
+        ):
+            visual.add(chunk.page)
+    sparse = {
+        page for page, parts in texts.items() if is_sparse_page("\n".join(parts))
+    } | (set(range(1, page_count + 1)) - texts.keys())
+    candidates = visual | incomplete_pages | (set(_candidate_pages(chunks)) - complete_pages)
+    return [*sorted(candidates), *sorted(sparse - candidates)]
+
+
 def _clean_stem(text: str) -> str:
     match = _QUESTION_START_RE.search(text)
     if match and match.start() > 0:
@@ -222,6 +258,7 @@ def _normalize_question(
     kp_name: str,
     tags: list[str],
     answer_map: dict[str, str],
+    available_pages: set[int] | None = None,
 ) -> dict | None:
     raw_stem = _clip(raw.get("stem"), 2000)
     stem = _clean_stem(_LEADING_LABEL_RE.sub("", raw_stem))
@@ -239,8 +276,10 @@ def _normalize_question(
     answer = _clip(raw.get("answer"), 1).upper()
     if answer not in {"A", "B", "C", "D"}:
         answer = ""
-    if not answer and case_number:
-        answer = answer_map.get(case_number, "")
+    known_answer = answer_map.get(case_number, "")
+    conflict = bool(known_answer and answer and known_answer != answer)
+    if known_answer:
+        answer = known_answer
     explanation = _clip(raw.get("explanation"), 1200)
     confidence = raw.get("confidence")
     try:
@@ -257,7 +296,31 @@ def _normalize_question(
         options_json=options_json,
         answer_json=answer_json,
     )
-    quality = "approved" if ok and confidence >= 0.6 else "needs_review"
+    bbox = _normalize_bbox(raw.get("bbox"))
+    material_text = _clip(raw.get("material_text"), 16000)
+    material_pages = raw.get("material_pages") or []
+    context_pages = {
+        value for value in material_pages
+        if type(value) is int and available_pages and value in available_pages
+    } if isinstance(material_pages, list) else set()
+    valid_pages = isinstance(material_pages, list) and all(
+        type(value) is int and value in (available_pages or ()) for value in material_pages
+    )
+    complete = raw.get("context_complete") is True and valid_pages
+    unsupported_context = available_pages is not None and (
+        not valid_pages or bool(material_text and not context_pages)
+    )
+    if not (complete and context_pages):
+        material_text = ""
+    gap = context_gap(
+        stem, options_json, material_text=material_text,
+        has_visuals=bool(bbox and (complete or available_pages is None)),
+    )
+    if unsupported_context or raw.get("context_complete") is False or (
+        available_pages is not None and requires_question_image(stem, options_json) and not complete
+    ):
+        gap = gap or "待核对图表、续页或共用材料"
+    quality = "approved" if ok and bbox and confidence >= 0.6 and not conflict and not gap else "needs_review"
     source_line = f"来源：{material.title} 第 {page} 页"
     explanation = (
         f"{explanation}\n\n{source_line}".strip() if explanation else source_line
@@ -273,8 +336,12 @@ def _normalize_question(
         "knowledge_point_id": kp_id,
         "knowledge_point_name": kp_name,
         "quality_status": quality,
-        "bbox": _normalize_bbox(raw.get("bbox")),
+        "bbox": bbox,
         "confidence": confidence,
+        "context_review": gap,
+        "context": SharedContext(material_text, tuple(sorted(context_pages))) if material_text else None,
+        "source_pages": sorted({page} | context_pages) if complete else [page],
+        "question_no": int(number) if number.isdecimal() and int(number) <= 999 else 0,
     }
 
 
@@ -287,12 +354,19 @@ async def _extract_page(
     kp_name: str,
     tags: list[str],
     answer_map: dict[str, str],
+    neighbor_images: dict[int, Path] | None = None,
 ) -> tuple[list[dict], str, int, int]:
+    inputs = {page: image, **(neighbor_images or {})}
+    ordered = sorted(inputs.items())
     result = await vision_json(
         llm,
         system=_SYSTEM_PROMPT,
         prompt=_PAGE_PROMPT,
-        image_paths=[image],
+        image_paths=[path for _, path in ordered],
+        image_labels=[
+            f"原 PDF 第 {number} 页（{'目标页' if number == page else '相邻页'}）"
+            for number, _ in ordered
+        ],
         session_hint=f"vision-questions:{material.id}",
         max_tokens=VISION_MAX_TOKENS,
     )
@@ -315,6 +389,7 @@ async def _extract_page(
                 kp_name=kp_name,
                 tags=tags,
                 answer_map=answer_map,
+                available_pages=set(inputs),
             )
             if item is not None:
                 item["page"] = page
@@ -332,6 +407,8 @@ async def extract_vision_questions(
     *,
     progress: Callable[[int, int], Awaitable[None]] | None = None,
     max_pages: int = MAX_VISION_PAGES,
+    candidate_pages: list[int] | None = None,
+    context_pages: set[int] | None = None,
 ) -> dict:
     """识别这份 PDF 里的图片题并入库，返回统计和提示。"""
     if get_settings().mock_llm:
@@ -362,7 +439,8 @@ async def extract_vision_questions(
     for chunk in chunks:
         for number, letter in _CASE_ANSWER_RE.findall(chunk.content or ""):
             answer_map[number] = letter
-    candidate_pages = _candidate_pages(chunks)
+    if candidate_pages is None:
+        candidate_pages = _candidate_pages(chunks)
     if not candidate_pages:
         return {"questions": 0, "warning": "没有找到疑似图片题的页面。"}
     truncated = len(candidate_pages) > max_pages
@@ -395,19 +473,27 @@ async def extract_vision_questions(
             None,
         )
 
+    needs_neighbors = set(pages) & (context_pages or set())
+    adjacent = {
+        value for page in needs_neighbors for value in (page - 1, page + 1)
+        if 1 <= value <= material.pdf_page_count
+    }
     page_images = await asyncio.to_thread(
         render_pages,
         source,
-        pages,
+        sorted(set(pages) | adjacent),
         UPLOAD_DIR / material.id / "pages",
     )
     image_by_page = {image.page: image.path for image in page_images}
 
-    existing_fingerprints = {
-        _stem_fingerprint(stem)
-        for stem in (await db.execute(select(Question.stem))).scalars()
-        if stem
-    }
+    existing: dict[tuple[int, str], list[Question]] = {}
+    text_questions: dict[tuple[int, str], list[Question]] = {}
+    for row in await db.scalars(select(Question).where(
+        Question.source.in_(["vision", "material"]), Question.material_id == material.id,
+        Question.source_page.in_(pages),
+    )):
+        index = existing if row.source == "vision" else text_questions
+        index.setdefault((row.source_page, text_fingerprint(row.stem, row.options_json)), []).append(row)
     warnings: list[str] = []
     created = 0
     needs_review = 0
@@ -470,6 +556,10 @@ async def extract_vision_questions(
                     page_kp_name,
                     tags,
                     answer_map,
+                    neighbor_images={
+                        number: image_by_page[number] for number in (page - 1, page + 1)
+                        if page in needs_neighbors and number in image_by_page
+                    },
                 )
             )
         results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -487,25 +577,39 @@ async def extract_vision_questions(
                 warnings.append(f"第 {page} 页：{page_warning}")
             _expand_bboxes(items)
 
-            for item in items:
-                fingerprint = _stem_fingerprint(item["stem"])
-                if fingerprint in existing_fingerprints:
+            used: set[str] = set()
+            for position, item in enumerate(items):
+                fingerprint = text_fingerprint(item["stem"], item["options_json"])
+                matching_text = text_questions.get((page, fingerprint), [])
+                if any(row.quality_status == "approved" for row in matching_text):
                     continue
-                existing_fingerprints.add(fingerprint)
-                qid = _vision_question_id(material.id, page, item["stem"])
+                qid = _vision_question_id(material.id, page, fingerprint, position, item["bbox"])
+                row = await db.get(Question, qid)
+                if row is None and item["bbox"]:
+                    row = next((
+                        old for old in existing.get((page, fingerprint), [])
+                        if old.id not in used and _nearby_crop(old.crop_bbox_json, item["bbox"])
+                    ), None)
+                if row is not None:
+                    used.add(row.id)
+                if row is not None and (
+                    row.quality_status != "needs_review" or item["quality_status"] != "approved"
+                    or await question_is_referenced(db, row.id)
+                ):
+                    continue
                 target = QUESTION_DIR / f"{qid}.jpg"
                 cropped = await asyncio.to_thread(
                     crop_question, item["page_image"], target, item["bbox"]
                 )
                 if not cropped:
+                    item["quality_status"] = "needs_review"
                     cropped = await asyncio.to_thread(
                         crop_question, item["page_image"], target, None
                     )
                 if not cropped:
                     warnings.append(f"第 {page} 页有一道题图片裁剪失败")
                     continue
-                db.add(
-                    Question(
+                candidate = Question(
                         id=qid,
                         type="single",
                         subject=material.subject,
@@ -519,8 +623,17 @@ async def extract_vision_questions(
                         difficulty=item["difficulty"],
                         source=item["source"],
                         material_id=material.id,
+                        content_hash=fingerprint,
                         image_path=_relative(target),
                         source_page=page,
+                        question_no=item["question_no"],
+                        context_review=item["context_review"],
+                        context_id=await store_context(db, material.id, item["context"]) if item["context"] else "",
+                        source_pages_json=json.dumps(item["source_pages"]),
+                        material_images_json=json.dumps([
+                            _relative(image_by_page[number]) for number in item["source_pages"]
+                            if number != page and number in image_by_page
+                        ]),
                         image_page_path=_relative(item["page_image"]),
                         crop_bbox_json=(
                             json.dumps(item["bbox"], ensure_ascii=False)
@@ -529,12 +642,24 @@ async def extract_vision_questions(
                         ),
                         tags_json=item["tags_json"],
                         quality_status=item["quality_status"],
-                    )
                 )
-                created += 1
+                if row is None:
+                    db.add(candidate)
+                    existing.setdefault((page, fingerprint), []).append(candidate)
+                    used.add(candidate.id)
+                    created += 1
+                else:
+                    for key in ("answer_json", "explanation", "quality_status", "image_path",
+                                "image_page_path", "crop_bbox_json", "context_review", "context_id",
+                                "source_pages_json", "material_images_json", "question_no"):
+                        setattr(row, key, getattr(candidate, key))
                 if item["quality_status"] != "approved":
                     needs_review += 1
-                if created % 20 == 0:
+                else:
+                    for text_row in matching_text:
+                        if text_row.quality_status == "needs_review":
+                            text_row.quality_status = "archived"
+                if created and created % 20 == 0:
                     await db.commit()
         if progress is not None:
             try:

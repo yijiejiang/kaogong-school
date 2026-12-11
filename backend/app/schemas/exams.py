@@ -26,7 +26,13 @@ class ExamQuestionOut(BaseModel):
     knowledge_point_name: str = ""
     image_url: str = ""
     material_images: list[str] = Field(default_factory=list)
+    material_id: str = ""
+    context_text: str = ""
+    context_review: str = ""
+    source_pages: list[int] = Field(default_factory=list)
     question_no: int = 0
+    use_original_pdf: bool = False
+    suggested_pdf_page: int | None = None
 
 
 class ExamOut(BaseModel):
@@ -43,8 +49,16 @@ class ExamOut(BaseModel):
     created_at: str
 
 
+class ExamSourcePdf(BaseModel):
+    material_id: str
+    start_page: int
+    end_page: int
+    pdf_url: str | None = None
+
+
 class ExamTake(ExamOut):
     questions: list[ExamQuestionOut] = Field(default_factory=list)
+    source_pdf: ExamSourcePdf | None = None
 
 
 class AnswerIn(BaseModel):
@@ -60,11 +74,20 @@ class SubmitRequest(BaseModel):
     answers: list[AnswerIn] = Field(default_factory=list)
 
 
-class AttemptStart(BaseModel):
+class AttemptTimerUpdate(BaseModel):
+    paused: bool
+
+
+class AttemptTimer(BaseModel):
+    timer_paused: bool = False
+    remaining_seconds: int = 0
+    remaining_milliseconds: int = 0
+
+
+class AttemptStart(AttemptTimer):
     attempt_id: str
     status: str
     started_at: str
-    remaining_seconds: int
     exam: ExamTake
     answers: dict[str, Any] = Field(default_factory=dict)
 
@@ -83,6 +106,10 @@ class QuestionFeedback(BaseModel):
     explanation: str = ""
     image_url: str = ""
     material_images: list[str] = Field(default_factory=list)
+    material_id: str = ""
+    context_text: str = ""
+    context_review: str = ""
+    source_pages: list[int] = Field(default_factory=list)
     question_no: int = 0
     knowledge_point_id: str = ""
     knowledge_point_name: str = ""
@@ -121,11 +148,10 @@ class AttemptReport(BaseModel):
     summary: str = ""
 
 
-class AttemptState(BaseModel):
+class AttemptState(AttemptTimer):
     attempt_id: str
     status: str
     started_at: str | None = None
-    remaining_seconds: int = 0
     exam: ExamTake | None = None
     answers: dict[str, Any] = Field(default_factory=dict)
     report: AttemptReport | None = None

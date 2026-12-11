@@ -31,6 +31,8 @@ from app.db.session import SessionLocal, init_db
 from app.exams.bank import seed_question_bank
 from app.knowledge.seed import seed_knowledge_tree
 from app.services.ingestion import recover_stale_jobs
+from app.services.question_context import audit_existing_contexts
+from app.services.question_identity import backfill_question_pages
 from app.services.scheduler import notification_loop
 
 logging.basicConfig(level=logging.INFO)
@@ -48,6 +50,10 @@ async def lifespan(app: FastAPI):
     async with SessionLocal() as db:
         await seed_knowledge_tree(db)
         await seed_question_bank(db)
+        if restored := await backfill_question_pages(db):
+            logger.info("Recovered PDF page references for %d bank questions", restored)
+        if pending := await audit_existing_contexts(db):
+            logger.info("Flagged %d bank questions with missing context", pending)
     await recover_stale_jobs()
     scheduler = (
         asyncio.create_task(notification_loop()) if cfg.enable_scheduler else None

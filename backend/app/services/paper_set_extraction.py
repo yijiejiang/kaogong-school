@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import uuid
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -13,17 +15,25 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import DATA_DIR, UPLOAD_DIR, get_settings
-from app.db.models import ExamQuestion, Job, Material, PaperSet, Question
+from app.db.models import Job, Material, PaperSet, Question
 from app.db.session import SessionLocal
 from app.rag.page_images import render_pages
 from app.schemas.settings import LlmSettings
 from app.services.answer_key import load_set_answers
-from app.services.paper_images import crop_question
-from app.services.question_validation import check_question
+from app.services.paper_images import crop_question_pages
+from app.services.paper_set_verification import (
+    VERIFICATION_VERSION,
+    has_visual_material,
+    verified_question_ids,
+    verify_paper_crops,
+)
+from app.services.question_assets import PAPER_ORIGINAL_SOURCE
+from app.services.question_identity import question_is_referenced, revise_question, text_fingerprint
+from app.services.question_validation import answer_payload, check_question
 from app.services.settings_service import load_llm_settings
 from app.services.usage import record_usage
-from app.services.vision import resolve_vision_endpoint, vision_json
-from app.services.vision_questions import _normalize_bbox, _stem_fingerprint
+from app.services.vision import VisionError, resolve_vision_endpoint, vision_json
+from app.services.vision_questions import _normalize_bbox
 
 logger = logging.getLogger(__name__)
 
@@ -42,19 +52,31 @@ def _pdf_path(material: Material) -> Path:
     return path
 
 
-def _to_pdf_page(value: int, paper_set: PaperSet, offset: int) -> int | None:
-    if paper_set.start_page <= value <= paper_set.end_page:
-        return value
-    candidate = value + offset
-    if paper_set.start_page <= candidate <= paper_set.end_page:
-        return candidate
-    relative = paper_set.start_page + value - 1
-    if (
-        1 <= value <= paper_set.end_page - paper_set.start_page + 1
-        and paper_set.start_page <= relative <= paper_set.end_page
-    ):
-        return relative
-    return None
+REGION_INSTRUCTIONS = (
+    "regions 中的 pdf_page 必须照抄本次提供的 PDF 页号，不能使用页脚印刷页码。"
+    "bbox 为该页内归一化坐标 [左,上,右,下]。"
+    "跨页内容按阅读顺序逐页返回，每页一个框。没有看到完整范围就返回空数组。"
+    "框要包含本题内容并排除前后题、页眉和页脚。"
+)
+
+
+def _parse_regions(raw: object, pages: set[int]) -> list[dict]:
+    if not isinstance(raw, list) or not raw:
+        return []
+    regions: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            return []
+        page = item.get("pdf_page")
+        bbox = _normalize_bbox(item.get("bbox"))
+        if type(page) is not int or page not in pages or not bbox:
+            return []
+        if not all(math.isfinite(value) for value in bbox):
+            return []
+        if regions and page != regions[-1]["pdf_page"] + 1:
+            return []
+        regions.append({"pdf_page": page, "bbox": bbox})
+    return regions
 
 
 def _normalize_options(raw: object) -> list[dict]:
@@ -76,33 +98,24 @@ def _normalize_options(raw: object) -> list[dict]:
 
 def _parse_payload(
     payload: dict,
-    paper_set: PaperSet,
-    offset: int,
+    pages: set[int],
 ) -> tuple[list[dict], list[dict]]:
     raw_materials = payload.get("materials")
     raw_questions = payload.get("questions")
     materials: list[dict] = []
+    groups: dict[int, int] = {}
     if isinstance(raw_materials, list):
         for index, item in enumerate(raw_materials):
             if not isinstance(item, dict):
                 continue
-            pages: list[int] = []
-            raw_pages = item.get("pages") or item.get("page")
-            if not isinstance(raw_pages, list):
-                raw_pages = [raw_pages]
-            for value in raw_pages:
-                try:
-                    page = _to_pdf_page(int(value), paper_set, offset)
-                except (TypeError, ValueError):
-                    page = None
-                if page and page not in pages:
-                    pages.append(page)
+            group = item.get("index", index)
+            if type(group) is not int or group in groups:
+                continue
+            groups[group] = len(materials)
             materials.append(
                 {
-                    "index": index,
-                    "pages": pages,
-                    "bbox": _normalize_bbox(item.get("bbox")),
-                    "text": str(item.get("text") or "")[:2000],
+                    "regions": _parse_regions(item.get("regions"), pages),
+                    "visual_material": item.get("visual_material") is True,
                 }
             )
 
@@ -117,17 +130,17 @@ def _parse_payload(
             for question in item.get("questions") or []:
                 if isinstance(question, dict):
                     question = dict(question)
-                    question.setdefault("material_index", index)
+                    question.setdefault("material_index", item.get("index", index))
                     nested.append(question)
         raw_questions = nested
 
     questions: list[dict] = []
     seen: set[int] = set()
-    for position, item in enumerate(raw_questions):
+    for item in raw_questions:
         if not isinstance(item, dict):
             continue
         try:
-            number = int(item.get("no") or item.get("number") or position + 1)
+            number = int(item.get("no") or item.get("number"))
         except (TypeError, ValueError):
             continue
         if number <= 0 or number in seen:
@@ -136,27 +149,16 @@ def _parse_payload(
         options = _normalize_options(item.get("options"))
         if not stem or not options:
             continue
-        try:
-            group = int(item.get("material_index") or 0)
-        except (TypeError, ValueError):
-            group = 0
-        if materials:
-            group = max(0, min(group, len(materials) - 1))
-        else:
-            group = 0
-        try:
-            question_page = _to_pdf_page(
-                int(item.get("page") or 0), paper_set, offset
-            )
-        except (TypeError, ValueError):
-            question_page = None
+        group = item.get("material_index")
+        material_group = groups.get(group, -1) if type(group) is int else -1
         seen.add(number)
         questions.append(
             {
                 "no": number,
-                "material_group": group,
-                "page": question_page,
-                "bbox": _normalize_bbox(item.get("bbox")),
+                "material_group": material_group,
+                "needs_material": group is not None,
+                "visual_material": item.get("visual_material") is True,
+                "regions": _parse_regions(item.get("regions"), pages),
                 "stem": stem[:4000],
                 "options": options,
             }
@@ -165,93 +167,109 @@ def _parse_payload(
     return materials, questions
 
 
-def _material_pages(
-    materials: list[dict],
-    paper_set: PaperSet,
-) -> list[list[int]]:
-    result: list[list[int]] = []
-    for index, material in enumerate(materials):
-        pages = list(material.get("pages") or [])
-        if not pages:
-            page = paper_set.start_page + min(
-                index, max(0, paper_set.end_page - paper_set.start_page)
-            )
-            pages = [page]
-        result.append(pages)
-    return result
-
-
 def _relative(path: Path) -> str:
     return str(path.resolve().relative_to(UPLOAD_DIR.resolve()))
 
 
-def _material_images(
-    material: Material,
-    paper_set: PaperSet,
+def _crop_regions(
+    regions: list[dict], page_images: dict[int, Path], target: Path
+) -> Path | None:
+    inputs = [(page_images[part["pdf_page"]], part["bbox"]) for part in regions]
+    return target if crop_question_pages(inputs, target) else None
+
+
+def _widen_visual_regions(regions: list[dict]) -> list[dict]:
+    """扩大已横跨正文的框，只改左右边界，避免吞入上下题或相邻栏。"""
+    widened = []
+    for part in regions:
+        left, top, right, bottom = part["bbox"]
+        if right - left >= 0.60:
+            left, right = min(left, 0.045), max(right, 0.955)
+        widened.append({**part, "bbox": [left, top, right, bottom]})
+    return widened
+
+
+def _crop_candidates(
+    questions: list[dict],
     materials: list[dict],
     page_images: dict[int, Path],
-) -> list[list[str]]:
-    root = UPLOAD_DIR / material.id / "paper_sets" / paper_set.id
-    root.mkdir(parents=True, exist_ok=True)
-    page_lists = _material_pages(materials, paper_set)
-    result: list[list[str]] = []
-    for index, (material_info, pages) in enumerate(zip(materials, page_lists)):
-        existing = [page for page in pages if page in page_images]
-        if not existing:
-            existing = [paper_set.start_page] if paper_set.start_page in page_images else []
-        if not existing:
-            fallback = next(iter(page_images), None)
-            existing = [fallback] if fallback else []
-        bbox = material_info.get("bbox")
-        if bbox and len(existing) == 1:
-            target = root / f"m{index}.jpg"
-            if crop_question(page_images[existing[0]], target, bbox):
-                result.append([_relative(target)])
-                continue
-        result.append([_relative(page_images[page]) for page in existing])
-    return result
+    folder: Path,
+) -> list[dict]:
+    group_images: dict[int, Path | None] = {}
+    visual_groups = {
+        question["material_group"] for question in questions if has_visual_material(question)
+    }
+    candidates = []
+    for question in questions:
+        number = question["no"]
+        group = question["material_group"]
+        visual = has_visual_material(question) or (
+            0 <= group < len(materials) and materials[group].get("visual_material") is True
+        )
+        if visual:
+            question["visual_material"] = True
+            question["regions"] = _widen_visual_regions(question["regions"])
+        if "relocated_material" in question:
+            regions = question["relocated_material"]
+            material_image = _crop_regions(
+                _widen_visual_regions(regions) if visual else regions,
+                page_images, folder / f"m-q{number:02d}.jpg",
+            )
+        elif 0 <= group < len(materials):
+            if group not in group_images:
+                regions = materials[group]["regions"]
+                group_images[group] = _crop_regions(
+                    _widen_visual_regions(regions) if visual or group in visual_groups else regions,
+                    page_images, folder / f"m{group}.jpg",
+                )
+            material_image = group_images[group]
+        else:
+            material_image = None
+        candidates.append({
+            "question": question,
+            "image": _crop_regions(question["regions"], page_images, folder / f"q{number:02d}.jpg"),
+            "material": material_image,
+        })
+    return candidates
 
 
 async def _extract_chunk(
     llm: LlmSettings,
     paper_set: PaperSet,
-    material: Material,
     pages: list[int],
     page_images: dict[int, Path],
     expected: int,
 ) -> tuple[list[dict], list[dict], str, int, int]:
-    images = [page_images[page] for page in pages if page in page_images]
-    if not images:
+    input_pages = [page for page in pages if page in page_images]
+    if not input_pages:
         return [], [], "", 0, 0
     prompt = (
-        f"这是一套「{paper_set.title}」的页面（PDF 第 {pages[0]}–{pages[-1]} 页，"
-        f"页脚印刷页码 {pages[0] - material.page_offset}–{pages[-1] - material.page_offset}）。"
-        "请识别这套里所有材料组和题目，按题目顺序输出 JSON：\n"
-        '{"materials":[{"index":0,"pages":[54,55],"text":"材料简述（可选）",'
-        '"bbox":[0.05,0.1,0.95,0.4]}],'
-        '"questions":[{"no":1,"material_index":0,"page":54,'
-        '"bbox":[0.1,0.35,0.9,0.55],"stem":"...",'
-        '"options":[{"key":"A","text":"..."},{"key":"B","text":"..."},'
-        '{"key":"C","text":"..."},{"key":"D","text":"..."}]}]}\n'
-        "规则：每 5 题共用一段材料，按材料分组；pages 填该材料所在页的页脚印刷页码；"
-        "bbox 填材料在单页上的归一化坐标（可省略）；"
-        "每道题的 page 填题目所在页的页脚印刷页码，bbox 填题干和四个选项的区域"
-        "（归一化 0–1，不要框材料表格）；"
-        f"题号按页面顺序{'，识别 1–' + str(expected) + ' 题' if expected else '输出全部题'}；"
-        "题干只录题目本身的文字，不要录材料；选项按原文录入；"
-        "不要编造页面上没有的题；不要输出答案（答案另册）；只输出 JSON。"
+        f"识别「{paper_set.title}」的材料组和题目，按原印刷题号输出 JSON。"
+        "只有需要共用材料或题前资料时才分配 material_index，否则返回 null。"
+        "材料的框只包含材料；题目的框包含题号、题干和选项，遇到图形选项须完整框住。"
+        "独立题如果自带数据或图表，应完整框住，不能只框最后一行问题。"
+        "题目或材料含图表时标记 visual_material=true。"
+        "框左右边界以题号、图表、最长题干和最右选项的并集为准，不能只按图表宽度定框。"
+        "保留实际题号，不要按图片顺序重新编号，也不要给答案。"
+        f"{'全套有 ' + str(expected) + ' 题，本次只输出所给图片里出现的题目。' if expected else ''}"
+        + REGION_INSTRUCTIONS
+        + '\n{"materials":[{"index":0,"visual_material":true,"regions":[{"pdf_page":17,"bbox":[0.1,0.1,0.9,0.4]}]}],'
+        '"questions":[{"no":10,"material_index":0,"visual_material":true,"regions":'
+        '[{"pdf_page":17,"bbox":[0.1,0.4,0.9,0.9]},'
+        '{"pdf_page":18,"bbox":[0.1,0.1,0.9,0.2]}],'
+        '"stem":"...","options":[{"key":"A","text":"..."}]}]}\n'
+        "示例页号仅用于说明格式。请输出四个选项，图形选项文字写“见图”。"
     )
     result = await vision_json(
         llm,
         system="你是考公资料分析题本识别助手，只输出 JSON。",
         prompt=prompt,
-        image_paths=images,
+        image_paths=[page_images[page] for page in input_pages],
+        image_labels=[f"PDF 页号 pdf_page={page}" for page in input_pages],
         session_hint=f"paper-set-extract:{paper_set.id}:{pages[0]}-{pages[-1]}",
         max_tokens=12000,
     )
-    materials, questions = _parse_payload(
-        result.payload, paper_set, material.page_offset
-    )
+    materials, questions = _parse_payload(result.payload, set(input_pages))
     return (
         materials,
         questions,
@@ -277,7 +295,7 @@ def _raw_items(raw: str) -> list[dict]:
     if isinstance(data, dict):
         if isinstance(data.get("items"), list):
             return [item for item in data["items"] if isinstance(item, dict)]
-        if "no" in data and "bbox" in data:
+        if "no" in data and "regions" in data:
             return [data]
     start = text.find("[")
     if start < 0:
@@ -316,38 +334,35 @@ def _raw_items(raw: str) -> list[dict]:
 
 async def _refine_question_bboxes(
     llm: LlmSettings,
-    material: Material,
     paper_set: PaperSet,
     pages: list[int],
     page_images: dict[int, Path],
     questions: list[dict],
 ) -> tuple[str, int, int]:
-    """第一轮没给 bbox 时，用题目清单再要一次精确框。"""
-    missing = [item for item in questions if not item.get("bbox")]
-    if not missing:
+    missing = questions
+    input_pages = [page for page in pages if page in page_images]
+    if not missing or not input_pages:
         return "", 0, 0
-    images = [page_images[page] for page in pages if page in page_images]
-    if not images:
-        return "", 0, 0
-    lines = []
-    for item in missing:
-        page = item.get("page") or paper_set.start_page
-        printed = page - material.page_offset
-        lines.append(
-            f"第 {item['no']} 题（第 {printed} 页）：{item['stem'][:60]}"
-        )
+    lines = [
+        f"第 {item['no']} 题：{item['stem'][:180]}；选项："
+        + "；".join(f"{option['key']}. {option['text'][:120]}" for option in item["options"])
+        for item in missing
+    ]
     prompt = (
-        "这是同一套卷的页面。请为下面列出的每道题给出题干和四个选项所在的"
-        "归一化 bbox（0–1），只框题目本身，不要框材料表格；读不到就填 null。\n"
-        + "\n".join(lines)
-        + '\n只输出 JSON：{"items":[{"no":1,"page":54,'
-        '"bbox":[0.1,0.3,0.9,0.6]}]}'
+        "对照原题号和题干定位以下题目。只有两者都匹配时才给裁切区域。"
+        "用选项区分提问句相似的题。保留完整题干、四个选项和独立题自带的数据或图表。"
+        "尤其检查题干行尾、横排最右选项、图表标题和坐标轴。含图表时标记 visual_material=true。"
+        "需要另附材料时返回 material_regions，否则返回空数组。"
+        + REGION_INSTRUCTIONS
+        + "\n" + "\n".join(lines)
+        + '\n只输出 JSON：{"items":[{"no":10,"visual_material":true,"regions":[{"pdf_page":17,"bbox":[0.1,0.3,0.9,0.6]}],"material_regions":[]}]}'
     )
     result = await vision_json(
         llm,
         system="你是考公题目区域定位助手，只输出 JSON。",
         prompt=prompt,
-        image_paths=images,
+        image_paths=[page_images[page] for page in input_pages],
+        image_labels=[f"PDF 页号 pdf_page={page}" for page in input_pages],
         session_hint=f"paper-set-bbox:{paper_set.id}",
         max_tokens=4096,
     )
@@ -355,31 +370,22 @@ async def _refine_question_bboxes(
     if not isinstance(raw_items, list):
         raw_items = _raw_items(result.raw)
     by_number = {item["no"]: item for item in missing}
-    if isinstance(raw_items, list):
-        for raw in raw_items:
-            if not isinstance(raw, dict):
-                continue
-            try:
-                number = int(raw.get("no"))
-            except (TypeError, ValueError):
-                continue
-            item = by_number.get(number)
-            if item is None:
-                continue
-            bbox = _normalize_bbox(raw.get("bbox"))
-            if not bbox:
-                continue
-            try:
-                page = _to_pdf_page(
-                    int(raw.get("page") or 0),
-                    paper_set,
-                    material.page_offset,
-                )
-            except (TypeError, ValueError):
-                page = None
-            if page:
-                item["page"] = page
-            item["bbox"] = bbox
+    allowed_pages = set(input_pages)
+    for raw in raw_items:
+        if not isinstance(raw, dict) or type(raw.get("no")) is not int:
+            continue
+        item = by_number.get(raw["no"])
+        if item is None:
+            continue
+        regions = _parse_regions(raw.get("regions"), allowed_pages)
+        if regions:
+            item["regions"] = regions
+            if raw.get("visual_material") is True:
+                item["visual_material"] = True
+            material_regions = _parse_regions(raw.get("material_regions"), allowed_pages)
+            if material_regions:
+                item["relocated_material"] = material_regions
+                item["needs_material"] = True
     return result.model, result.prompt_tokens, result.completion_tokens
 
 
@@ -414,100 +420,141 @@ async def extract_paper_set(
 
     materials, questions, model, prompt_tokens, completion_tokens = (
         await _extract_chunk(
-            llm, paper_set, material, pages, page_images, expected
+            llm, paper_set, pages, page_images, expected
         )
     )
-    # 输出不完整时按页拆成两半再合并；再不行按两页一组拆
-    if not questions or (expected and len(questions) < max(1, int(expected * 0.8))):
-        merged_materials: dict[int, dict] = {}
-        merged_questions: dict[int, dict] = {}
-        for chunk in (pages[: len(pages) // 2], pages[len(pages) // 2 :]):
-            if not chunk:
-                continue
+    # 拆页时保留边界两侧的页，避免正好把一道跨页题截断。
+    if len(pages) >= 4 and (not questions or (expected and len(questions) < expected)):
+        merged_materials = list(materials)
+        merged_questions = {item["no"]: item for item in questions}
+        middle = len(pages) // 2
+        for chunk in (pages[:middle + 1], pages[middle - 1:]):
             chunk_materials, chunk_questions, chunk_model, pt, ct = (
                 await _extract_chunk(
-                    llm, paper_set, material, chunk, page_images, expected
+                    llm, paper_set, chunk, page_images, expected
                 )
             )
             model = model or chunk_model
             prompt_tokens += pt
             completion_tokens += ct
-            for item in chunk_materials:
-                merged_materials.setdefault(len(merged_materials), item)
+            group_offset = len(merged_materials)
+            merged_materials.extend(chunk_materials)
             for item in chunk_questions:
-                merged_questions.setdefault(item["no"], item)
-        materials = list(merged_materials.values())
+                group = item["material_group"]
+                question = {
+                    **item,
+                    "material_group": group_offset + group if group >= 0 else -1,
+                }
+                previous = merged_questions.get(item["no"])
+                if previous is None or len(question["regions"]) > len(previous["regions"]):
+                    merged_questions[item["no"]] = question
+        materials = merged_materials
         questions = sorted(merged_questions.values(), key=lambda item: item["no"])
     if progress:
         await progress(2, 5)
 
     if not questions:
         raise PaperSetExtractionError("模型没有识别出题目。")
-    if not materials:
-        materials = [
-            {"index": 0, "pages": pages, "bbox": None, "text": ""}
-        ]
-    if any(not item.get("bbox") for item in questions):
-        refined_model, extra_prompt, extra_completion = (
-            await _refine_question_bboxes(
-                llm, material, paper_set, pages, page_images, questions
+    # 裁图写到本次解析专属目录，旧题在数据库提交前仍引用原有文件。
+    if progress:
+        await progress(3, 5)
+    set_root = UPLOAD_DIR / material.id / "paper_sets" / paper_set.id / uuid.uuid4().hex
+    candidates = _crop_candidates(questions, materials, page_images, set_root)
+    errors, pt, ct = await verify_paper_crops(
+        llm, candidates, f"paper-set-verify:{paper_set.id}"
+    )
+    prompt_tokens += pt
+    completion_tokens += ct
+
+    retry = [
+        dict(candidate["question"])
+        for candidate in candidates
+        if errors[candidate["question"]["no"]]
+        and errors[candidate["question"]["no"]] != "裁图复核服务未返回结果"
+    ]
+    recovered: dict[int, dict] = {}
+    for start in range(0, len(retry), 6):
+        batch = retry[start : start + 6]
+        for item in batch:
+            item["regions"] = []
+        try:
+            _, pt, ct = await _refine_question_bboxes(
+                llm, paper_set, pages, page_images, batch
             )
+        except VisionError:
+            logger.warning("paper set crop relocation failed", exc_info=True)
+            continue
+        prompt_tokens += pt
+        completion_tokens += ct
+        recropped = _crop_candidates(
+            [item for item in batch if item["regions"]], materials, page_images, set_root / "retry"
         )
-        model = model or refined_model
-        prompt_tokens += extra_prompt
-        completion_tokens += extra_completion
+        retry_errors, pt, ct = await verify_paper_crops(
+            llm, recropped, f"paper-set-recheck:{paper_set.id}:{start}"
+        )
+        prompt_tokens += pt
+        completion_tokens += ct
+        for candidate in recropped:
+            number = candidate["question"]["no"]
+            if not retry_errors[number]:
+                recovered[number] = candidate
+                errors[number] = ""
+            else:
+                errors[number] = retry_errors[number]
 
     answers = load_set_answers(paper_set.answer_json)
-    page_lists = _material_pages(materials, paper_set)
-    images_by_group = _material_images(
-        material, paper_set, materials, page_images
-    )
     question_numbers = {item["no"] for item in questions}
-    new_ids: set[str] = set()
+    verified_ids: list[str] = []
+    old_verified = verified_question_ids(paper_set.raw_json) or set()
+    if not question_numbers and old_verified:
+        raise PaperSetExtractionError("这次未识别到题目，已保留上一版复核结果。")
     existing_rows = list(
         (
             await db.execute(
-                select(Question).where(Question.paper_set_id == paper_set.id)
+                select(Question).where(
+                    Question.paper_set_id == paper_set.id,
+                    Question.source != PAPER_ORIGINAL_SOURCE,
+                    Question.quality_status != "archived",
+                )
             )
         ).scalars()
     )
     existing_by_no = {row.question_no: row for row in existing_rows}
-    set_root = UPLOAD_DIR / material.id / "paper_sets" / paper_set.id
-    set_root.mkdir(parents=True, exist_ok=True)
-    for item in questions:
-        number = item["no"]
+    for candidate in candidates:
+        number = candidate["question"]["no"]
+        candidate = recovered.get(number, candidate)
+        item = candidate["question"]
         question_id = f"q-set-{paper_set.id[3:]}-{number:02d}"
-        row = existing_by_no.get(number) or await db.get(Question, question_id)
-        if row is None:
-            row = Question(id=question_id, paper_set_id=paper_set.id)
-            db.add(row)
+        row = existing_by_no.get(number)
         answer = answers.get(number, "")
         qtype = "multiple" if len(answer) > 1 else "single"
         options_json = json.dumps(item["options"], ensure_ascii=False)
-        answer_json = json.dumps({"value": answer}, ensure_ascii=False) if answer else "{}"
+        answer_json = json.dumps(answer_payload(qtype, answer), ensure_ascii=False)
         ok, _ = check_question(
             qtype=qtype,
             stem=item["stem"],
             options_json=options_json,
             answer_json=answer_json,
         )
+        verified = not errors[number]
         group = item["material_group"]
-        group_images = images_by_group[group] if group < len(images_by_group) else []
-        question_page = item.get("page")
-        if question_page not in page_images:
-            question_page = (
-                page_lists[group][0]
-                if group < len(page_lists) and page_lists[group]
-                else paper_set.start_page
-            )
-        question_bbox = item.get("bbox")
-        question_image = ""
-        if question_page in page_images and question_bbox:
-            target = set_root / f"q{number:02d}.jpg"
-            if crop_question(
-                page_images[question_page], target, question_bbox
-            ):
-                question_image = _relative(target)
+        group_images = [_relative(candidate["material"])] if verified and candidate["material"] else []
+        regions = item["regions"]
+        question_page = regions[0]["pdf_page"] if verified else 0
+        question_image = _relative(candidate["image"]) if verified else ""
+        if row and row.id in old_verified and row.quality_status == "approved" and (not verified or not ok):
+            continue
+        if row and await question_is_referenced(db, row.id):
+            row = await revise_question(db, row)
+        elif row is None:
+            if await db.get(Question, question_id):
+                question_id = f"q-revision-{uuid.uuid4().hex}"
+            row = Question(id=question_id, paper_set_id=paper_set.id)
+            db.add(row)
+        if verified:
+            verified_ids.append(row.id)
+        else:
+            old_verified.discard(row.id)
         row.type = qtype
         row.subject = "行测"
         row.module = "资料分析"
@@ -523,35 +570,27 @@ async def extract_paper_set(
         row.material_group = group
         row.material_images_json = json.dumps(group_images, ensure_ascii=False)
         row.source_page = question_page
+        context_regions = item.get("relocated_material") or (
+            materials[group]["regions"] if 0 <= group < len(materials) else []
+        )
+        row.source_pages_json = json.dumps(sorted({
+            region["pdf_page"] for region in [*regions, *context_regions]
+        }))
+        row.context_review = "" if verified else errors[number]
         row.image_page_path = (
             _relative(page_images[question_page])
             if question_page in page_images
-            else (group_images[0] if group_images else "")
+            else ""
         )
         row.image_path = question_image
         row.crop_bbox_json = (
-            json.dumps(question_bbox, ensure_ascii=False)
+            json.dumps(regions[0]["bbox"], ensure_ascii=False)
             if question_image
             else ""
         )
-        row.content_hash = _stem_fingerprint(item["stem"])
+        row.content_hash = text_fingerprint(item["stem"], options_json)
         row.tags_json = json.dumps(["资料分析", paper_set.title], ensure_ascii=False)
-        row.quality_status = "approved" if ok and answer else "needs_review"
-        new_ids.add(row.id)
-
-    # 清掉本次没再出现、且没有被试卷引用的旧题
-    for row in existing_rows:
-        if row.id in new_ids:
-            continue
-        referenced = (
-            await db.execute(
-                select(ExamQuestion.id)
-                .where(ExamQuestion.question_id == row.id)
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        if referenced is None:
-            await db.delete(row)
+        row.quality_status = "approved" if ok and verified else "needs_review"
 
     paper_set.question_count = len(question_numbers)
     paper_set.answer_count = len(answers)
@@ -560,15 +599,31 @@ async def extract_paper_set(
     )
     paper_set.model = model
     paper_set.raw_json = json.dumps(
-        {"materials": materials, "questions": questions}, ensure_ascii=False
+        {
+            "verification_version": VERIFICATION_VERSION,
+            "verified_question_ids": sorted(old_verified | set(verified_ids)),
+            "verification_errors": {no: reason for no, reason in errors.items() if reason},
+            "materials": materials,
+            "questions": [
+                recovered[item["no"]]["question"] if item["no"] in recovered else item
+                for item in questions
+            ],
+        },
+        ensure_ascii=False,
     )
     paper_set.error = ""
     missing_answers = [
         number for number in question_numbers if number not in answers
     ]
+    failure_counts = Counter(reason for reason in errors.values() if reason)
+    if failure_counts:
+        details = "；".join(
+            f"{reason} {count} 题" for reason, count in failure_counts.most_common(4)
+        )
+        paper_set.error = f"裁图复核通过 {len(verified_ids)}/{len(questions)} 题。{details}。"
     if not questions:
         paper_set.status = "failed"
-    elif missing_answers or (
+    elif missing_answers or any(errors.values()) or (
         paper_set.expected_count
         and len(question_numbers) < paper_set.expected_count
     ):
@@ -577,7 +632,7 @@ async def extract_paper_set(
         paper_set.status = "ready"
     await db.commit()
     if progress:
-        await progress(3, 5)
+        await progress(4, 5)
 
     if prompt_tokens or completion_tokens:
         try:
@@ -602,6 +657,8 @@ async def extract_paper_set(
         "answers": len(answers),
         "status": paper_set.status,
         "missing_answers": missing_answers[:20],
+        "verified_questions": len(verified_ids),
+        "unverified_questions": sum(bool(reason) for reason in errors.values()),
         "model": model,
     }
 
@@ -647,13 +704,14 @@ async def run_paper_set_extraction_job(job_id: str) -> None:
         job.status = "processing"
         job.progress = 0.05
         job.message = "解析套卷"
+        previous_status = paper_set.status
         paper_set.status = "extracting"
         paper_set.error = ""
         await db.commit()
 
         async def progress(done: int, total: int) -> None:
             job.progress = 0.05 + 0.9 * (done / max(1, total))
-            job.message = f"解析套卷 {done}/{total}"
+            job.message = "正在复核裁图，必要时自动重裁" if done == 3 else f"解析套卷 {done}/{total}"
             await db.commit()
 
         try:
@@ -662,7 +720,9 @@ async def run_paper_set_extraction_job(job_id: str) -> None:
             )
             job.status = "done"
             job.progress = 1.0
-            job.message = f"已提取 {result['questions']} 题"
+            job.message = (
+                f"已识别 {result['questions']} 题，裁图复核通过 {result['verified_questions']} 题"
+            )
             job.result_json = json.dumps(result, ensure_ascii=False)
             await db.commit()
         except Exception as exc:
@@ -671,7 +731,7 @@ async def run_paper_set_extraction_job(job_id: str) -> None:
             paper_set = await db.get(PaperSet, set_id)
             job = await db.get(Job, job_id)
             if paper_set is not None:
-                paper_set.status = "failed"
+                paper_set.status = previous_status if previous_status in {"ready", "partial"} else "failed"
                 paper_set.error = str(exc)[:1000]
             if job is not None:
                 job.status = "failed"

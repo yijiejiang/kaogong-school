@@ -216,6 +216,7 @@ def ocr_file_sync(
     *,
     purpose: str = "text_recognition",
     start_page: int = 0,
+    timeout: float = 300.0,
 ) -> list[OcrPage]:
     """Blocking variant used from ingestion's parser thread."""
     if not config.ready:
@@ -223,7 +224,7 @@ def ocr_file_sync(
     name = filename or path.name
     form = _ocr_form(path, name, purpose)
     try:
-        with httpx.Client(timeout=300.0) as client, path.open("rb") as handle:
+        with httpx.Client(timeout=timeout) as client, path.open("rb") as handle:
             mime = mimetypes.guess_type(name)[0] or "application/octet-stream"
             response = client.post(
                 config.url("/tools/ocr"),

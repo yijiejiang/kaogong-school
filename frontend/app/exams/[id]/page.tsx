@@ -8,6 +8,8 @@ import {
   ChevronRight,
   Clock3,
   Loader2,
+  Pause,
+  Play,
   Send,
 } from "lucide-react";
 import Link from "next/link";
@@ -17,10 +19,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   API_BASE,
   saveAttemptAnswers,
+  setAttemptTimer,
   startAttempt,
   submitAttempt,
 } from "@/lib/api";
-import type { AnswerItem, ExamQuestion, ExamTake } from "@/lib/types";
+import { ExamQuestionImages } from "@/components/ExamQuestionImages";
+import { QuestionContext } from "@/components/QuestionContext";
+import type { AnswerItem, AttemptTimer, ExamQuestion, ExamTake } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 function hasAnswer(value: unknown): boolean {
@@ -67,12 +72,22 @@ export default function ExamPage() {
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [timeUp, setTimeUp] = useState(false);
+  const [timerPaused, setTimerPaused] = useState(false);
+  const [timerDeadline, setTimerDeadline] = useState<number | null>(null);
+  const [changingTimer, setChangingTimer] = useState(false);
+  const [timerError, setTimerError] = useState<string | null>(null);
+  const timeUp = !timerPaused && remaining === 0;
 
   const answersRef = useRef<Record<string, unknown>>({});
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const submittedRef = useRef(false);
+
+  const applyTimer = useCallback((timer: AttemptTimer) => {
+    const milliseconds = timer.remaining_milliseconds ?? timer.remaining_seconds * 1000;
+    setRemaining(Math.ceil(milliseconds / 1000));
+    setTimerPaused(timer.timer_paused === true);
+    setTimerDeadline(timer.timer_paused || milliseconds <= 0 ? null : Date.now() + milliseconds);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -94,7 +109,7 @@ export default function ExamPage() {
         const merged = { ...(data.answers ?? {}), ...local };
         setAnswers(merged);
         answersRef.current = merged;
-        setRemaining(data.remaining_seconds);
+        applyTimer(data);
         if (data.exam.questions.length === 0) {
           setError("这套试卷还没有题目，请回到考试中心重新生成。");
         }
@@ -109,7 +124,7 @@ export default function ExamPage() {
     return () => {
       active = false;
     };
-  }, [examId]);
+  }, [examId, applyTimer]);
 
   useEffect(
     () => () => {
@@ -120,7 +135,7 @@ export default function ExamPage() {
 
   const handleSubmit = useCallback(
     async () => {
-      if (!attemptId || submittedRef.current) return;
+      if (!attemptId || submittedRef.current || changingTimer) return;
       if (!window.confirm("确定交卷吗？交卷后不能修改答案。")) {
         return;
       }
@@ -144,24 +159,37 @@ export default function ExamPage() {
         setError(caught instanceof Error ? caught.message : "交卷失败");
       }
     },
-    [attemptId, examId, router],
+    [attemptId, examId, router, changingTimer],
   );
 
   useEffect(() => {
-    if (loading || !attemptId || submitting) return;
-    const timer = setInterval(() => {
-      setRemaining((previous) => {
-        if (previous <= 1) {
-          clearInterval(timer);
-          setTimeUp(true);
-          setNotice("考试时间已到，请检查后手动交卷；交卷后才会批改。");
-          return 0;
-        }
-        return previous - 1;
-      });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [attemptId, loading, submitting]);
+    if (timerDeadline === null || submitting) return;
+    const tick = () => {
+      const seconds = Math.max(0, Math.ceil((timerDeadline - Date.now()) / 1000));
+      setRemaining(seconds);
+      if (seconds === 0) setTimerDeadline(null);
+    };
+    tick();
+    const timer = setInterval(tick, 250);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [timerDeadline, submitting]);
+
+  async function toggleTimer() {
+    if (changingTimer || submitting || timeUp) return;
+    setChangingTimer(true);
+    setTimerError(null);
+    try {
+      applyTimer(await setAttemptTimer(attemptId, !timerPaused));
+    } catch (cause) {
+      setTimerError(cause instanceof Error ? cause.message : "无法更新计时，请重试。");
+    } finally {
+      setChangingTimer(false);
+    }
+  }
 
   const updateAnswer = useCallback(
     (questionId: string, value: unknown) => {
@@ -251,22 +279,29 @@ export default function ExamPage() {
           </div>
 
           <div className="flex items-center gap-3">
-            <div
+            <button
+              type="button"
+              onClick={toggleTimer}
+              disabled={timeUp || changingTimer || submitting}
+              aria-label={timerPaused ? "继续计时" : timeUp ? "计时结束" : "暂停计时"}
               className={cn(
-                "flex items-center gap-1.5 rounded-xl border px-3 py-2 text-sm font-semibold tabular-nums",
-                remaining <= 300
+                "flex h-10 shrink-0 items-center gap-1.5 rounded-xl border px-2.5 text-sm font-semibold tabular-nums",
+                !timerPaused && remaining <= 300
                   ? "border-red-200 bg-red-50 text-red-700"
                   : "border-line bg-paper text-ink",
                 timeUp && "border-red-300 bg-red-100",
               )}
             >
-              <Clock3 className="h-4 w-4" />
+              {changingTimer ? <Loader2 className="h-4 w-4 animate-spin" /> :
+                timerPaused ? <Play className="h-4 w-4" /> :
+                timeUp ? <Clock3 className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
               {formatTime(remaining)}
-            </div>
+              {!timeUp && <span className="text-[10px]">{timerPaused ? "继续" : "暂停"}</span>}
+            </button>
             <button
               type="button"
               onClick={() => void handleSubmit()}
-              disabled={submitting}
+              disabled={submitting || changingTimer}
               className="inline-flex items-center gap-1.5 rounded-xl bg-accent px-4 py-2.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-60"
             >
               {submitting ? (
@@ -280,9 +315,9 @@ export default function ExamPage() {
         </div>
       </header>
 
-      {notice && (
-        <div className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-center text-xs text-amber-900">
-          {notice}
+      {(timerError || timerPaused || timeUp) && (
+        <div role="status" className="border-b border-amber-200 bg-amber-50 px-4 py-2 text-center text-xs text-amber-900">
+          {timerError ?? (timerPaused ? "计时已暂停" : "考试时间已到，请检查后手动交卷。")}
         </div>
       )}
 
@@ -293,7 +328,9 @@ export default function ExamPage() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs text-muted">
                   <span className="font-semibold text-ink">
-                    第 {currentIndex + 1} / {questions.length} 题
+                    {exam.source === "paper_set" && currentQuestion.question_no
+                      ? `原题第 ${currentQuestion.question_no} 题`
+                      : `第 ${currentIndex + 1} / ${questions.length} 题`}
                   </span>
                   <span className="rounded-full bg-[#f1ece2] px-2 py-0.5 text-[10px]">
                     {typeLabel(currentQuestion.type)}
@@ -301,9 +338,9 @@ export default function ExamPage() {
                   <span className="rounded-full bg-[#e6edf5] px-2 py-0.5 text-[10px] text-[#3f5f7f]">
                     {currentQuestion.knowledge_point_name || "资料分析"}
                   </span>
-                  {currentQuestion.question_no ? (
+                  {exam.source === "paper_set" ? (
                     <span className="rounded-full bg-[#f1ece2] px-2 py-0.5 text-[10px]">
-                      原题 {currentQuestion.question_no}
+                      练习进度 {currentIndex + 1}/{questions.length}
                     </span>
                   ) : null}
                 </div>
@@ -312,31 +349,20 @@ export default function ExamPage() {
                 </span>
               </div>
 
-              {currentQuestion.material_images?.length ? (
-                <div className="mt-4 space-y-2">
-                  {currentQuestion.material_images.map((url) => (
-                    /* eslint-disable-next-line @next/next/no-img-element */
-                    <img
-                      key={url}
-                      src={`${API_BASE}${url}`}
-                      alt="题目材料"
-                      className="max-h-[70vh] w-full rounded-xl border border-line bg-white object-contain"
-                    />
-                  ))}
-                </div>
-              ) : null}
+              {exam.source_pdf?.pdf_url ? null : currentQuestion.use_original_pdf && exam.source_pdf ? (
+                <OriginalPdfQuestion key={currentQuestion.id} question={currentQuestion} source={exam.source_pdf} />
+              ) : (
+                <ExamQuestionImages
+                  key={currentQuestion.id}
+                  materials={currentQuestion.material_images}
+                  original={currentQuestion.image_url}
+                />
+              )}
 
+              {!exam.source_pdf?.pdf_url && <QuestionContext key={currentQuestion.id} question={currentQuestion} />}
               <h1 className="mt-5 whitespace-pre-wrap text-base font-medium leading-7 text-ink">
                 {currentQuestion.stem}
               </h1>
-              {currentQuestion.image_url && (
-                /* eslint-disable-next-line @next/next/no-img-element */
-                <img
-                  src={`${API_BASE}${currentQuestion.image_url}`}
-                  alt="题目原图"
-                  className="mt-3 max-h-[420px] w-full rounded-xl border border-line bg-white object-contain"
-                />
-              )}
 
               <div className="mt-6">
                 {currentQuestion.type === "short" ? (
@@ -354,7 +380,7 @@ export default function ExamPage() {
                     className="w-full resize-y rounded-xl border border-line bg-white px-4 py-3 text-sm leading-7 text-ink outline-none transition placeholder:text-[#b3aa9c] focus:border-[#cfc4b5] focus:ring-2 focus:ring-[#efe7da]"
                   />
                 ) : (
-                  <div className="space-y-2.5">
+                  <div className={exam.source_pdf?.pdf_url ? "grid grid-cols-4 gap-2" : "space-y-2.5"}>
                     {currentQuestion.options.map((option) => {
                       const selected =
                         currentQuestion.type === "multiple"
@@ -384,6 +410,7 @@ export default function ExamPage() {
                           }}
                           className={cn(
                             "flex w-full items-start gap-3 rounded-xl border px-4 py-3 text-left text-sm transition",
+                            exam.source_pdf?.pdf_url && "justify-center",
                             selected
                               ? "border-accent bg-[#fbf4ef] text-ink"
                               : "border-line bg-white text-ink hover:border-[#cfc4b5]",
@@ -433,6 +460,21 @@ export default function ExamPage() {
                   <ChevronRight className="h-4 w-4" />
                 </button>
               </div>
+              {exam.source_pdf?.pdf_url && (
+                <div className="mt-5 space-y-2">
+                  <a className="text-sm text-accent underline" href={`${API_BASE}${exam.source_pdf.pdf_url}`}
+                    target="_blank" rel="noreferrer">在新标签页打开原 PDF</a>
+                  <iframe
+                    title="套卷 PDF 原页"
+                    src={`${API_BASE}${exam.source_pdf.pdf_url}#view=FitH`}
+                    className="h-[65vh] min-h-72 w-full rounded-xl border border-line"
+                  />
+                  <details className="rounded-xl border border-line p-3">
+                    <summary className="cursor-pointer text-sm">内嵌 PDF 无法显示时，按页查看原图</summary>
+                    <OriginalPdfQuestion question={currentQuestion} source={exam.source_pdf} />
+                  </details>
+                </div>
+              )}
             </>
           )}
         </section>
@@ -440,11 +482,14 @@ export default function ExamPage() {
         <aside className="space-y-4 lg:sticky lg:top-24 lg:self-start">
           <div className="rounded-2xl border border-line bg-paper p-4">
             <div className="flex items-center justify-between text-xs text-muted">
-              <span>答题卡</span>
+              <span>{exam.source === "paper_set" ? "答题卡 · 原题号" : "答题卡"}</span>
               <span>
                 {answeredCount}/{questions.length} 已答
               </span>
             </div>
+            {exam.source === "paper_set" && exam.warning && (
+              <p className="mt-2 text-xs leading-5 text-muted">{exam.warning}</p>
+            )}
             <div className="mt-3 grid grid-cols-5 gap-1.5">
               {questions.map((question, index) => {
                 const answered = hasAnswer(answers[question.id]);
@@ -462,7 +507,9 @@ export default function ExamPage() {
                           : "border-line bg-white text-muted hover:border-[#cfc4b5]",
                     )}
                   >
-                    {index + 1}
+                    {exam.source === "paper_set" && question.question_no
+                      ? question.question_no
+                      : index + 1}
                   </button>
                 );
               })}
@@ -484,7 +531,7 @@ export default function ExamPage() {
             <button
               type="button"
               onClick={() => void handleSubmit()}
-              disabled={submitting}
+              disabled={submitting || changingTimer}
               className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-accent px-3 py-2.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-60"
             >
               {submitting ? (
@@ -505,5 +552,38 @@ export default function ExamPage() {
         </aside>
       </main>
     </div>
+  );
+}
+
+function OriginalPdfQuestion({ question, source }: {
+  question: ExamQuestion;
+  source: NonNullable<ExamTake["source_pdf"]>;
+}) {
+  const [page, setPage] = useState(question.suggested_pdf_page ?? source.start_page);
+  const url = `${API_BASE}/api/materials/${encodeURIComponent(source.material_id)}/page-images/${page}`;
+  return (
+    <section className="mt-4 space-y-2 rounded-xl border border-line p-3">
+      <p className="text-sm text-muted">
+        PDF 原页作答。请核对印刷题号 {question.question_no}；跨页可继续翻页。
+      </p>
+      <div className="flex items-center justify-between gap-2 text-sm">
+        <button type="button" disabled={page <= source.start_page}
+          className="rounded border border-line px-3 py-2 disabled:opacity-40"
+          onClick={() => setPage(page - 1)}>上一页</button>
+        <select aria-label="跳到 PDF 页码" value={page} onChange={(event) => setPage(Number(event.target.value))}>
+          {Array.from({ length: source.end_page - source.start_page + 1 }, (_, index) => {
+            const number = source.start_page + index;
+            return <option key={number} value={number}>PDF 第 {number} 页</option>;
+          })}
+        </select>
+        <button type="button" disabled={page >= source.end_page}
+          className="rounded border border-line px-3 py-2 disabled:opacity-40"
+          onClick={() => setPage(page + 1)}>下一页</button>
+      </div>
+      <a href={url} target="_blank" rel="noreferrer" aria-label={`放大 PDF 第 ${page} 页`}>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img className="w-full rounded-lg border border-line" src={url} alt={`PDF 第 ${page} 页`} />
+      </a>
+    </section>
   );
 }

@@ -160,6 +160,9 @@ export type PaperSet = {
   expected_count: number;
   question_count: number;
   answer_count: number;
+  verified_question_count?: number;
+  needs_revalidation?: boolean;
+  review_items?: { question_no: number; reason: string; suggested_page?: number | null }[];
   status: PaperSetStatus;
   exam_id: string;
   duration_minutes: number;
@@ -476,7 +479,14 @@ export type SkillDetail = {
   }>;
 };
 
-export type BankQuestion = {
+export type QuestionContextFields = {
+  context_text?: string;
+  context_review?: string;
+  source_pages?: number[];
+  material_id?: string;
+};
+
+export type BankQuestion = QuestionContextFields & {
   id: string;
   type: string;
   subject: string;
@@ -489,6 +499,9 @@ export type BankQuestion = {
   explanation: string;
   difficulty: number;
   source: string;
+  quality_status: string;
+  paper_set_id: string;
+  review_reason: string;
   material_id: string;
   image_url?: string;
   page_image_url?: string;
@@ -499,6 +512,9 @@ export type BankQuestion = {
   tags: string[];
   created_at: string;
 };
+
+export type QuestionBankView = "ready" | "review" | "original";
+export type BankQuestionPage = { items: BankQuestion[]; total: number };
 
 export type BankTag = { tag: string; count: number };
 export type BankModule = { module: string; count: number };
@@ -539,7 +555,7 @@ export type ExamSummary = {
   created_at: string;
 };
 
-export type ExamQuestion = {
+export type ExamQuestion = QuestionContextFields & {
   id: string;
   order_index: number;
   type: ExamQuestionType;
@@ -551,17 +567,25 @@ export type ExamQuestion = {
   image_url?: string;
   material_images?: string[];
   question_no?: number;
+  use_original_pdf?: boolean;
+  suggested_pdf_page?: number | null;
 };
 
 export type ExamTake = ExamSummary & {
   questions: ExamQuestion[];
+  source_pdf?: { material_id: string; start_page: number; end_page: number; pdf_url?: string | null } | null;
 };
 
-export type AttemptStart = {
+export type AttemptTimer = {
+  remaining_seconds: number;
+  remaining_milliseconds?: number;
+  timer_paused?: boolean;
+};
+
+export type AttemptStart = AttemptTimer & {
   attempt_id: string;
   status: string;
   started_at: string;
-  remaining_seconds: number;
   exam: ExamTake;
   answers: Record<string, unknown>;
 };
@@ -594,7 +618,7 @@ export type FeedbackSkill = {
   variants: string[];
 };
 
-export type QuestionFeedback = {
+export type QuestionFeedback = QuestionContextFields & {
   question_id: string;
   order_index: number;
   type: ExamQuestionType;
@@ -619,6 +643,31 @@ export type QuestionFeedback = {
   skills: FeedbackSkill[];
   skill_usage?: string;
   teaching_model?: string;
+  review?: MistakeReview;
+};
+
+export type MistakeReview = {
+  status: "idle" | "running" | "ready" | "failed" | "needs_review";
+  explanation?: string;
+  choice_note?: string;
+  message?: string;
+  source_page?: number;
+  source_url?: string;
+  source_pdf_url?: string;
+  variants?: FeedbackVariant[];
+};
+
+export type ExamMistake = {
+  question_id: string;
+  attempt_id: string;
+  exam_id: string;
+  exam_title: string;
+  question_no?: number;
+  stem: string;
+  user_answer: unknown;
+  correct_answer: unknown;
+  times_wrong: number;
+  review_status: MistakeReview["status"];
 };
 
 export type MasteryChange = {
@@ -650,11 +699,10 @@ export type AttemptReport = {
   summary: string;
 };
 
-export type AttemptState = {
+export type AttemptState = Partial<AttemptTimer> & {
   attempt_id: string;
   status: string;
   started_at?: string | null;
-  remaining_seconds?: number;
   exam?: ExamTake | null;
   answers?: Record<string, unknown>;
   report?: AttemptReport | null;

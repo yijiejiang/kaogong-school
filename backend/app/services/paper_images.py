@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PIL import Image, ImageOps
 
@@ -88,6 +89,43 @@ def crop_question(
     except Exception:
         logger.warning("crop question failed", exc_info=True)
         return False
+
+
+def crop_question_pages(
+    regions: list[tuple[Path, list[float]]], target: Path
+) -> bool:
+    """裁下每页的有效区域，再按阅读顺序拼成一张原题图。"""
+    if not regions:
+        return False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=target.parent) as folder:
+        output = Path(folder) / "question.jpg"
+        if len(regions) == 1:
+            source, bbox = regions[0]
+            if not crop_question(source, output, bbox):
+                return False
+        else:
+            crops = []
+            for index, (source, bbox) in enumerate(regions):
+                part = Path(folder) / f"{index}.jpg"
+                if not crop_question(source, part, bbox, padding=0):
+                    return False
+                with Image.open(part) as image:
+                    crops.append(image.convert("RGB"))
+            gap = 12
+            stitched = Image.new(
+                "RGB",
+                (max(crop.width for crop in crops),
+                 sum(crop.height for crop in crops) + gap * (len(crops) - 1)),
+                "white",
+            )
+            top = 0
+            for crop in crops:
+                stitched.paste(crop, (0, top))
+                top += crop.height + gap
+            stitched.save(output, format="JPEG", quality=JPEG_QUALITY, optimize=True)
+        output.replace(target)
+    return True
 
 
 def validate_upload(filename: str, size: int) -> None:

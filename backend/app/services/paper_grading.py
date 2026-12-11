@@ -39,7 +39,8 @@ from app.services.paper_images import (
     validate_upload,
 )
 from app.services.question_extraction import _normalize_tags, _stem_fingerprint
-from app.services.question_validation import check_question
+from app.services.question_identity import requires_question_image, text_fingerprint
+from app.services.question_validation import answer_choices, answer_payload, check_question
 from app.services.settings_service import load_llm_settings
 from app.services.usage import record_usage
 from app.services.vision import (
@@ -876,7 +877,8 @@ def _answer_value(question: PaperQuestion, *, student: bool) -> str:
         else question.correct_answer_json,
         {},
     )
-    value = str(data.get("value") or "").strip()
+    stored = data.get("value")
+    value = "".join(answer_choices(stored)) if isinstance(stored, list) else str(stored or "").strip()
     text = str(data.get("text") or "").strip()
     reference = str(data.get("reference") or "").strip()
     if question.type == "short":
@@ -886,12 +888,7 @@ def _answer_value(question: PaperQuestion, *, student: bool) -> str:
 
 def _question_json(question: PaperQuestion) -> tuple[str, str]:
     correct = _answer_value(question, student=False)
-    if question.type == "short":
-        answer_json = json.dumps({"reference": correct}, ensure_ascii=False)
-    else:
-        answer_json = json.dumps(
-            {"value": correct.upper()} if correct else {}, ensure_ascii=False
-        )
+    answer_json = json.dumps(answer_payload(question.type, correct), ensure_ascii=False)
     return question.options_json, answer_json
 
 
@@ -935,6 +932,7 @@ async def run_paper_commit(paper_id: str) -> None:
             prepared: list[tuple[PaperQuestion, Question]] = []
             duplicates = 0
             skipped = 0
+            used_ids: set[str] = set()
             for item in included:
                 options_json, answer_json = _question_json(item)
                 ok, reason = check_question(
@@ -962,17 +960,24 @@ async def run_paper_commit(paper_id: str) -> None:
                     skipped += 1
                     continue
 
-                content_hash = _stem_fingerprint(item.stem)
-                existing = (
-                    await db.execute(
+                content_hash = text_fingerprint(item.stem, options_json)
+                comparable = item.type != "short" and not requires_question_image(item.stem, options_json)
+                existing = None
+                if comparable:
+                    existing = await db.scalar(
                         select(Question)
                         .where(
                             Question.content_hash == content_hash,
                             Question.quality_status == "approved",
+                            Question.type == item.type,
+                            Question.subject == paper.subject,
+                            Question.module == (item.module or paper.module),
+                            Question.paper_set_id == "",
+                            Question.answer_json == answer_json,
+                            Question.id.not_in(used_ids),
                         )
                         .limit(1)
                     )
-                ).scalar_one_or_none()
                 if existing is not None:
                     question = existing
                     duplicates += 1
@@ -1003,6 +1008,7 @@ async def run_paper_commit(paper_id: str) -> None:
                     await db.flush()
                 item.question_id = question.id
                 item.status = "committed"
+                used_ids.add(question.id)
                 prepared.append((item, question))
 
             if not prepared:
@@ -1050,7 +1056,7 @@ async def run_paper_commit(paper_id: str) -> None:
                 )
                 db.add(link)
                 student = _answer_value(item, student=True)
-                response = student
+                response = list(answer_choices(student)) if item.type == "multiple" else student
                 db.add(
                     Answer(
                         id=uuid.uuid4().hex,
@@ -1064,7 +1070,8 @@ async def run_paper_commit(paper_id: str) -> None:
                 if item.type == "short":
                     is_correct = item.score >= item.max_score * 0.6
                 else:
-                    is_correct = bool(student) and student.upper() == correct.upper()
+                    picked = answer_choices(student)
+                    is_correct = bool(picked) and picked == answer_choices(correct)
                 prescored[question.id] = {
                     "score": item.score,
                     "is_correct": is_correct,

@@ -1,6 +1,13 @@
 from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class PaperSetReviewItem(BaseModel):
+    question_no: int
+    reason: str
+    suggested_page: int | None = None
 
 
 class PaperSetOut(BaseModel):
@@ -16,6 +23,9 @@ class PaperSetOut(BaseModel):
     expected_count: int = 0
     question_count: int = 0
     answer_count: int = 0
+    verified_question_count: int = 0
+    needs_revalidation: bool = False
+    review_items: list[PaperSetReviewItem] = Field(default_factory=list)
     status: str = "detected"
     exam_id: str = ""
     duration_minutes: int = 30
@@ -42,3 +52,4 @@ class PaperSetAnswerUpdate(BaseModel):
 class ExamFromSetRequest(BaseModel):
     set_id: str
     duration_minutes: int | None = None
+    presentation: Literal["pdf", "hybrid"] = "pdf"

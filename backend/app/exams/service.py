@@ -4,11 +4,12 @@ import asyncio
 import json
 import logging
 import random
+import re
 import uuid
 from datetime import UTC
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,15 +19,30 @@ from app.db.models import (
     Exam,
     ExamQuestion,
     KnowledgePoint,
+    Material,
     PaperSet,
     Question,
     utcnow,
 )
 from app.exams.ai_generator import AiGenerationError, generate_ai_questions
+from app.exams.clock import timer_state
 from app.exams.grading import grade_attempt
 from app.schemas.settings import LlmSettings
+from app.services.answer_key import load_set_answers
 from app.services.llm import role_model_config
-from app.services.question_assets import material_images
+from app.services.paper_set_pdf import original_pdf_path
+from app.services.paper_set_verification import verified_question_ids
+from app.services.question_assets import PAPER_ORIGINAL_SOURCE, material_images
+from app.services.question_context import (
+    context_payload,
+    load_question_contexts,
+    question_context_gap,
+)
+from app.services.question_identity import (
+    question_has_visuals,
+    text_fingerprint,
+)
+from app.services.question_validation import check_question
 from app.services.skill_matching import load_skill_index, match_skills
 from app.services.usage import record_service_usage, record_usage
 
@@ -200,16 +216,25 @@ async def generate_exam(
         Question.answer_json.notin_(["{}", "", "null"]),
     )
     if tag_filters:
-        # 题目标签是 JSON 数组，SQLite/Postgres 都退化为子串匹配
+        # 连同 JSON 引号比较，防止短标签匹配到另一个长标签。
         for tag in tag_filters:
             base_statement = base_statement.where(
-                Question.tags_json.contains(json.dumps(tag, ensure_ascii=False)[1:-1])
+                Question.tags_json.contains(json.dumps(tag, ensure_ascii=False), autoescape=True)
             )
-    questions = list(
-        (await db.execute(_apply_difficulty(base_statement, difficulty))).scalars()
-    )
+
+    def eligible(question: Question) -> bool:
+        valid, _ = check_question(
+            qtype=question.type, stem=question.stem, options_json=question.options_json,
+            answer_json=question.answer_json, rubric_json=question.rubric_json,
+        )
+        if not valid:
+            return False
+        return not question_context_gap(question)
+
+    questions = [q for q in await db.scalars(_apply_difficulty(base_statement, difficulty)) if eligible(q)]
     if len(questions) < question_count:
-        questions = list((await db.execute(base_statement)).scalars())
+        questions = [q for q in await db.scalars(base_statement) if eligible(q)]
+    ai_questions = [question for question in ai_questions if eligible(question)]
     if not questions and not ai_questions:
         # 不能拿其他模块的题凑数：学生要图推，给一套资料分析只会误导。
         if tag_filters:
@@ -228,8 +253,35 @@ async def generate_exam(
             message = f"{message}（{ai_warning}）"
         raise ExamError(message)
 
-    objective = [q for q in questions if q.type in {"single", "multiple"}]
-    short = [q for q in questions if q.type == "short"]
+    recent = (
+        select(Attempt.exam_id).join(Exam, Attempt.exam_id == Exam.id)
+        .where(Attempt.user_id == user_id, Exam.module == module, Exam.subject == subject)
+        .order_by(Attempt.created_at.desc()).limit(3)
+    )
+    seen_recent = set(await db.scalars(
+        select(ExamQuestion.question_id).where(ExamQuestion.exam_id.in_(recent))
+    ))
+    rng = random.Random()
+    rng.shuffle(questions)
+    questions.sort(key=lambda q: (q.id in seen_recent, q.source == "seed"))
+    signatures = {
+        text_fingerprint(q.stem, q.options_json) for q in ai_questions if not question_has_visuals(q)
+    }
+    ai_ids = {q.id for q in ai_questions}
+    distinct = []
+    for q in questions:
+        if q.id in ai_ids:
+            continue
+        if not question_has_visuals(q):
+            key = text_fingerprint(q.stem, q.options_json)
+            if q.context_id:
+                key = f"{key}:{q.context_id}"
+            if key in signatures:
+                continue
+            signatures.add(key)
+        distinct.append(q)
+    objective = [q for q in distinct if q.type in {"single", "multiple"}]
+    short = [q for q in distinct if q.type == "short"]
     remaining = max(0, question_count - len(ai_questions))
     short_count = 0
     if not objective and short:
@@ -240,12 +292,6 @@ async def generate_exam(
         short_count = 1
 
     objective_count = max(0, remaining - short_count)
-    rng = random.Random(
-        f"{subject}|{module}|{question_count}|{difficulty}|{ai_count}"
-    )
-    rng.shuffle(objective)
-    rng.shuffle(short)
-
     selected: list[Question] = ai_questions[:ai_count]
     selected.extend(objective[:objective_count])
     selected.extend(short[:short_count])
@@ -266,6 +312,9 @@ async def generate_exam(
     warning_parts: list[str] = []
     if ai_warning:
         warning_parts.append(ai_warning)
+    seed_count = sum(question.source == "seed" for question in selected)
+    if seed_count:
+        warning_parts.append(f"本卷含 {seed_count} 道内置练习题。")
     if len(selected) < question_count:
         warning_parts.append(
             f"符合条件的题目不足，实际组了 {len(selected)} 道。"
@@ -372,34 +421,169 @@ async def delete_exam(db: AsyncSession, exam_id: str) -> bool:
     return True
 
 
-async def generate_exam_from_set(    db: AsyncSession,
+async def generate_exam_from_set(
+    db: AsyncSession,
     set_id: str,
     duration_minutes: int | None = None,
+    *,
+    presentation: str = "pdf",
 ) -> Exam:
-    """按已解析的套卷生成一份原顺序试卷；重复调用返回同一份。"""
+    """按原题号和答案册组卷；旧的分题裁图模式仍可显式请求。"""
     paper_set = await db.get(PaperSet, set_id)
     if paper_set is None:
         raise ExamError("套卷不存在。")
-    if paper_set.status not in {"ready", "partial"}:
-        raise ExamError("套卷还没解析完成，请先解析。")
-    if paper_set.exam_id:
-        existing = await db.get(Exam, paper_set.exam_id)
-        if existing is not None:
+    original_only = presentation == "pdf"
+    candidates = []
+    verified_ids: set[str] = set()
+    answers = load_set_answers(paper_set.answer_json)
+    if original_only:
+        if not any(
+            number > 0 and answer and all(key in "ABCD" for key in answer)
+            for number, answer in answers.items()
+        ):
+            raise ExamError("这套卷还没有可用答案。请在资料库匹配或录入答案册。")
+        material = await db.get(Material, paper_set.material_id)
+        if original_pdf_path(material) is None:
+            raise ExamError("找不到套卷的原 PDF，请先检查题本文件。")
+        if not 1 <= paper_set.start_page <= paper_set.end_page or (
+            material.pdf_page_count and paper_set.end_page > material.pdf_page_count
+        ):
+            raise ExamError("套卷的 PDF 页范围无效，请先重新识别题本目录。")
+    else:
+        if paper_set.status not in {"ready", "partial"}:
+            raise ExamError("套卷还没解析完成，请先解析。")
+        verified = verified_question_ids(paper_set.raw_json)
+        if verified is None:
+            raise ExamError("这套卷的旧裁图尚未复核，请从考试中心重新解析。")
+        verified_ids = verified
+        candidates = list((await db.scalars(
+            select(Question)
+            .where(
+                Question.paper_set_id == paper_set.id,
+                Question.source != PAPER_ORIGINAL_SOURCE,
+            )
+            .order_by(Question.question_no, Question.id)
+        )).all())
+    questions: list[Question] = []
+    seen_numbers: set[int] = set()
+    seen_content: set[tuple[int, str, tuple[tuple[str, str], ...]]] = set()
+    for question in sorted(
+        candidates, key=lambda item: item.quality_status != "approved"
+    ):
+        if question.id not in verified_ids or question.quality_status != "approved" or question_context_gap(question):
+            continue
+        try:
+            options = json.loads(question.options_json or "[]")
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(options, list) or any(
+            not isinstance(option, dict)
+            or not isinstance(option.get("text"), str)
+            or not isinstance(option.get("key"), str)
+            or not option["key"].strip()
+            for option in options
+        ):
+            continue
+        normalized_options = [
+            (option["key"].strip().upper(), "".join(option["text"].split()))
+            for option in options
+        ]
+        keys = [key for key, _ in normalized_options]
+        if question.type != "short" and (len(keys) < 2 or len(set(keys)) != len(keys)):
+            continue
+        number = question.question_no
+        stem = re.sub(r"^\s*\d{1,3}[.．、]\s*", "", question.stem)
+        signature = (
+            question.material_group,
+            "".join(stem.split()),
+            tuple(sorted(normalized_options)),
+        )
+        # 图形选项只有「见图」时，文本不足以区分两道题。
+        comparable = bool(options) and all(
+            value and value != "见图" for _, value in normalized_options
+        )
+        if (number and number in seen_numbers) or (comparable and signature in seen_content):
+            continue
+        if number:
+            seen_numbers.add(number)
+        if comparable:
+            seen_content.add(signature)
+        questions.append(question)
+    fallback_count = 0
+    if 1 <= paper_set.start_page <= paper_set.end_page:
+        active_versions: dict[int, list[Question]] = {}
+        for version in await db.scalars(select(Question).where(
+            Question.paper_set_id == paper_set.id,
+            Question.source == PAPER_ORIGINAL_SOURCE,
+            Question.quality_status == "source_only",
+        )):
+            active_versions.setdefault(version.question_no, []).append(version)
+        for number, answer in sorted(answers.items()):
+            if (
+                number <= 0 or number in seen_numbers or not answer
+                or any(key not in "ABCD" for key in answer)
+            ):
+                continue
+            keys = sorted(set(answer))
+            # 答案版本不同就新建题目，已创建的试卷仍使用其原答案快照。
+            question_id = uuid.uuid5(
+                uuid.NAMESPACE_URL, f"paper-original:{paper_set.id}:{number}:{''.join(keys)}"
+            ).hex
+            question = await db.get(Question, question_id)
+            if question is None:
+                question = Question(
+                    id=question_id,
+                    type="multiple" if len(keys) > 1 else "single",
+                    subject="行测",
+                    module="资料分析",
+                    stem=f"请在 PDF 原页中查看原题第 {number} 题，并按原题选项作答。",
+                    options_json=json.dumps([{"key": key, "text": ""} for key in "ABCD"]),
+                    answer_json=json.dumps({"value": keys if len(keys) > 1 else keys[0]}),
+                    explanation="按套卷答案册的原题号判分。",
+                    source=PAPER_ORIGINAL_SOURCE,
+                    material_id=paper_set.material_id,
+                    paper_set_id=paper_set.id,
+                    question_no=number,
+                    quality_status="source_only",
+                )
+                db.add(question)
+            question.quality_status = "source_only"
+            for version in active_versions.get(number, []):
+                if version.id != question.id:
+                    version.quality_status = "archived"
+            questions.append(question)
+            fallback_count += 1
+    questions.sort(key=lambda item: (item.question_no, item.id))
+    if not questions:
+        raise ExamError(
+            f"已有 {len(verified_ids)} 道题通过裁图复核，但没有符合组卷条件的题。"
+            "请检查答案册是否匹配，以及选项和标准答案是否完整。"
+        )
+
+    existing = await db.get(Exam, paper_set.exam_id) if paper_set.exam_id else None
+    if existing is not None:
+        existing_ids = list(
+            (await db.scalars(
+                select(ExamQuestion.question_id)
+                .where(ExamQuestion.exam_id == existing.id)
+                .order_by(ExamQuestion.order_index)
+            )).all()
+        )
+        old_config = json.loads(existing.config_json or "{}")
+        if (
+            existing_ids == [question.id for question in questions]
+            and old_config.get("presentation", "hybrid") == presentation
+            and (not original_only or (
+                old_config.get("start_page") == paper_set.start_page
+                and old_config.get("end_page") == paper_set.end_page
+            ))
+        ):
+            if db.dirty:
+                await db.commit()
             return existing
 
-    questions = list(
-        (
-            await db.execute(
-                select(Question)
-                .where(Question.paper_set_id == paper_set.id)
-                .order_by(Question.question_no)
-            )
-        ).scalars()
-    )
-    if not questions:
-        raise ExamError("套卷里还没有题目，请先解析。")
-
-    duration = duration_minutes or paper_set.duration_minutes or 30
+    duration = duration_minutes or (existing.duration_minutes if existing else None)
+    duration = duration or paper_set.duration_minutes or 30
     duration = max(5, min(180, duration))
     exam = Exam(
         id=uuid.uuid4().hex,
@@ -414,6 +598,9 @@ async def generate_exam_from_set(    db: AsyncSession,
                 "paper_set_id": paper_set.id,
                 "material_id": paper_set.material_id,
                 "duration_minutes": duration,
+                "presentation": presentation,
+                "start_page": paper_set.start_page,
+                "end_page": paper_set.end_page,
             },
             ensure_ascii=False,
         ),
@@ -434,16 +621,20 @@ async def generate_exam_from_set(    db: AsyncSession,
                 score=score,
             )
         )
-    warning = ""
-    if paper_set.status == "partial":
-        warning = "这套卷的题目或答案不完整，部分题可能无法判分。"
+    warnings = []
+    if original_only:
+        warnings.append("原 PDF 作答，按答案册判分。")
+    elif fallback_count:
+        warnings.append(f"{fallback_count} 道题使用 PDF 原页作答，按答案册判分。")
+    if paper_set.expected_count > len(questions):
+        warnings.append(f"原卷 {paper_set.expected_count} 道，本次可作答 {len(questions)} 道。")
     exam.blueprint_json = json.dumps(
         {
             "single": sum(1 for q in questions if q.type == "single"),
             "multiple": sum(1 for q in questions if q.type == "multiple"),
             "short": sum(1 for q in questions if q.type == "short"),
             "ai_generated": 0,
-            "warning": warning,
+            "warning": " ".join(warnings),
             "total_score": total_score,
         },
         ensure_ascii=False,
@@ -493,8 +684,36 @@ async def get_exam_take(db: AsyncSession, exam_id: str) -> dict:
             .order_by(ExamQuestion.order_index)
         )
     ).all()
+    contexts = await load_question_contexts(db, [question for _, question in rows])
+    source_pdf = None
+    suggested_pages = {}
+    if exam.source == "paper_set" and any(
+        question.source == PAPER_ORIGINAL_SOURCE for _, question in rows
+    ):
+        config = json.loads(exam.config_json or "{}")
+        paper_set = await db.get(PaperSet, config.get("paper_set_id", ""))
+        if paper_set:
+            source_pdf = {
+                "material_id": paper_set.material_id,
+                "start_page": paper_set.start_page,
+                "end_page": paper_set.end_page,
+            }
+            if config.get("presentation") == "pdf":
+                source_pdf.update({
+                    "start_page": config["start_page"],
+                    "end_page": config["end_page"],
+                    "pdf_url": f"/api/exams/{exam.id}/source.pdf",
+                })
+            payload = json.loads(paper_set.raw_json or "{}")
+            for item in payload.get("questions", []):
+                regions = item.get("regions", [])
+                if regions:
+                    page = regions[0].get("pdf_page")
+                    if type(page) is int and paper_set.start_page <= page <= paper_set.end_page:
+                        suggested_pages[item["no"]] = page
     return {
         **exam_summary(exam),
+        "source_pdf": source_pdf,
         "questions": [
             {
                 "id": question.id,
@@ -511,7 +730,10 @@ async def get_exam_take(db: AsyncSession, exam_id: str) -> dict:
                     else ""
                 ),
                 "material_images": material_images(question),
+                **context_payload(question, contexts),
                 "question_no": question.question_no,
+                "use_original_pdf": question.source == PAPER_ORIGINAL_SOURCE,
+                "suggested_pdf_page": suggested_pages.get(question.question_no),
             }
             for link, question in rows
         ],
@@ -537,6 +759,21 @@ async def start_attempt(db: AsyncSession, exam_id: str, user_id: str) -> dict:
         raise ExamError("试卷不存在。")
     if (exam.source or "generated") == "paper":
         raise ExamError("这是纸卷批改生成的试卷，只能查看报告，不能重新作答。")
+    if exam.source == "paper_set":
+        config = json.loads(exam.config_json or "{}")
+        paper_set = await db.get(PaperSet, config.get("paper_set_id", ""))
+        verified_ids = verified_question_ids(paper_set.raw_json) if paper_set else None
+        links = (await db.execute(
+            select(Question.id, Question.source, Question.paper_set_id)
+            .join(ExamQuestion, ExamQuestion.question_id == Question.id)
+            .where(ExamQuestion.exam_id == exam_id)
+        )).all()
+        if paper_set is None or not links or any(
+            set_id != paper_set.id
+            or (source != PAPER_ORIGINAL_SOURCE and qid not in (verified_ids or ()))
+            for qid, source, set_id in links
+        ):
+            raise ExamError("这份试卷含未复核的裁图，请在考试中心选原套题重新创建。")
 
     existing = (
         await db.execute(
@@ -591,18 +828,56 @@ async def start_attempt(db: AsyncSession, exam_id: str, user_id: str) -> dict:
             if existing is None:
                 raise ExamError("开始考试失败，请稍后重试。") from None
 
-    started = _aware(existing.started_at) or utcnow()
-    remaining = max(
-        0, int(exam.duration_minutes * 60 - (utcnow() - started).total_seconds())
-    )
     return {
         "attempt_id": existing.id,
         "status": existing.status,
         "started_at": existing.started_at.isoformat(),
-        "remaining_seconds": remaining,
+        **timer_state(existing, exam.duration_minutes, utcnow()),
         "exam": await get_exam_take(db, exam_id),
         "answers": await _load_answers(db, existing.id),
     }
+
+
+async def set_attempt_timer(
+    db: AsyncSession, attempt_id: str, user_id: str, paused: bool
+) -> dict:
+    for _ in range(4):
+        row = (await db.execute(
+            select(Attempt, Exam.duration_minutes)
+            .join(Exam, Attempt.exam_id == Exam.id)
+            .where(Attempt.id == attempt_id, Attempt.user_id == user_id)
+        )).one_or_none()
+        if row is None:
+            raise ExamError("作答记录不存在。")
+        attempt, duration = row
+        if attempt.status != "in_progress":
+            raise ExamError("交卷后不能调整计时。")
+        now = utcnow()
+        clock = timer_state(attempt, duration, now)
+        if clock["timer_paused"] == paused or (paused and not clock["remaining_milliseconds"]):
+            return clock
+
+        paused_at = _aware(attempt.paused_at)
+        paused_seconds = attempt.paused_seconds
+        if paused_at is not None:
+            paused_seconds += max(0.0, (now - paused_at).total_seconds())
+        updated = await db.execute(
+            update(Attempt)
+            .where(
+                Attempt.id == attempt_id,
+                Attempt.status == "in_progress",
+                Attempt.paused_at == attempt.paused_at,
+                Attempt.paused_seconds == attempt.paused_seconds,
+            )
+            .values(paused_at=now if paused else None, paused_seconds=paused_seconds)
+            .execution_options(synchronize_session=False)
+            .returning(Attempt.id)
+        )
+        if updated.scalar_one_or_none() is not None:
+            await db.commit()
+            return {**clock, "timer_paused": paused}
+        await db.rollback()
+    raise ExamError("计时状态刚刚更新，请重试。")
 
 
 async def save_answers(
@@ -644,11 +919,7 @@ async def save_answers(
 async def submit_attempt(
     db: AsyncSession, attempt_id: str, answers: list[dict]
 ) -> dict:
-    """保存答案并把状态推进到 grading，真正的批改交给后台任务。
-
-    批改要给每道错题调一次 LLM 生成讲解，几十秒到几分钟不等。同步等会让
-    学生一直停在交卷界面。
-    """
+    """保存答案并将判分交给后台任务。讲解由报告页按题触发。"""
     attempt = await db.get(Attempt, attempt_id)
     if attempt is None:
         raise ExamError("作答记录不存在。")
@@ -699,7 +970,7 @@ async def grade_submitted_attempt(attempt_id: str) -> None:
             ).scalars().all()
 
             report = await grade_attempt(
-                db, attempt, exam, rows, list(answer_rows)
+                db, attempt, exam, rows, list(answer_rows), enrich=False
             )
             attempt.status = "graded"
             attempt.score = float(report["score"])
@@ -738,7 +1009,7 @@ async def _notify_graded(db: AsyncSession, attempt: Attempt, exam: Exam) -> None
         title="批改完成",
         body=(
             f"《{exam.title}》已批改：{score:.0f}/{total:.0f} 分{warning}。"
-            "点这里看逐题讲解和举一反三。"
+            "点这里查看得分，并按题生成错题解析。"
         ),
         dedupe_key=f"graded:{attempt.id}",
         link=f"/exams/{exam.id}/report/{attempt.id}",
@@ -762,15 +1033,11 @@ async def get_attempt_state(db: AsyncSession, attempt_id: str) -> dict:
             "report": json.loads(attempt.report_json or "{}"),
         }
 
-    started = _aware(attempt.started_at) or utcnow()
-    remaining = max(
-        0, int(exam.duration_minutes * 60 - (utcnow() - started).total_seconds())
-    )
     return {
         "attempt_id": attempt.id,
         "status": attempt.status,
         "started_at": attempt.started_at.isoformat(),
-        "remaining_seconds": remaining,
+        **timer_state(attempt, exam.duration_minutes, _aware(attempt.submitted_at) or utcnow()),
         "exam": await get_exam_take(db, exam.id),
         "answers": await _load_answers(db, attempt.id),
     }
@@ -791,6 +1058,9 @@ async def get_report(db: AsyncSession, attempt_id: str) -> dict:
     if attempt.status != "graded":
         raise ExamError("试卷还没有交卷。")
     report = json.loads(attempt.report_json or "{}")
+    from app.exams.reviews import attach_reviews
+
+    await attach_reviews(db, attempt, report)
     report["status"] = "graded"
     report["attempt_id"] = attempt_id
     return report

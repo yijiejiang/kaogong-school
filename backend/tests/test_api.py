@@ -1994,44 +1994,63 @@ def test_parse_timed_subtitles() -> None:
     assert lines[1].text == "第二句讲解"
 
 
-def test_build_video_slides_groups_similar_frames(tmp_path) -> None:
-    from PIL import Image, ImageDraw, ImageFont
+def test_video_slides_use_configured_deepseek_ocr(tmp_path, monkeypatch) -> None:
+    import asyncio
 
-    from app.rag import video_slides
+    from PIL import Image, ImageDraw
 
-    try:
-        font = ImageFont.truetype(
-            "/System/Library/Fonts/Supplemental/Songti.ttc", 44
-        )
-    except OSError:
-        pytest.skip("macOS Chinese font is not available")
+    from app.rag import ocr, video_slides
+    from app.schemas.settings import LlmSettings
+    from app.services.deepseek_tools import OcrPage
+
+    monkeypatch.setattr(video_slides, "DATA_DIR", tmp_path)
     frames: list[Path] = []
-    texts = [
+    texts = (
         "资料分析速算\n截位直除方法",
         "资料分析速算\n截位直除方法",
         "增长率公式\n增长率等于增长量除以基期量",
-    ]
-    for index, text in enumerate(texts):
+    )
+    calls = []
+    for index in range(len(texts)):
         path = tmp_path / f"frame-{index:05d}.jpg"
-        image = Image.new("RGB", (1000, 500), "white")
-        draw = ImageDraw.Draw(image)
-        for line_index, line in enumerate(text.splitlines()):
-            draw.text((50, 80 + line_index * 90), line, fill="black", font=font)
+        image = Image.new("RGB", (200, 100), "white")
+        ImageDraw.Draw(image).rectangle((20 if index < 2 else 100, 20, 150, 80), fill="black")
         image.save(path)
         frames.append(path)
 
-    slides = video_slides._build_slides(
-        frames, interval=2.0, duration=10.0, material_id="pytest-video"
+    def deepseek_ocr(config, path, _filename, *, timeout):
+        assert config.api_key == "fixture-key"
+        assert config.api_base == "https://example.test"
+        assert timeout == 30.0
+        calls.append(path)
+        return [OcrPage(index=1, text=texts[frames.index(path)])]
+
+    async def no_subtitles(*_args):
+        return [], ""
+
+    monkeypatch.setattr(ocr, "ocr_image", lambda _path: ("BOR PTE", "英文回退"))
+    monkeypatch.setattr(ocr, "ocr_file_sync", deepseek_ocr)
+    monkeypatch.setattr(video_slides, "_extract_info", lambda _url: {"duration": 10})
+    monkeypatch.setattr(video_slides, "_download_video", lambda _url, root: root / "video.mp4")
+    monkeypatch.setattr(video_slides, "_extract_frames", lambda *_args: frames)
+    monkeypatch.setattr(video_slides, "_transcript_lines", no_subtitles)
+
+    result = asyncio.run(
+        video_slides.analyze_video(
+            "https://example.test/video", "pytest-video",
+            LlmSettings(deepseek_api_base="https://example.test", deepseek_api_key="fixture-key"),
+            max_bytes=1024,
+        )
     )
-    try:
-        assert len(slides) == 2
-        assert "截位直除" in slides[0].ocr_text
-        assert "增长率" in slides[1].ocr_text
-        assert slides[0].frame_path.startswith("frames/pytest-video/")
-        assert slides[1].start >= 4.0
-        assert slides[1].end == 10.0
-    finally:
-        video_slides.clear_frames("pytest-video")
+    assert calls == [frames[0], frames[2]]
+    assert result.ocr_pages == 2
+    assert "DeepSeek OCR" in result.warning
+    assert len(result.slides) == 2
+    assert "截位直除" in result.slides[0].ocr_text
+    assert "增长率" in result.slides[1].ocr_text
+    assert result.slides[0].frame_path.startswith("frames/pytest-video/")
+    assert result.slides[1].start == 4.0
+    assert result.slides[1].end == 10.0
 
 
 def test_slide_chunks_include_timestamps() -> None:
@@ -2354,14 +2373,99 @@ def test_question_bank_endpoints() -> None:
         )
 
 
+def test_question_bank_revision_preserves_exam_and_normalizes_multi_answers() -> None:
+    import asyncio
+    from uuid import uuid4
+
+    from app.db.models import Exam, ExamQuestion, Material, Question
+    from app.db.session import SessionLocal
+    from app.exams.grading import _objective_correct
+    from app.schemas.settings import LlmSettings
+    from app.services.question_extraction import extract_questions
+
+    key = uuid4().hex
+    question_id, exam_id, material_id = f"q-{key}", key, key
+    options = [{"key": label, "text": label} for label in "ABCD"]
+
+    async def seed():
+        async with SessionLocal() as db:
+            db.add_all([
+                Material(id=material_id, title="整改测试", filename="fixture.pdf"),
+                Exam(id=exam_id, question_count=1),
+                Question(
+                    id=question_id, type="multiple", stem="检查重复识别保留试卷",
+                    options_json=json.dumps(options), answer_json='{"value":"A、B"}',
+                    tags_json='["长标签"]', source="material", material_id=material_id,
+                ),
+                Question(
+                    id=f"review-{key}", stem="待复核",
+                    material_id=material_id, quality_status="needs_review",
+                ),
+                Question(
+                    id=f"original-{key}", stem="原卷", source="paper_set_original",
+                    material_id=material_id, quality_status="source_only",
+                ),
+                ExamQuestion(id=key, exam_id=exam_id, question_id=question_id),
+            ])
+            await db.commit()
+            result = await extract_questions(db, material_id, LlmSettings())
+            assert result["questions"] == 0
+            assert await db.get(Question, question_id) is not None
+
+    async def verify_revision(replacement_id: str):
+        async with SessionLocal() as db:
+            old = await db.get(Question, question_id)
+            new = await db.get(Question, replacement_id)
+            assert old.quality_status == "archived"
+            assert _objective_correct(old, ["A", "B"], "A、B")
+            assert json.loads(new.answer_json) == {"value": ["B", "D"]}
+            assert _objective_correct(new, ["D", "B"], ["B", "D"])
+
+    with TestClient(app) as client:
+        asyncio.run(seed())
+        params = {"material_id": material_id, "limit": 1}
+        assert client.get("/api/questions/page", params=params).json()["total"] == 1
+        assert client.get("/api/questions/page", params={**params, "offset": 1}).json()["items"] == []
+        assert client.get("/api/questions/page", params={**params, "tag": "标签"}).json()["total"] == 0
+        for view in ("review", "original"):
+            assert client.get("/api/questions/page", params={**params, "view": view}).json()["total"] == 1
+        assert client.delete(f"/api/materials/{material_id}").status_code == 409
+        assert client.patch(f"/api/questions/{question_id}", json={"options": [options[0]] * 2}).status_code == 422
+        result = client.patch(f"/api/questions/{question_id}", json={"answer": "D、B"})
+        assert result.status_code == 200, result.text
+        replacement = result.json()
+        assert replacement["id"] != question_id
+        asyncio.run(verify_revision(replacement["id"]))
+        assert client.delete(f"/api/questions/{replacement['id']}").status_code == 200
+        assert client.get("/api/questions/page", params=params).json()["total"] == 0
+        exam = client.get(f"/api/exams/{exam_id}").json()
+        assert [item["id"] for item in exam["questions"]] == [question_id]
+
+
+def test_question_identity_and_mixed_pdf_visual_review_pages() -> None:
+    from app.db.models import Chunk
+    from app.services.question_identity import text_fingerprint
+    from app.services.vision_questions import visual_review_pages
+
+    shared = "共用材料" * 30
+    options = '[{"key":"A","text":"甲"},{"key":"B","text":"乙"}]'
+    assert text_fingerprint(shared + "问去年销量", options) != text_fingerprint(shared + "问今年利润", options)
+    assert text_fingerprint("1. 选出答案", options) == text_fingerprint("2、 选出答案", options)
+    text = "这是一页内容完整的文字题，以下是经过识别和校验的题干正文及其文字选项。" * 4
+    assert visual_review_pages(
+        [Chunk(page=1, content=text), Chunk(page=2, content=text + "根据下表回答问题。")],
+        complete_pages={1, 2}, incomplete_pages=set(), page_count=3,
+    ) == [2, 3]
+
+
 def test_exam_generate_filters_by_tag() -> None:
     with TestClient(app) as client:
         client.patch(
             "/api/questions/q-tag-test",
             json={},
         )  # 不存在时返回 404，忽略
-        rows = client.get("/api/questions", params={"limit": 1}).json()
-        target = rows[0]
+        rows = client.get("/api/questions/page", params={"view": "ready"}).json()["items"]
+        target = next(item for item in rows if not item["paper_set_id"])
         client.patch(
             f"/api/questions/{target['id']}", json={"tags": ["独特标签XYZ"]}
         )
@@ -3141,49 +3245,260 @@ def test_paper_set_page_ranges() -> None:
 
 
 def test_paper_set_payload_normalization() -> None:
-    from app.db.models import PaperSet
     from app.services.paper_set_extraction import _parse_payload
 
-    paper_set = PaperSet(
-        id="ps-test-payload",
-        material_id="material-test",
-        title="套题训练 1",
-        start_page=56,
-        end_page=61,
-    )
+    box = [0.1, 0.2, 0.9, 0.4]
+    options = [{"key": key, "text": key} for key in "ABCD"]
     payload = {
         "materials": [
-            {"index": 0, "pages": [54, 55], "bbox": None, "text": "表 1"},
+            {"index": 5, "regions": [{"pdf_page": 17, "bbox": box}]},
         ],
         "questions": [
             {
-                "no": 1,
-                "material_index": 0,
-                "stem": "第一题题干",
-                "options": [
-                    {"key": "A", "text": "1"},
-                    {"key": "B", "text": "2"},
-                    {"key": "C", "text": "3"},
-                    {"key": "D", "text": "4"},
+                "no": 10,
+                "material_index": 5,
+                "stem": "社会物流总额",
+                "options": options,
+                "regions": [{"pdf_page": 17, "bbox": box}],
+            },
+            {
+                "no": 3,
+                "stem": "服装出口",
+                "options": options,
+                "regions": [
+                    {"pdf_page": 14, "bbox": box},
+                    {"pdf_page": 15, "bbox": box},
                 ],
             },
             {
-                "no": 2,
-                "material_index": 0,
-                "stem": "第二题题干",
-                "options": [
-                    {"key": "A", "text": "1"},
-                    {"key": "B", "text": "2"},
-                    {"key": "C", "text": "3"},
-                    {"key": "D", "text": "4"},
+                "no": 4,
+                "stem": "数字经济",
+                "options": options,
+                "page": 13,  # 旧格式的印刷页码不能当作 PDF 页号。
+                "bbox": box,
+            },
+            {
+                "no": 5,
+                "stem": "错误的跨页范围",
+                "options": options,
+                "regions": [
+                    {"pdf_page": 15, "bbox": box},
+                    {"pdf_page": 18, "bbox": box},
                 ],
             },
         ],
     }
-    materials, questions = _parse_payload(payload, paper_set, 2)
-    assert materials[0]["pages"] == [56, 57]
-    assert [item["no"] for item in questions] == [1, 2]
-    assert len(questions[0]["options"]) == 4
+    materials, questions = _parse_payload(payload, {14, 15, 16, 17})
+    assert materials[0]["regions"] == [{"pdf_page": 17, "bbox": box}]
+    assert [item["no"] for item in questions] == [3, 4, 5, 10]
+    assert [part["pdf_page"] for part in questions[0]["regions"]] == [14, 15]
+    assert questions[0]["material_group"] == -1
+    assert questions[1]["regions"] == questions[2]["regions"] == []
+    assert questions[3]["material_group"] == 0
+    assert questions[3]["regions"] == [{"pdf_page": 17, "bbox": box}]
+    assert len(questions[3]["options"]) == 4
+
+
+def test_crop_question_pages_stitches_only_requested_regions(tmp_path) -> None:
+    from PIL import Image
+
+    from app.services.paper_images import crop_question_pages
+
+    first, second, result = (tmp_path / name for name in ("first.png", "second.png", "q.jpg"))
+    for path, color in ((first, "red"), (second, "blue")):
+        Image.new("RGB", (100, 100), color).save(path)
+
+    assert crop_question_pages(
+        [(first, [0.0, 0.8, 1.0, 1.0]), (second, [0.0, 0.0, 1.0, 0.3])],
+        result,
+    )
+    with Image.open(result) as image:
+        assert image.size == (100, 62)
+        assert image.getpixel((50, 10))[0] > 240
+        assert min(image.getpixel((50, 25))) > 240
+        assert image.getpixel((50, 50))[2] > 240
+
+    assert not crop_question_pages([(first, [0.1, 0.1, 0.1, 0.3])], result)
+    with Image.open(result) as image:
+        assert image.size == (100, 62)
+
+
+def test_visual_crop_keeps_vertical_bounds_and_does_not_widen_columns() -> None:
+    from app.services.paper_set_extraction import _widen_visual_regions
+
+    wide = {"pdf_page": 29, "bbox": [0.13, 0.48, 0.83, 0.908]}
+    column = {"pdf_page": 30, "bbox": [0.08, 0.12, 0.47, 0.48]}
+    assert _widen_visual_regions([wide, column]) == [
+        {"pdf_page": 29, "bbox": [0.045, 0.48, 0.955, 0.908]}, column,
+    ]
+    assert wide["bbox"][2] == 0.83
+
+
+@pytest.mark.asyncio
+async def test_paper_crop_verification_rejects_wrong_and_incomplete_crops(tmp_path, monkeypatch):
+    from app.services import paper_set_verification as verification
+    from app.services.vision import VisionResult
+
+    options = {"A": "1.5个百分点", "B": "2.5个百分点", "C": "3.5个百分点", "D": "4.5个百分点"}
+    question = {
+        "no": 7,
+        "stem": "问题：根据上述材料，下列推断正确的是：",
+        "options": [{"key": key, "text": text} for key, text in options.items()],
+        "needs_material": False,
+    }
+    match = {
+        "slot": 0, "printed_no": 7, "stem": question["stem"], "options": options,
+        "complete": True, "other_question": False, "self_contained": True,
+    }
+    response = match
+    candidate = {"question": question, "image": tmp_path / "q7.jpg", "material": None}
+
+    async def read_crop(*args, **kwargs):
+        assert kwargs["image_paths"] == [candidate["image"]]
+        assert question["stem"] not in kwargs["prompt"]
+        return VisionResult(
+            payload={"items": [response]}, model="test", prompt_tokens=1,
+            completion_tokens=1, truncated=False, raw="",
+        )
+
+    monkeypatch.setattr(verification, "vision_json", read_crop)
+    for response, expected in (
+        (match, ""),
+        ({**match, "printed_no": 1}, "裁图的印刷题号不符"),
+        ({**match, "complete": False}, "裁图有缺失"),
+        ({**match, "options": {**options, "A": "15个百分点"}}, "A 选项不符"),
+        ({**match, "self_contained": False}, "缺少作答所需的材料"),
+    ):
+        errors, _, _ = await verification.verify_paper_crops(None, [candidate], "test")
+        assert expected in errors[7] if expected else errors[7] == ""
+
+    assert verification.verification_error(
+        {**candidate, "material": tmp_path / "wrong-material.jpg"},
+        {**match, "material_matches": False},
+    ) == "题目材料缺失或与本题不匹配"
+
+    material = "2025年新能源汽车产销量分别为1662.6万辆和1649万辆。"
+    with_inline_material = {
+        **candidate,
+        "question": {**question, "stem": material + question["stem"]},
+    }
+    assert verification.verification_error(
+        with_inline_material, {**match, "inline_material": material}
+    ) == ""
+    assert "题前材料缺失" in verification.verification_error(with_inline_material, match)
+    assert "题前材料缺失" in verification.verification_error(
+        with_inline_material, {**match, "inline_material": material.replace("1662.6", "16626")}
+    )
+
+    caption = "2020年7月～2021年6月我国原油进口量变动情况"
+    with_chart = {
+        **candidate,
+        "question": {**question, "stem": f"{material}图 {caption}。{question['stem']}"},
+    }
+    chart_reading = {
+        **match,
+        "inline_material": material,
+        "visual_caption": caption,
+        "visual_complete": True,
+    }
+    assert verification.verification_error(with_chart, chart_reading) == ""
+    assert "边界不完整" in verification.verification_error(
+        with_chart, {**chart_reading, "visual_complete": False}
+    )
+    assert "图表标题" in verification.verification_error(
+        with_chart, {**chart_reading, "visual_caption": caption.replace("2020", "2022")}
+    )
+    assert "题前材料缺失" in verification.verification_error(
+        with_chart, {**chart_reading, "inline_material": material.replace("1662.6", "16626")}
+    )
+
+
+@pytest.mark.asyncio
+async def test_paper_set_relocates_wrong_crop_before_publishing(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from PIL import Image
+    from sqlalchemy import select
+
+    from app.db.models import Material, PaperSet, Question
+    from app.db.session import SessionLocal, init_db
+    from app.schemas.settings import LlmSettings
+    from app.api.paper_sets import _set_out
+    from app.services import paper_set_extraction as extraction
+    from app.services import paper_set_verification as verification
+    from app.services.vision import VisionResult
+
+    await init_db()
+    material_id = uuid4().hex
+    set_id = f"ps-{uuid4().hex[:12]}"
+    (tmp_path / "source.pdf").touch()
+    monkeypatch.setattr(extraction, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(extraction, "UPLOAD_DIR", tmp_path)
+    pages = []
+    for page, color in ((14, "red"), (16, "blue")):
+        path = tmp_path / f"page-{page}.png"
+        Image.new("RGB", (100, 100), color).save(path)
+        pages.append(SimpleNamespace(page=page, path=path))
+    monkeypatch.setattr(extraction, "render_pages", lambda *args: pages)
+
+    stem = "问题：根据上述材料，下列推断正确的是："
+    choices = dict(zip("ABCD", ["上升", "下降", "不变", "无法判断"], strict=True))
+    options = [{"key": key, "text": value} for key, value in choices.items()]
+    def region(page):
+        return [{"pdf_page": page, "bbox": [0.1, 0.1, 0.9, 0.9]}]
+
+    def result(payload):
+        return VisionResult(payload=payload, model="test", prompt_tokens=0,
+                            completion_tokens=0, truncated=False, raw="")
+
+    async def locate(*args, **kwargs):
+        if "bbox:" in kwargs["session_hint"]:
+            return result({"items": [{"no": 7, "regions": region(16)}]})
+        return result({"questions": [
+            {"no": 7, "stem": stem, "options": options, "regions": region(14)},
+            {"no": 8, "stem": stem, "options": options, "regions": []},
+        ]})
+
+    async def read_actual_crop(*args, **kwargs):
+        with Image.open(kwargs["image_paths"][0]) as image:
+            red, _, blue = image.getpixel((10, 10))
+        return result({"items": [{
+            "slot": 0, "printed_no": 7 if blue > red else 1,
+            "stem": stem, "options": choices, "complete": True,
+            "other_question": False, "self_contained": True,
+        }]})
+
+    monkeypatch.setattr(extraction, "vision_json", locate)
+    monkeypatch.setattr(verification, "vision_json", read_actual_crop)
+    async with SessionLocal() as db:
+        db.add(Material(id=material_id, title="题本", kind="file", file_path="source.pdf"))
+        db.add(PaperSet(
+            id=set_id, material_id=material_id, title="考点刷题", start_page=14,
+            end_page=16, expected_count=2, answer_json='{"7":"A","8":"A"}',
+        ))
+        await db.commit()
+        outcome = await extraction.extract_paper_set(db, set_id, LlmSettings())
+        assert outcome["status"] == "partial"
+        assert outcome["verified_questions"] == outcome["unverified_questions"] == 1
+        rows = list((await db.scalars(
+            select(Question).where(Question.paper_set_id == set_id).order_by(Question.question_no)
+        )).all())
+        assert rows[0].source_page == 16 and rows[0].quality_status == "approved"
+        assert rows[1].quality_status == "needs_review" and not rows[1].image_path
+        with Image.open(tmp_path / rows[0].image_path) as published:
+            assert published.getpixel((10, 10))[2] > 240
+        paper_set = await db.get(PaperSet, set_id)
+        review = _set_out(paper_set).review_items
+        assert [(item.question_no, item.suggested_page) for item in review] == [(8, None)]
+        saved = json.loads(paper_set.raw_json)
+        pending = next(item for item in saved["questions"] if item["no"] == 8)
+        pending["regions"] = region(16)
+        paper_set.raw_json = json.dumps(saved)
+        assert _set_out(paper_set).review_items[0].suggested_page == 16
+        pending["regions"] = region(17)
+        paper_set.raw_json = json.dumps(saved)
+        assert _set_out(paper_set).review_items[0].suggested_page is None
 
 
 def test_exam_from_paper_set_and_pool_exclusion() -> None:
@@ -3228,11 +3543,11 @@ def test_exam_from_paper_set_and_pool_exclusion() -> None:
                     order_index=0,
                     start_page=1,
                     end_page=2,
-                    expected_count=2,
+                    expected_count=35,
                     question_count=2,
-                    answer_count=2,
+                    answer_count=35,
                     status="ready",
-                    answer_json='{"1": "B", "2": "C"}',
+                    answer_json=json.dumps({str(no): "B" if no == 1 else "C" for no in range(1, 36)}),
                 )
             )
             for number, answer in ((1, "B"), (2, "C")):
@@ -3254,6 +3569,20 @@ def test_exam_from_paper_set_and_pool_exclusion() -> None:
                 )
             db.add(
                 Question(
+                    id=f"{set_id}-duplicate",
+                    type="single",
+                    stem="03、套卷测试题 2",
+                    options_json=options,
+                    answer_json='{"value":"C"}',
+                    source="paper_set",
+                    material_id=material_id,
+                    paper_set_id=set_id,
+                    question_no=3,
+                    quality_status="approved",
+                )
+            )
+            db.add(
+                Question(
                     id=regular_id,
                     type="single",
                     subject="行测",
@@ -3269,18 +3598,61 @@ def test_exam_from_paper_set_and_pool_exclusion() -> None:
 
     with TestClient(app) as client:
         asyncio.run(seed())
+        assert client.get(f"/api/paper-sets/{set_id}").json()["needs_revalidation"]
+        legacy = client.post("/api/exams/from-set", json={"set_id": set_id, "presentation": "hybrid"})
+        assert legacy.status_code == 400 and "尚未复核" in legacy.json()["detail"]
+
+        async def certify() -> None:
+            from app.services.paper_set_verification import VERIFICATION_VERSION
+
+            async with SessionLocal() as db:
+                paper_set = await db.get(PaperSet, set_id)
+                paper_set.raw_json = json.dumps({
+                    "verification_version": VERIFICATION_VERSION,
+                    "verified_question_ids": set_question_ids[:1],
+                    "questions": [{"no": 2, "regions": [{"pdf_page": 2}]}],
+                })
+                await db.commit()
+
+        asyncio.run(certify())
+        assert client.get(f"/api/paper-sets/{set_id}").json()["verified_question_count"] == 1
         created = client.post(
-            "/api/exams/from-set", json={"set_id": set_id}
+            "/api/exams/from-set", json={"set_id": set_id, "presentation": "hybrid"}
         )
         assert created.status_code == 200, created.text
         exam = created.json()
         assert exam["source"] == "paper_set"
-        assert exam["question_count"] == 2
+        assert exam["question_count"] == 35
+        assert "34 道题使用 PDF 原页作答" in exam["warning"]
         take = client.get(f"/api/exams/{exam['id']}").json()
-        assert [item["question_no"] for item in take["questions"]] == [1, 2]
+        questions = take["questions"]
+        assert [item["question_no"] for item in questions] == list(range(1, 36))
+        assert not questions[0]["use_original_pdf"]
+        assert questions[1]["id"] != set_question_ids[1]
+        assert questions[1]["use_original_pdf"] and questions[1]["suggested_pdf_page"] == 2
+        assert all(item["use_original_pdf"] for item in questions[1:])
+        assert take["source_pdf"] == {"material_id": material_id, "start_page": 1, "end_page": 2, "pdf_url": None}
+
+        started = client.post(f"/api/exams/{exam['id']}/start", params={"user_id": set_id})
+        assert started.status_code == 200, started.text
+        attempt_id = started.json()["attempt_id"]
+        submitted = client.post(f"/api/attempts/{attempt_id}/submit", json={
+            "answers": [{"question_id": questions[1]["id"], "response": "C"}],
+        })
+        assert submitted.status_code == 200, submitted.text
+        for _ in range(100):
+            report = client.get(f"/api/attempts/{attempt_id}/report").json()
+            if report.get("status") == "graded":
+                break
+            assert report.get("status") == "grading", report
+            time.sleep(0.1)
+        assert report.get("status") == "graded", report
+        assert report["questions"][1]["is_correct"]
+        assert report["questions"][1]["correct_answer"] == "C"
+        assert report["total_score"] == 105
 
         again = client.post(
-            "/api/exams/from-set", json={"set_id": set_id}
+            "/api/exams/from-set", json={"set_id": set_id, "presentation": "hybrid"}
         )
         assert again.json()["id"] == exam["id"]
 
@@ -3299,7 +3671,175 @@ def test_exam_from_paper_set_and_pool_exclusion() -> None:
             f"/api/exams/{generated.json()['id']}"
         ).json()
         selected_ids = {item["id"] for item in pool_take["questions"]}
-        assert not selected_ids & set(set_question_ids)
+        assert not selected_ids & {item["id"] for item in questions}
+
+
+def test_original_pdf_exam_uses_answer_key_without_extraction(tmp_path, monkeypatch):
+    import asyncio
+    from uuid import uuid4
+
+    import pymupdf
+
+    from app.db.models import Material, PaperSet
+    from app.db.session import SessionLocal
+    from app.exams import reviews
+    from app.services import paper_set_pdf
+    from app.services.vision import VisionResult
+
+    material_id, set_id = uuid4().hex, uuid4().hex
+    model_calls = []
+    monkeypatch.setattr(paper_set_pdf, "DATA_DIR", tmp_path)
+    async def review_pdf(_llm, *, prompt, image_paths, image_labels, **_kwargs):
+        assert "学生选择：A" in prompt
+        assert image_labels == ["原 PDF 第 2 页", "原 PDF 第 3 页"]
+        assert all(path.is_file() for path in image_paths)
+        model_calls.append(prompt)
+        return VisionResult(
+            {"number": 2, "page": 3, "complete": True,
+             "answer": "A" if len(model_calls) == 1 else "B",
+             "explanation": "用共用材料中的本期量除以基期量后减 1。",
+             "choice_note": "A 把两个时期的量算反了。"},
+            "test-vision",
+        )
+
+    monkeypatch.setattr(reviews, "vision_json", review_pdf)
+    with pymupdf.open() as source:
+        for text in ("Previous set", "1. Original question 1", "2. Original question 2", "Next set"):
+            source.new_page().insert_text((30, 40), text)
+        source.save(tmp_path / "book.pdf")
+
+    async def seed():
+        async with SessionLocal() as db:
+            db.add(Material(
+                id=material_id, title="题本", filename="book.pdf",
+                file_path="book.pdf", pdf_page_count=4, kind="file",
+            ))
+            db.add(PaperSet(
+                id=set_id, material_id=material_id, title="原卷", status="detected",
+                start_page=2, end_page=3, expected_count=2,
+                answer_count=2, answer_json='{"1":"C","2":"B"}',
+            ))
+            await db.commit()
+
+    with TestClient(app) as client:
+        asyncio.run(seed())
+        created = client.post("/api/exams/from-set", json={"set_id": set_id})
+        assert created.status_code == 200, created.text
+        exam_id = created.json()["id"]
+        started = client.post(f"/api/exams/{exam_id}/start", params={"user_id": set_id})
+        assert started.status_code == 200, started.text
+        attempt = started.json()
+        questions = attempt["exam"]["questions"]
+        assert [item["question_no"] for item in questions] == [1, 2]
+        assert all(item["use_original_pdf"] and not item["image_url"] for item in questions)
+        assert all("answer" not in item for item in questions)
+        pdf = client.get(attempt["exam"]["source_pdf"]["pdf_url"])
+        assert pdf.status_code == 200 and pdf.headers["content-type"] == "application/pdf"
+        with pymupdf.open(stream=pdf.content, filetype="pdf") as doc:
+            assert [page.get_text().strip() for page in doc] == [
+                "1. Original question 1", "2. Original question 2",
+            ]
+
+        attempt_id = attempt["attempt_id"]
+        submitted = client.post(f"/api/attempts/{attempt_id}/submit", json={
+            "answers": [
+                {"question_id": questions[0]["id"], "response": "C"},
+                {"question_id": questions[1]["id"], "response": "A"},
+            ],
+        })
+        assert submitted.status_code == 200, submitted.text
+        for _ in range(100):
+            report = client.get(f"/api/attempts/{attempt_id}/report").json()
+            if report.get("status") == "graded":
+                break
+            assert report.get("status") == "grading", report
+            time.sleep(0.1)
+        assert report.get("status") == "graded", report
+        assert report["score"] == 3 and report["total_score"] == 6
+        assert [item["correct_answer"] for item in report["questions"]] == ["C", "B"]
+        assert report["questions"][1]["explanation"] == ""
+        assert report["questions"][1]["review"] == {"status": "idle"}
+        assert not model_calls
+        mistakes = client.get("/api/exam-mistakes", params={"user_id": set_id}).json()
+        assert [(item["question_id"], item["times_wrong"]) for item in mistakes] == [(questions[1]["id"], 1)]
+        assert client.get("/api/exam-mistakes", params={"user_id": uuid4().hex}).json() == []
+        url = f"/api/attempts/{attempt_id}/questions/{questions[1]['id']}/review"
+        assert client.post(url).status_code == 404
+
+        def run_review():
+            assert client.post(url, params={"user_id": set_id}).json()["status"] == "running"
+            for _ in range(100):
+                status = client.get(url, params={"user_id": set_id}).json()
+                if status["status"] != "running":
+                    return status
+                time.sleep(0.05)
+            pytest.fail("Review did not complete")
+
+        assert run_review()["status"] == "needs_review"
+        result = run_review()
+        assert result["status"] == "ready"
+        assert result["source_page"] == 3
+        assert result["choice_note"] == "A 把两个时期的量算反了。"
+        assert client.post(url, params={"user_id": set_id}).json() == result
+        assert len(model_calls) == 2
+        report = client.get(f"/api/attempts/{attempt_id}/report").json()
+        assert report["score"] == 3
+        assert report["questions"][1]["review"] == result
+
+
+def test_exam_timer_persists_paused_time_and_resumes(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+    from uuid import uuid4
+
+    from app.exams import service
+
+    now = datetime(2026, 12, 10, tzinfo=UTC)
+    monkeypatch.setattr(service, "utcnow", lambda: now)
+    user_id = uuid4().hex
+    user = {"user_id": user_id}
+    with TestClient(app) as client:
+        generated = client.post(
+            "/api/exams/generate", params=user,
+            json={"subject": "行测", "module": "资料分析", "question_count": 5, "duration_minutes": 5},
+        )
+        assert generated.status_code == 200, generated.text
+        start_path = f"/api/exams/{generated.json()['id']}/start"
+        started = client.post(start_path, params=user).json()
+        assert started["remaining_milliseconds"] == 300_000
+        assert started["timer_paused"] is False
+        attempt_id = started["attempt_id"]
+        timer_path = f"/api/attempts/{attempt_id}/timer"
+
+        now += timedelta(seconds=75.25)
+        paused = client.put(timer_path, params=user, json={"paused": True}).json()
+        assert paused == {
+            "timer_paused": True, "remaining_seconds": 225, "remaining_milliseconds": 224_750,
+        }
+        now += timedelta(minutes=10)
+        assert client.put(timer_path, params=user, json={"paused": True}).json() == paused
+        assert client.put(timer_path, json={"paused": False}).status_code == 409
+        reopened = client.post(start_path, params=user).json()
+        assert reopened["attempt_id"] == attempt_id
+        assert reopened["timer_paused"] is True
+        assert reopened["remaining_milliseconds"] == paused["remaining_milliseconds"]
+        assert reopened["started_at"] == started["started_at"]
+
+        resumed = client.put(timer_path, params=user, json={"paused": False}).json()
+        assert resumed == {**paused, "timer_paused": False}
+        now += timedelta(seconds=30.25)
+        resumed_again = client.put(timer_path, params=user, json={"paused": False}).json()
+        assert resumed_again["remaining_milliseconds"] == 194_500
+        current = client.get(f"/api/attempts/{attempt_id}").json()
+        assert current["remaining_milliseconds"] == resumed_again["remaining_milliseconds"]
+
+        now += timedelta(minutes=4)
+        expired = client.put(timer_path, params=user, json={"paused": True}).json()
+        assert expired["timer_paused"] is False
+        assert expired["remaining_seconds"] == 0
+
+        submitted = client.post(f"/api/attempts/{attempt_id}/submit", json={"answers": []})
+        assert submitted.status_code == 200
+        assert client.put(timer_path, params=user, json={"paused": True}).status_code == 409
 
 
 def test_running_header_title_disambiguation() -> None:
@@ -3335,3 +3875,85 @@ def test_bbox_items_accepts_bare_array() -> None:
     assert _raw_items(bare)[0]["no"] == 1
     wrapped = '{"items": [{"no": 2, "bbox": [0.1, 0.2, 0.9, 0.5]}]}'
     assert _raw_items(wrapped)[0]["no"] == 2
+
+
+def test_question_context_retains_shared_material_and_cross_page_question():
+    from app.db.models import Chunk
+    from app.services.question_context import SharedContext, context_gap, shared_contexts
+    from app.services.question_extraction import _split_material_regions
+
+    chunks = [
+        Chunk(id="one", page=4, content="根据以下资料，回答第11～12题。\n某省前三季度的物流总额保持稳定增长。"),
+        Chunk(id="two", page=5, content="其中外部流入货物同比增长较快。\n11. 根据上述材料，以下哪项正确？\nA. 甲"),
+        Chunk(id="three", page=6, content="B. 乙\nC. 丙\nD. 丁\n12. 根据上述材料，下列判断正确的是？\nA. 是\nB. 否"),
+    ]
+    contexts = shared_contexts(chunks)
+    assert contexts[11] == SharedContext(
+        "某省前三季度的物流总额保持稳定增长。\n其中外部流入货物同比增长较快。", (4, 5),
+    )
+    assert contexts[12] is contexts[11]
+    regions = _split_material_regions([(chunk.id, chunk.content) for chunk in chunks], limit=10)
+    assert [chunk_ids for chunk_ids, _ in regions] == [("two", "three"), ("three",)]
+    assert context_gap(regions[0][1], "[]") == "缺少题目引用的共用材料"
+    assert not context_gap(regions[0][1], "[]", material_text=contexts[11].text)
+    assert context_gap("11. 问题：表中软件业务收入最高的是？", "[]") == "缺少作答所需的原图或表格"
+    assert not context_gap("11. 问题：表中软件业务收入最高的是？", "[]", has_visuals=True)
+
+
+def test_question_context_recheck_preserves_old_exam_reference(monkeypatch, tmp_path):
+    import asyncio
+    from uuid import uuid4
+
+    from app.db.models import Exam, ExamQuestion, Material, Question
+    from app.db.session import SessionLocal
+    from app.services import question_context_repair
+    from app.services.question_context import SharedContext
+
+    material_id, question_id, exam_id, link_id = (uuid4().hex for _ in range(4))
+    intro = "12. 某市举办羽毛球邀请赛，每支队伍分别安排运动员参加比赛。据了解："
+    prompt = "根据上述信息，下列哪项正确？"
+    options = [{"key": "A", "text": "甲和乙比赛"}, {"key": "B", "text": "丙和丁比赛"}]
+    conditions = "（1）甲和两位运动员比赛过\n（2）乙仅和丙比赛过"
+    original = f"{intro}\n{conditions}\n{prompt}\nA. 甲和乙比赛\nB. 丙和丁比赛"
+    monkeypatch.setattr(question_context_repair, "original_pdf_path", lambda _: tmp_path / "paper.pdf")
+
+    def read_source(_path, question, _config):
+        recover = question_context_repair.recover_numbered_conditions
+        assert not recover(question, original.replace("12.", "13.", 1))
+        assert not recover(question, original.replace("丙和丁比赛", "乙和丁比赛"))
+        assert recover(question, original) == conditions
+        return SharedContext(conditions, (7, 8))
+
+    monkeypatch.setattr(question_context_repair, "_read_scope", read_source)
+
+    async def seed():
+        async with SessionLocal() as db:
+            db.add_all([Material(id=material_id), Exam(id=exam_id), Question(
+                id=question_id, source="material", material_id=material_id, source_page=7,
+                question_no=12, stem=f"{intro}\n{prompt}", options_json=json.dumps(options),
+                quality_status="needs_review",
+            )])
+            await db.flush()
+            db.add(ExamQuestion(id=link_id, exam_id=exam_id, question_id=question_id))
+            await db.commit()
+
+    async def verify(new_id):
+        async with SessionLocal() as db:
+            old = await db.get(Question, question_id)
+            new = await db.get(Question, new_id)
+            link = await db.get(ExamQuestion, link_id)
+            assert old.quality_status == "archived"
+            assert link.question_id == old.id
+            assert new.answer_json == old.answer_json == "{}"
+
+    with TestClient(app) as client:
+        asyncio.run(seed())
+        response = client.post(f"/api/questions/{question_id}/context/recheck")
+        assert response.status_code == 200, response.text
+        revision = response.json()
+        assert revision["id"] != question_id
+        assert revision["quality_status"] == "needs_review"
+        assert revision["context_text"] == conditions
+        assert revision["source_pages"] == [7, 8]
+        assert revision["context_review"] == ""
+        asyncio.run(verify(revision["id"]))

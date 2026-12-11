@@ -2,9 +2,10 @@
 
 import asyncio
 import json
+import math
 from datetime import datetime
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
@@ -13,14 +14,40 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import DATA_DIR, UPLOAD_DIR
-from app.db.models import ExtractScope, Job, Material, Question
+from app.db.models import ExtractScope, Job, Material, PaperSet, Question
 from app.db.session import get_db
 from app.rag.page_images import render_pages
+from app.services.deepseek_tools import resolve_config
 from app.services.paper_images import crop_question
+from app.services.paper_set_verification import verified_question_ids
 from app.services.question_assets import material_images
+from app.services.question_context import (
+    context_gap,
+    context_payload,
+    load_question_contexts,
+    numbered_conditions,
+)
+from app.services.question_context_repair import ContextRepairError, repair_numbered_context
 from app.services.question_extraction import start_question_extraction
+from app.services.question_identity import (
+    QuestionRevisionConflict,
+    question_has_visuals,
+    question_is_referenced,
+    requires_question_image,
+    revise_question,
+    text_fingerprint,
+)
+from app.services.question_validation import answer_choices, answer_payload, check_question
+from app.services.settings_service import load_llm_settings
 
 router = APIRouter(prefix="/api/questions", tags=["questions"])
+
+
+async def _revise(db: AsyncSession, row: Question) -> Question:
+    try:
+        return await revise_question(db, row)
+    except QuestionRevisionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 class QuestionOut(BaseModel):
@@ -36,6 +63,12 @@ class QuestionOut(BaseModel):
     explanation: str = ""
     difficulty: int = 3
     source: str = ""
+    quality_status: str = ""
+    paper_set_id: str = ""
+    review_reason: str = ""
+    context_review: str = ""
+    context_text: str = ""
+    source_pages: list[int] = Field(default_factory=list)
     material_id: str = ""
     image_url: str = ""
     page_image_url: str = ""
@@ -61,6 +94,7 @@ class QuestionUpdate(BaseModel):
     explanation: str | None = None
     difficulty: int | None = None
     tags: list[str] | None = None
+    review_approved: bool = False
 
 
 def _loads(value: str, default):
@@ -71,7 +105,7 @@ def _loads(value: str, default):
     return parsed
 
 
-def _question_out(row: Question) -> QuestionOut:
+def _question_out(row: Question, contexts: dict | None = None) -> QuestionOut:
     options = _loads(row.options_json, [])
     answer = _loads(row.answer_json, {})
     crop_bbox = _loads(row.crop_bbox_json, [])
@@ -80,6 +114,15 @@ def _question_out(row: Question) -> QuestionOut:
     has_page = bool(row.image_page_path) or bool(
         row.material_id and row.source_page
     )
+    value = answer.get("reference" if row.type == "short" else "value") if isinstance(answer, dict) else None
+    display_answer = "、".join(answer_choices(value)) if row.type == "multiple" else str(value or "")
+    context = context_payload(row, contexts or {})
+    reason = context["context_review"]
+    if not reason and row.quality_status == "needs_review":
+        _, reason = check_question(
+            qtype=row.type, stem=row.stem, options_json=row.options_json,
+            answer_json=row.answer_json, rubric_json=row.rubric_json,
+        )
     return QuestionOut(
         id=row.id,
         type=row.type,
@@ -89,11 +132,14 @@ def _question_out(row: Question) -> QuestionOut:
         knowledge_point_name=row.knowledge_point_name,
         stem=row.stem,
         options=options if isinstance(options, list) else [],
-        answer=str(answer.get("value") or "") if isinstance(answer, dict) else "",
+        answer=display_answer,
         explanation=row.explanation,
         difficulty=row.difficulty,
         source=row.source,
-        material_id=row.material_id,
+        quality_status=row.quality_status,
+        paper_set_id=row.paper_set_id,
+        review_reason=reason,
+        **context,
         image_url=(
             f"/api/questions/{row.id}/image" if row.image_path else ""
         ),
@@ -119,10 +165,20 @@ async def list_questions(
     search: str = "",
     limit: int = 200,
 ) -> list[QuestionOut]:
-    statement = select(Question).order_by(Question.created_at.desc())
+    statement = _question_query("all", tag, module, subject, material_id, search)
+    rows = (await db.scalars(statement.limit(max(1, min(limit, 500))))).all()
+    contexts = await load_question_contexts(db, list(rows))
+    return [_question_out(row, contexts) for row in rows]
+
+
+def _question_query(view: str, tag="", module="", subject="", material_id="", search=""):
+    statement = select(Question).where(Question.quality_status != "archived")
+    status = {"ready": "approved", "review": "needs_review", "original": "source_only"}.get(view)
+    if status:
+        statement = statement.where(Question.quality_status == status)
     if tag:
         statement = statement.where(
-            Question.tags_json.contains(json.dumps(tag, ensure_ascii=False)[1:-1])
+            Question.tags_json.contains(json.dumps(tag, ensure_ascii=False), autoescape=True)
         )
     if module:
         statement = statement.where(Question.module == module)
@@ -131,19 +187,35 @@ async def list_questions(
     if material_id:
         statement = statement.where(Question.material_id == material_id)
     if search:
-        statement = statement.where(Question.stem.contains(search))
-    rows = (
-        await db.execute(statement.limit(max(1, min(limit, 500))))
-    ).scalars()
-    return [_question_out(row) for row in rows]
+        statement = statement.where(Question.stem.contains(search, autoescape=True))
+    return statement.order_by(Question.created_at.desc(), Question.id.desc())
+
+
+class QuestionPage(BaseModel):
+    items: list[QuestionOut]
+    total: int
+
+
+@router.get("/page", response_model=QuestionPage)
+async def list_question_page(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    view: Literal["ready", "review", "original"] = "ready", tag: str = "", module: str = "", subject: str = "",
+    material_id: str = "", search: str = "", limit: int = 50, offset: int = 0,
+) -> QuestionPage:
+    statement = _question_query(view, tag, module, subject, material_id, search)
+    total = await db.scalar(select(func.count()).select_from(statement.order_by(None).subquery()))
+    rows = list(await db.scalars(statement.offset(max(0, offset)).limit(max(1, min(limit, 100)))))
+    contexts = await load_question_contexts(db, rows)
+    return QuestionPage(items=[_question_out(row, contexts) for row in rows], total=total or 0)
 
 
 @router.get("/tags")
 async def list_tags(
     db: Annotated[AsyncSession, Depends(get_db)],
+    view: Literal["all", "ready", "review", "original"] = "all",
 ) -> dict:
     """所有标签及使用次数，用于筛选和出卷。"""
-    rows = list((await db.execute(select(Question))).scalars())
+    rows = list(await db.scalars(_question_query(view).order_by(None)))
     counts: dict[str, int] = {}
     modules: dict[str, int] = {}
     for row in rows:
@@ -273,13 +345,15 @@ async def crop_question_image(
     row = await db.get(Question, question_id)
     if row is None:
         raise HTTPException(status_code=404, detail="题目不存在。")
+    if row.quality_status in {"source_only", "archived"}:
+        raise HTTPException(status_code=409, detail="该题保留给原卷或已有试卷，不能覆盖题图。")
     if not isinstance(payload.bbox, list) or len(payload.bbox) != 4:
         raise HTTPException(status_code=400, detail="裁剪框需要四个坐标。")
     try:
         values = [float(item) for item in payload.bbox]
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail="裁剪框坐标不合法。") from exc
-    if any(item < 0 or item > 1 for item in values):
+    if any(not math.isfinite(item) or item < 0 or item > 1 for item in values):
         raise HTTPException(status_code=400, detail="裁剪框坐标必须在 0–1 之间。")
     x1, x2 = sorted((values[0], values[2]))
     y1, y2 = sorted((values[1], values[3]))
@@ -290,6 +364,11 @@ async def crop_question_image(
     page = await _question_page_image(db, row)
     if page is None:
         raise HTTPException(status_code=400, detail="这道题没有可裁剪的原页。")
+    referenced = await question_is_referenced(db, row.id)
+    if referenced and row.paper_set_id:
+        raise HTTPException(status_code=409, detail="这道套卷题已被试卷引用，请到套卷入口重新复核。")
+    if referenced:
+        row = await _revise(db, row)
     safe_id = Path(row.id).name
     target = UPLOAD_DIR / "questions" / f"{safe_id}.jpg"
     ok = await asyncio.to_thread(crop_question, page, target, bbox)
@@ -297,9 +376,11 @@ async def crop_question_image(
         raise HTTPException(status_code=400, detail="裁剪失败，请调整裁剪框。")
     row.image_path = f"questions/{safe_id}.jpg"
     row.crop_bbox_json = json.dumps(bbox, ensure_ascii=False)
+    if row.paper_set_id:
+        await _invalidate_set_crop(db, row)
     await db.commit()
     await db.refresh(row)
-    return _question_out(row)
+    return _question_out(row, await load_question_contexts(db, [row]))
 
 
 @router.patch("/{question_id}", response_model=QuestionOut)
@@ -311,29 +392,114 @@ async def update_question(
     row = await db.get(Question, question_id)
     if row is None:
         raise HTTPException(status_code=404, detail="题目不存在。")
-    data = payload.model_dump(exclude_unset=True)
-    for field in ("type", "subject", "module", "stem", "explanation"):
-        if field in data and data[field] is not None:
-            setattr(row, field, str(data[field]))
+    if row.quality_status in {"source_only", "archived"}:
+        raise HTTPException(status_code=409, detail="请从原卷或答案册维护这道题。")
+    data = payload.model_dump(exclude_none=True)
+    changes = {key: data[key] for key in ("type", "subject", "module", "stem", "explanation") if key in data}
+    qtype = changes.get("type", row.type)
+    if qtype not in {"single", "multiple", "short"}:
+        raise HTTPException(status_code=422, detail="题型不合法。")
     if data.get("difficulty") is not None:
-        row.difficulty = max(1, min(5, int(data["difficulty"])))
+        changes["difficulty"] = max(1, min(5, int(data["difficulty"])))
     if data.get("options") is not None:
-        row.options_json = json.dumps(data["options"], ensure_ascii=False)
-    if data.get("answer") is not None:
-        value = str(data["answer"]).strip().upper()
-        row.answer_json = json.dumps(
-            {"value": value} if value else {}, ensure_ascii=False
-        )
+        changes["options_json"] = json.dumps(data["options"], ensure_ascii=False)
+    if "answer" in data:
+        answer = answer_payload(qtype, data["answer"])
+        if data["answer"].strip() and not answer:
+            raise HTTPException(status_code=422, detail="答案格式与题型不匹配。")
+        previous = _loads(row.answer_json, {})
+        same_choices = isinstance(previous, dict) and answer_payload(qtype, previous.get("value")) == answer
+        if not (row.paper_set_id and qtype == row.type and same_choices):
+            changes["answer_json"] = json.dumps(answer, ensure_ascii=False)
     if data.get("tags") is not None:
         tags = [
             str(tag).strip()[:32]
             for tag in data["tags"]
             if str(tag).strip()
         ][:10]
-        row.tags_json = json.dumps(tags, ensure_ascii=False)
+        changes["tags_json"] = json.dumps(tags, ensure_ascii=False)
+    changes = {key: value for key, value in changes.items() if getattr(row, key) != value}
+    approving = payload.review_approved and row.quality_status == "needs_review"
+    if approving and row.paper_set_id:
+        raise HTTPException(status_code=409, detail="套卷题请在套卷入口复核。")
+    if not changes and not approving:
+        return _question_out(row, await load_question_contexts(db, [row]))
+    if approving or changes.keys() & {"type", "stem", "options_json", "answer_json"}:
+        if row.paper_set_id and "answer_json" in changes:
+            raise HTTPException(status_code=409, detail="请在套卷答案册维护标准答案。")
+        stem = changes.get("stem", row.stem)
+        options = changes.get("options_json", row.options_json)
+        ok, reason = check_question(
+            qtype=qtype, stem=stem, options_json=options,
+            answer_json=changes.get("answer_json", row.answer_json), rubric_json=row.rubric_json,
+        )
+        if not ok and (approving or reason != "答案缺失"):
+            raise HTTPException(status_code=422, detail=reason)
+        if not row.paper_set_id:
+            needs_image = (
+                row.source == "vision" or requires_question_image(stem, options)
+            ) and (not question_has_visuals(row) or not row.crop_bbox_json)
+            if approving and needs_image:
+                raise HTTPException(status_code=422, detail="请先补齐并裁好题目所需的原图。")
+            gap = context_gap(
+                stem, options, material_text=row.context_id,
+                has_visuals=question_has_visuals(row) and not needs_image,
+            )
+            previous_gap = row.context_review
+            if not gap and (
+                (previous_gap == "缺少作答所需的原图或表格" and question_has_visuals(row))
+                or (previous_gap == "缺少题干列出的作答条件" and numbered_conditions(stem))
+            ):
+                previous_gap = ""
+            if approving and (gap or previous_gap):
+                raise HTTPException(status_code=422, detail=gap or previous_gap)
+            active = (approving or row.quality_status == "approved") and ok and not needs_image and not gap
+            changes["quality_status"] = "approved" if active else "needs_review"
+            changes["context_review"] = gap or previous_gap
+        changes["content_hash"] = text_fingerprint(stem, options)
+    if await question_is_referenced(db, row.id):
+        if row.paper_set_id:
+            raise HTTPException(status_code=409, detail="这道套卷题已被试卷引用，请到套卷入口重新复核。")
+        row = await _revise(db, row)
+    for key, value in changes.items():
+        setattr(row, key, value)
+    if row.paper_set_id and changes.keys() & {"stem", "options_json", "type"}:
+        await _invalidate_set_crop(db, row)
     await db.commit()
     await db.refresh(row)
-    return _question_out(row)
+    return _question_out(row, await load_question_contexts(db, [row]))
+
+
+@router.post("/{question_id}/context/recheck", response_model=QuestionOut)
+async def recheck_question_context(
+    question_id: str, db: Annotated[AsyncSession, Depends(get_db)],
+) -> QuestionOut:
+    row = await db.get(Question, question_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="题目不存在。")
+    try:
+        llm = await load_llm_settings(db)
+        row = await repair_numbered_context(db, row, resolve_config(llm))
+    except (ContextRepairError, QuestionRevisionConflict) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _question_out(row, await load_question_contexts(db, [row]))
+
+
+async def _invalidate_set_crop(db: AsyncSession, row: Question) -> None:
+    row.quality_status = "needs_review"
+    paper_set = await db.get(PaperSet, row.paper_set_id)
+    if paper_set is None:
+        return
+    verified = verified_question_ids(paper_set.raw_json)
+    if verified is None or row.id not in verified:
+        return
+    verified.remove(row.id)
+    raw = json.loads(paper_set.raw_json)
+    raw["verified_question_ids"] = sorted(verified)
+    errors = raw.setdefault("verification_errors", {})
+    errors[str(row.question_no)] = "题目或裁图已修改，待重新复核"
+    paper_set.raw_json = json.dumps(raw, ensure_ascii=False)
+    paper_set.status = "partial"
 
 
 @router.delete("/{question_id}")
@@ -344,7 +510,9 @@ async def delete_question(
     row = await db.get(Question, question_id)
     if row is None:
         raise HTTPException(status_code=404, detail="题目不存在。")
-    await db.delete(row)
+    if row.quality_status == "source_only" or (row.paper_set_id and await question_is_referenced(db, row.id)):
+        raise HTTPException(status_code=409, detail="这道题正在用于原卷或已有套卷，无法移出。")
+    row.quality_status = "archived"
     await db.commit()
     return {"ok": True}
 
@@ -451,10 +619,11 @@ async def retry_extract_scope(
 async def question_stats(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
-    total = (await db.execute(select(func.count()).select_from(Question))).scalar()
+    active = Question.quality_status != "archived"
+    total = await db.scalar(select(func.count()).select_from(Question).where(active))
     by_source = (
         await db.execute(
-            select(Question.source, func.count()).group_by(Question.source)
+            select(Question.source, func.count()).where(active).group_by(Question.source)
         )
     ).all()
     return {

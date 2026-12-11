@@ -85,11 +85,13 @@ def _build_prompt(
     skills: list[dict],
     student_answer: str,
     correct_answer: str,
+    context_text: str = "",
 ) -> str:
     options = _option_lines(question)
     return (
         "你是考公老师，正在给一个刚做错题的学生讲这道题。\n"
         "请针对这一道具体的题，不要泛泛而谈。\n\n"
+        f"【作答材料】\n{context_text or '（无单独材料）'}\n\n"
         f"【题目】\n{question.stem}\n\n"
         f"【选项】\n{options or '（本题无选项）'}\n\n"
         f"【正确答案】{correct_answer or '未标注'}\n"
@@ -151,6 +153,8 @@ async def generate_teaching(
     skills: list[dict],
     student_answer: str,
     llm: LlmSettings,
+    *,
+    context_text: str = "",
 ) -> TeachingResult | None:
     """给一道错题生成讲解与变式。失败返回 None，由调用方回退到模板。"""
     if get_settings().mock_llm:
@@ -171,7 +175,7 @@ async def generate_teaching(
             {
                 "role": "user",
                 "content": _build_prompt(
-                    question, skills, student_answer, _answer_text(question)
+                    question, skills, student_answer, _answer_text(question), context_text
                 ),
             },
         ],

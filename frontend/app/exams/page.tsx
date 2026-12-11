@@ -17,7 +17,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
-import { fetchAttempts, deleteExam, fetchExams, fetchJob, fetchPaperSet, fetchPaperSets, extractPaperSet, generateExam, generateExamFromSet } from "@/lib/api";
+import { API_BASE, fetchAttempts, deleteExam, fetchExams, fetchPaperSets, generateExam, generateExamFromSet } from "@/lib/api";
 import type { AttemptSummary, ExamSummary, PaperSet } from "@/lib/types";
 import { cn, formatRelative } from "@/lib/utils";
 import { useUserId } from "@/lib/user";
@@ -133,47 +133,19 @@ export default function ExamsPage() {
 
   const selectedSet = paperSets.find((item) => item.id === selectedSetId);
 
-  const waitForSet = async (jobId: string) => {
-    for (let attempt = 0; attempt < 150; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      const job = await fetchJob(jobId);
-      setNotice({
-        kind: "info",
-        text: job.message || "正在解析套卷…",
-      });
-      if (job.status === "done") return;
-      if (job.status === "failed") {
-        throw new Error(job.error || "套卷解析失败");
-      }
-    }
-    throw new Error("套卷解析超时，请稍后重试。");
-  };
-
   const handleSetExam = async () => {
     if (!selectedSet) return;
     setSetModeBusy(true);
     setNotice(null);
     try {
-      let current = selectedSet;
-      if (current.status !== "ready" && current.status !== "partial") {
-        setNotice({ kind: "info", text: "正在启动套卷解析…" });
-        const job = await extractPaperSet(current.id);
-        await waitForSet(job.id);
-        current = await fetchPaperSet(current.id);
-        setPaperSets((rows) =>
-          rows.map((item) => (item.id === current.id ? current : item)),
-        );
-      }
-      if (current.status === "failed") {
-        throw new Error(current.error || "套卷解析失败");
-      }
-      const exam = await generateExamFromSet(current.id);
+      const exam = await generateExamFromSet(selectedSet.id);
       router.push(`/exams/${encodeURIComponent(exam.id)}`);
     } catch (error) {
       setNotice({
         kind: "error",
         text: error instanceof Error ? error.message : "生成套卷失败",
       });
+    } finally {
       setSetModeBusy(false);
     }
   };
@@ -269,6 +241,9 @@ export default function ExamsPage() {
             </p>
           </div>
           <div className="flex flex-wrap gap-2 text-xs">
+            <Link href="/exams/mistakes" className="rounded-xl border border-line bg-paper px-3 py-2 text-sm font-medium">
+              错题集
+            </Link>
             <Stat icon={FileText} label="试卷" value={exams.length} />
             <Stat icon={ClipboardList} label="已批改" value={gradedAttempts.length} />
             {inProgress.length > 0 && (
@@ -544,23 +519,19 @@ export default function ExamsPage() {
                           {selectedSet.expected_count || "?"} 题 · 答案{" "}
                           {selectedSet.answer_count} 个
                         </div>
-                        {selectedSet.status === "partial" && (
-                          <div className="mt-1 text-[10px] text-[#8a6a24]">
-                            题目或答案不完整，生成后部分题可能无法判分。
-                          </div>
-                        )}
-                        {selectedSet.status === "failed" && selectedSet.error && (
-                          <div className="mt-1 text-[10px] text-[#a33a2a]">
-                            {selectedSet.error}
-                          </div>
+                        {selectedSet.answer_count === 0 && (
+                          <p className="mt-1 text-xs text-muted">请先在资料库为这套卷匹配或录入答案。</p>
                         )}
                       </div>
                     )}
 
+                    {selectedSet && selectedSet.start_page > 0 && selectedSet.end_page >= selectedSet.start_page && (
+                      <PaperSetSourcePreview key={selectedSet.id} paperSet={selectedSet} />
+                    )}
                     <button
                       type="button"
                       onClick={() => void handleSetExam()}
-                      disabled={setModeBusy || !selectedSet}
+                      disabled={setModeBusy || !selectedSet || selectedSet.answer_count === 0}
                       className="flex w-full items-center justify-center gap-2 rounded-xl bg-ink px-4 py-2.5 text-sm font-medium text-white transition hover:opacity-90 disabled:opacity-60"
                     >
                       {setModeBusy ? (
@@ -568,15 +539,10 @@ export default function ExamsPage() {
                       ) : (
                         <Play className="h-4 w-4" />
                       )}
-                      {setModeBusy
-                        ? "解析并生成中…"
-                        : selectedSet &&
-                            ["ready", "partial"].includes(selectedSet.status)
-                          ? "生成这套卷"
-                          : "解析并生成这套卷"}
+                      {setModeBusy ? "正在准备套卷…" : "开始原卷作答"}
                     </button>
                     <p className="text-center text-[10px] leading-4 text-muted">
-                      按原题号顺序组卷；未解析的套卷会先自动解析，材料页图会显示在每道题上方。
+                      阅读 PDF 原卷，在电子答题卡选择答案，交卷后按答案册批改。
                     </p>
                   </>
                 )}
@@ -782,5 +748,79 @@ function Stat({
         {label}
       </div>
     </div>
+  );
+}
+
+function PaperSetSourcePreview({ paperSet }: { paperSet: PaperSet }) {
+  const [open, setOpen] = useState(false);
+  const [page, setPage] = useState(paperSet.start_page);
+  const [questionNo, setQuestionNo] = useState("");
+  const [failedUrl, setFailedUrl] = useState("");
+  const items = paperSet.review_items ?? [];
+  const selected = items.find((item) => String(item.question_no) === questionNo);
+  const current = Math.max(paperSet.start_page, Math.min(page, paperSet.end_page));
+  const url = `${API_BASE}/api/materials/${encodeURIComponent(paperSet.material_id)}/page-images/${current}`;
+
+  return (
+    <details
+      className="rounded-xl border border-line px-3 py-2.5"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="cursor-pointer text-sm font-medium text-ink">
+        {items.length ? `补看待复核题（${items.length} 道）` : "查看 PDF 原页"}
+      </summary>
+      {open && (
+        <div className="mt-3 space-y-3">
+          <p className="text-xs text-muted">原页仅供对照，补看不计分。</p>
+          {items.length > 0 && (
+            <label className="block text-xs text-muted">
+              原题号
+              <select
+                className={cn(fieldClass, "mt-1")}
+                value={questionNo}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  const item = items.find((entry) => String(entry.question_no) === value);
+                  setQuestionNo(value);
+                  setPage(item?.suggested_page ?? paperSet.start_page);
+                }}
+              >
+                <option value="">浏览整套 PDF</option>
+                {items.map((item) => (
+                  <option key={item.question_no} value={item.question_no}>
+                    原题第 {item.question_no} 题
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          {selected && (
+            <p className="text-xs leading-5 text-muted">
+              {selected.reason}。{selected.suggested_page
+                ? `候选位置为 PDF 第 ${selected.suggested_page} 页，请对照印刷题号。`
+                : "没有可靠页码，可以在套卷范围内翻页查找。"}
+            </p>
+          )}
+          <div className="flex items-center justify-between gap-2 text-xs">
+            <button type="button" disabled={current <= paperSet.start_page} onClick={() => setPage(current - 1)}
+              className="rounded-lg border border-line px-2 py-2 disabled:opacity-40">上一页</button>
+            <span aria-live="polite">PDF 第 {current} 页</span>
+            <button type="button" disabled={current >= paperSet.end_page} onClick={() => setPage(current + 1)}
+              className="rounded-lg border border-line px-2 py-2 disabled:opacity-40">下一页</button>
+          </div>
+          {failedUrl === url ? (
+            <button type="button" onClick={() => setFailedUrl("")} className="text-sm text-accent underline">
+              原页加载失败，重试
+            </button>
+          ) : (
+            <a href={url} target="_blank" rel="noreferrer" aria-label={`在新标签页查看 PDF 第 ${current} 页大图`}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img key={url} src={url} alt={`PDF 第 ${current} 页`} onError={() => setFailedUrl(url)}
+                className="w-full rounded-lg border border-line bg-white" />
+            </a>
+          )}
+        </div>
+      )}
+    </details>
   );
 }

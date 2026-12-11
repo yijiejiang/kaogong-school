@@ -1,6 +1,18 @@
 import SwiftUI
 
 struct QuestionBankView: View {
+    private enum BankView: String, CaseIterable {
+        case ready, review, original
+
+        var title: String {
+            switch self {
+            case .ready: "可练"
+            case .review: "待复核"
+            case .original: "原卷"
+            }
+        }
+    }
+
     @State private var questions: [BankQuestion] = []
     @State private var tags: QuestionTagSummary?
     @State private var loading = true
@@ -12,6 +24,11 @@ struct QuestionBankView: View {
     @State private var materials: [MaterialItem] = []
     @State private var extracting = false
     @State private var extractMessage: String?
+    @State private var bankView: BankView = .ready
+    @State private var offset = 0
+    @State private var total = 0
+    @State private var requestVersion = 0
+    private let pageSize = 50
 
     private var modules: [QuestionTagSummary.ModuleCount] {
         tags?.modules ?? []
@@ -36,13 +53,26 @@ struct QuestionBankView: View {
                 } else {
                     List {
                         Section {
+                            Picker("题库分类", selection: $bankView) {
+                                ForEach(BankView.allCases, id: \.self) { view in
+                                    Text(view.title).tag(view)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .onChange(of: bankView) {
+                                let resetModule = !activeModule.isEmpty
+                                activeModule = ""
+                                activeTag = ""
+                                offset = 0
+                                if !resetModule { Task { await load() } }
+                            }
                             HStack(spacing: 8) {
                                 Image(systemName: "magnifyingglass")
                                     .foregroundStyle(Theme.muted)
                                 TextField("搜索题干", text: $query)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
-                                    .onSubmit { Task { await load() } }
+                                    .onSubmit { Task { await loadFirstPage() } }
                             }
                             Picker("模块", selection: $activeModule) {
                                 Text("全部模块").tag("")
@@ -53,7 +83,7 @@ struct QuestionBankView: View {
                             }
                             .pickerStyle(.menu)
                             .onChange(of: activeModule) {
-                                Task { await load() }
+                                Task { await loadFirstPage() }
                             }
                         }
 
@@ -74,7 +104,7 @@ struct QuestionBankView: View {
                                     HStack(spacing: 6) {
                                         Button {
                                             activeTag = ""
-                                            Task { await load() }
+                                            Task { await loadFirstPage() }
                                         } label: {
                                             Text("全部")
                                                 .font(.caption2.weight(.medium))
@@ -96,7 +126,7 @@ struct QuestionBankView: View {
                                         ForEach(tagList) { item in
                                             Button {
                                                 activeTag = activeTag == item.tag ? "" : item.tag
-                                                Task { await load() }
+                                                Task { await loadFirstPage() }
                                             } label: {
                                                 Text("\(item.tag) \(item.count)")
                                                     .font(.caption2.weight(.medium))
@@ -125,9 +155,9 @@ struct QuestionBankView: View {
                             }
                         }
 
-                        Section("题目（\(questions.count)）") {
+                        Section("题目（\(total)）") {
                             if questions.isEmpty {
-                                Text("题库还是空的。上传带题目的资料后会自动识别。")
+                                Text("这里暂无题目。")
                                     .font(.caption)
                                     .foregroundStyle(Theme.muted)
                             } else {
@@ -139,11 +169,32 @@ struct QuestionBankView: View {
                                     }
                                     .buttonStyle(.plain)
                                     .swipeActions(edge: .trailing) {
-                                        Button("删除", role: .destructive) {
-                                            Task { await remove(question) }
+                                        if question.qualityStatus != "source_only" {
+                                            Button("移出", role: .destructive) {
+                                                Task { await remove(question) }
+                                            }
                                         }
                                     }
                                 }
+                            }
+                            if total > pageSize {
+                                HStack {
+                                    Button("上一页") {
+                                        offset -= pageSize
+                                        Task { await load() }
+                                    }
+                                    .disabled(offset == 0)
+                                    Spacer()
+                                    Text("\(offset + 1)–\(min(offset + pageSize, total)) / \(total)")
+                                        .font(.caption)
+                                    Spacer()
+                                    Button("下一页") {
+                                        offset += pageSize
+                                        Task { await load() }
+                                    }
+                                    .disabled(offset + pageSize >= total)
+                                }
+                                .buttonStyle(.borderless)
                             }
                         }
                     }
@@ -178,9 +229,13 @@ struct QuestionBankView: View {
             }
             .refreshable { await load() }
             .sheet(item: $selected) { question in
-                QuestionEditSheet(question: question) {
-                    selected = nil
-                    Task { await load() }
+                if question.qualityStatus == "source_only" {
+                    BankOriginalPreview(question: question)
+                } else {
+                    QuestionEditSheet(question: question) {
+                        selected = nil
+                        Task { await load() }
+                    }
                 }
             }
         }
@@ -210,6 +265,14 @@ struct QuestionBankView: View {
                 .font(.caption)
                 .foregroundStyle(Theme.ink)
                 .lineLimit(3)
+            if question.sourcePage > 0 {
+                Text("原 PDF 第 \(question.sourcePage) 页")
+                    .font(.caption2).foregroundStyle(Theme.muted)
+            }
+            if question.qualityStatus == "needs_review" {
+                Text(question.reviewReason.isEmpty ? "待核对题目和答案" : question.reviewReason)
+                    .font(.caption2).foregroundStyle(.orange)
+            }
             if !question.tags.isEmpty {
                 HStack(spacing: 4) {
                     ForEach(question.tags.prefix(4), id: \.self) { tag in
@@ -227,20 +290,39 @@ struct QuestionBankView: View {
     }
 
     private func load() async {
+        requestVersion += 1
+        let version = requestVersion
+        let view = bankView.rawValue
         do {
             async let listTask = APIClient.shared.questions(
                 tag: activeTag,
                 module: activeModule,
-                search: query
+                search: query,
+                view: view,
+                offset: offset,
+                limit: pageSize
             )
-            async let tagTask = APIClient.shared.questionTags()
-            questions = try await listTask
-            tags = try await tagTask
+            async let tagTask = APIClient.shared.questionTags(view: view)
+            let (page, summary) = try await (listTask, tagTask)
+            guard version == requestVersion else { return }
+            if offset > 0 && page.items.isEmpty {
+                await loadFirstPage()
+                return
+            }
+            questions = page.items
+            total = page.total
+            tags = summary
             error = nil
         } catch {
+            guard version == requestVersion else { return }
             self.error = error.localizedDescription
         }
         loading = false
+    }
+
+    private func loadFirstPage() async {
+        offset = 0
+        await load()
     }
 
     private func loadMaterials() async {
@@ -288,6 +370,31 @@ struct QuestionBankView: View {
     }
 }
 
+private struct BankOriginalPreview: View {
+    let question: BankQuestion
+    @State private var paperSet: PaperSetModel?
+    @State private var error: String?
+
+    var body: some View {
+        Group {
+            if let paperSet {
+                PaperSetSourcePreview(paperSet: paperSet, originalQuestionNo: question.questionNo)
+            } else if let error {
+                ContentUnavailableView("原卷不可用", systemImage: "doc", description: Text(error))
+            } else {
+                ProgressView("正在读取原卷…")
+            }
+        }
+        .task {
+            do {
+                paperSet = try await APIClient.shared.paperSet(id: question.paperSetId)
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
 private struct QuestionEditSheet: View {
     let question: BankQuestion
     let onChanged: () -> Void
@@ -296,6 +403,7 @@ private struct QuestionEditSheet: View {
     @State private var module: String
     @State private var answer: String
     @State private var difficulty: Int
+    @State private var approve = false
     @State private var busy = false
     @State private var error: String?
 
@@ -312,8 +420,30 @@ private struct QuestionEditSheet: View {
         NavigationStack {
             Form {
                 Section {
+                    QuestionContextPanel(
+                        text: question.contextText,
+                        warning: question.contextReview,
+                        pages: question.sourcePages,
+                        materialId: question.materialId
+                    )
+                    ForEach(question.materialImages ?? [], id: \.self) { path in
+                        QuestionSourceImage(path: path)
+                    }
                     Text(question.stem)
                         .font(.subheadline)
+                    if let path = question.imageURL { QuestionSourceImage(path: path) }
+                    if question.sourcePages?.isEmpty != false,
+                       let url = APIClient.shared.frameURL(question.pageImageURL), !question.pageImageURL.isEmpty {
+                        Link("查看原 PDF 第 \(question.sourcePage) 页", destination: url)
+                    }
+                    ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
+                        Text("\(option.key). \(option.text)").font(.subheadline)
+                    }
+                    if question.source == "material", question.sourcePage > 0,
+                       question.contextReview == "缺少题干列出的作答条件" {
+                        Button("从原页补读条件") { Task { await recheck() } }
+                            .disabled(busy)
+                    }
                 }
                 Section("分类") {
                     TextField("模块", text: $module)
@@ -323,6 +453,9 @@ private struct QuestionEditSheet: View {
                         ForEach(1...5, id: \.self) { value in
                             Text("\(value)").tag(value)
                         }
+                    }
+                    if question.qualityStatus == "needs_review" && question.paperSetId.isEmpty {
+                        Toggle("核对无误，移入可练", isOn: $approve)
                     }
                 }
                 if let error {
@@ -357,8 +490,22 @@ private struct QuestionEditSheet: View {
                     .filter { !$0.isEmpty },
                 module: module,
                 answer: answer,
-                difficulty: difficulty
+                difficulty: difficulty,
+                reviewApproved: approve
             )
+            onChanged()
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func recheck() async {
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            _ = try await APIClient.shared.recheckQuestionContext(id: question.id)
             onChanged()
             dismiss()
         } catch {

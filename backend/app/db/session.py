@@ -91,10 +91,18 @@ QUESTION_COLUMNS = {
     "question_no": "INTEGER NOT NULL DEFAULT 0",
     "material_group": "INTEGER NOT NULL DEFAULT 0",
     "material_images_json": "TEXT NOT NULL DEFAULT '[]'",
+    "context_id": "VARCHAR(64) NOT NULL DEFAULT ''",
+    "context_review": "TEXT NOT NULL DEFAULT ''",
+    "source_pages_json": "TEXT NOT NULL DEFAULT '[]'",
 }
 
 EXAM_COLUMNS = {
     "source": "VARCHAR(16) NOT NULL DEFAULT 'generated'",
+}
+
+ATTEMPT_COLUMNS = {
+    "paused_at": "TIMESTAMP WITH TIME ZONE",
+    "paused_seconds": "FLOAT NOT NULL DEFAULT 0",
 }
 
 PAPER_QUESTION_COLUMNS = {
@@ -143,6 +151,7 @@ _TABLE_COLUMNS = {
     "skills": SKILL_COLUMNS,
     "questions": QUESTION_COLUMNS,
     "exams": EXAM_COLUMNS,
+    "attempts": ATTEMPT_COLUMNS,
     "paper_questions": PAPER_QUESTION_COLUMNS,
     "paper_sets": PAPER_SET_COLUMNS,
     "llm_usage": USAGE_COLUMNS,

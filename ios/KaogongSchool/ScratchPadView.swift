@@ -101,6 +101,45 @@ final class ScratchStore: ObservableObject {
     }
 }
 
+private struct ScratchToolState {
+    private struct Selection: Equatable {
+        var color: UIColor = .label
+        var width: Double = 2.5
+        var eraser = false
+    }
+
+    var color: UIColor = .label
+    var width: Double = 2.5
+    var eraser = false
+    private var current = Selection()
+    private var previous = Selection(eraser: true)
+
+    var tool: PKTool {
+        eraser ? PKEraserTool(.vector) : PKInkingTool(.pen, color: color, width: CGFloat(width))
+    }
+
+    mutating func apply() {
+        let next = Selection(color: color, width: width, eraser: eraser)
+        guard next != current else { return }
+        previous = current
+        current = next
+    }
+
+    mutating func doubleTap(_ action: UIPencilPreferredAction) {
+        switch action {
+        case .switchPrevious:
+            color = previous.color
+            width = previous.width
+            eraser = previous.eraser
+        case .switchEraser:
+            eraser.toggle()
+        default:
+            return
+        }
+        apply()
+    }
+}
+
 /// 备忘录风格的手写画布。
 ///
 /// 只在题目切换或显式清空时重设画布；绘制过程中不因父视图重排而重置，
@@ -111,6 +150,9 @@ struct ScratchCanvas: UIViewRepresentable {
     let initialDrawing: PKDrawing
     var tool: PKTool
     var onChanged: (String, PKDrawing) -> Void
+    var onPencilTap: (UIPencilPreferredAction) -> Void
+    var acceptsPencilTap = true
+    var onBeginDrawing: () -> Void = {}
 
     func makeUIView(context: Context) -> PKCanvasView {
         let view = PKCanvasView()
@@ -122,7 +164,12 @@ struct ScratchCanvas: UIViewRepresentable {
         view.contentSize = CGSize(width: 4000, height: 4000)
         view.tool = tool
         view.delegate = context.coordinator
+        let pencilInteraction = context.coordinator.pencilInteraction
+        pencilInteraction.delegate = context.coordinator
+        pencilInteraction.isEnabled = acceptsPencilTap
+        view.addInteraction(pencilInteraction)
 
+        context.coordinator.onBeginDrawing = onBeginDrawing
         context.coordinator.questionId = questionId
         context.coordinator.revision = revision
         context.coordinator.suppress = true
@@ -135,6 +182,9 @@ struct ScratchCanvas: UIViewRepresentable {
         view.tool = tool
 
         let coordinator = context.coordinator
+        coordinator.onPencilTap = onPencilTap
+        coordinator.onBeginDrawing = onBeginDrawing
+        coordinator.pencilInteraction.isEnabled = acceptsPencilTap
         guard coordinator.questionId != questionId
             || coordinator.revision != revision
         else { return }
@@ -147,23 +197,46 @@ struct ScratchCanvas: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onChanged: onChanged)
+        Coordinator(onChanged: onChanged, onPencilTap: onPencilTap)
     }
 
-    final class Coordinator: NSObject, PKCanvasViewDelegate {
+    final class Coordinator: NSObject, PKCanvasViewDelegate, UIPencilInteractionDelegate {
         var questionId = ""
         var revision = 0
         var suppress = false
         private let onChanged: (String, PKDrawing) -> Void
 
-        init(onChanged: @escaping (String, PKDrawing) -> Void) {
+        var onPencilTap: (UIPencilPreferredAction) -> Void
+        var onBeginDrawing: () -> Void = {}
+        let pencilInteraction = UIPencilInteraction()
+
+        init(
+            onChanged: @escaping (String, PKDrawing) -> Void,
+            onPencilTap: @escaping (UIPencilPreferredAction) -> Void
+        ) {
             self.onChanged = onChanged
+            self.onPencilTap = onPencilTap
+        }
+
+        func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+            guard interaction.isEnabled else { return }
+            onPencilTap(UIPencilInteraction.preferredTapAction)
+        }
+
+        @available(iOS 17.5, *)
+        func pencilInteraction(_ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap) {
+            guard interaction.isEnabled else { return }
+            onPencilTap(UIPencilInteraction.preferredTapAction)
         }
 
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
             guard !suppress else { return }
             // 用画布自己记录的题号，避免切换瞬间把上一题的内容写进新题
             onChanged(questionId, canvasView.drawing)
+        }
+
+        func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
+            onBeginDrawing()
         }
     }
 }
@@ -178,7 +251,7 @@ struct ScratchToolbar: View {
     var canClear: Bool
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             ForEach(
                 [
                     (UIColor.label, "黑"),
@@ -212,13 +285,24 @@ struct ScratchToolbar: View {
             Divider().frame(height: 20)
 
             Button {
-                eraser = true
+                eraser.toggle()
                 onToolChange()
             } label: {
-                Image(systemName: "eraser")
-                    .foregroundStyle(eraser ? Theme.accent : Theme.ink)
+                VStack(spacing: 2) {
+                    Image(systemName: eraser ? "eraser" : "pencil.tip")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text(eraser ? "橡皮擦" : "笔尖")
+                        .font(.system(size: 10, weight: .medium))
+                        .fixedSize()
+                }
+                .foregroundStyle(Theme.accent)
+                .frame(minWidth: 44, minHeight: 36)
+                .background(Theme.accentSoft, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
             }
-            .accessibilityLabel("橡皮")
+            .buttonStyle(.plain)
+            .accessibilityLabel(eraser ? "当前工具：橡皮擦" : "当前工具：笔尖")
+            .accessibilityHint(eraser ? "切换到笔尖" : "切换到橡皮擦")
 
             Slider(value: $width, in: 1...10, step: 0.5) { _ in
                 eraser = false
@@ -250,20 +334,20 @@ enum ScratchAxis {
 struct ScratchSplitPanel: View {
     let examId: String
     let questions: [(id: String, index: Int)]
-    @Binding var currentIndex: Int
+    let currentIndex: Int
     @Binding var height: CGFloat
     @Binding var panelWidth: CGFloat
     var axis: ScratchAxis
+    var onSelectQuestion: (Int) -> Void
+    var acceptsPencilTap: Bool
+    var onUseScratch: () -> Void
     var onClose: () -> Void
 
     @StateObject private var store = ScratchStore.shared
     @State private var drawing = PKDrawing()
     @State private var revision = 0
     @State private var displayedQuestionId = ""
-    @State private var tool: PKTool = PKInkingTool(.pen, color: .label, width: 2.5)
-    @State private var color: UIColor = .label
-    @State private var width: Double = 2.5
-    @State private var eraser = false
+    @State private var toolState = ScratchToolState()
     @State private var saveTask: Task<Void, Never>?
     @State private var dragStartSize: CGFloat = 0
 
@@ -321,18 +405,24 @@ struct ScratchSplitPanel: View {
                     questionId: displayedQuestionId,
                     revision: revision,
                     initialDrawing: drawing,
-                    tool: tool,
-                    onChanged: handleDrawing
+                    tool: toolState.tool,
+                    onChanged: handleDrawing,
+                    onPencilTap: { toolState.doubleTap($0) },
+                    acceptsPencilTap: acceptsPencilTap,
+                    onBeginDrawing: onUseScratch
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .padding(6)
             }
             Divider()
             ScratchToolbar(
-                color: $color,
-                width: $width,
-                eraser: $eraser,
-                onToolChange: applyTool,
+                color: $toolState.color,
+                width: $toolState.width,
+                eraser: $toolState.eraser,
+                onToolChange: {
+                    onUseScratch()
+                    toolState.apply()
+                },
                 onClear: clear,
                 canClear: !drawing.strokes.isEmpty
             )
@@ -420,36 +510,37 @@ struct ScratchSplitPanel: View {
     }
 
     private var picker: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 7) {
-                ForEach(Array(questions.enumerated()), id: \.element.id) { position, item in
-                    let filled = store.hasContent(questionId: item.id)
-                    Button {
-                        currentIndex = position
-                    } label: {
-                        Text("\(item.index)")
-                            .font(.caption2.bold())
-                            .frame(width: 28, height: 28)
-                            .background(
-                                position == currentIndex ? Theme.accent : Theme.paper
-                            )
-                            .foregroundStyle(
-                                position == currentIndex ? Theme.onAccent : Theme.muted
-                            )
-                            .overlay(
-                                Circle().stroke(
-                                    filled && position != currentIndex
-                                        ? Theme.accent.opacity(0.6)
-                                        : Theme.line
-                                )
-                            )
-                            .clipShape(Circle())
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 2) {
+                    ForEach(Array(questions.enumerated()), id: \.element.id) { position, item in
+                        let selected = position == currentIndex
+                        let filled = store.hasContent(questionId: item.id)
+                        Button {
+                            onSelectQuestion(position)
+                        } label: {
+                            Text("\(item.index)")
+                                .font(.caption2.bold())
+                                .frame(width: 28, height: 28)
+                                .background(selected ? Theme.accent : Theme.paper, in: Circle())
+                                .foregroundStyle(selected ? Theme.onAccent : Theme.muted)
+                                .overlay {
+                                    Circle().stroke(filled && !selected ? Theme.accent.opacity(0.6) : Theme.line)
+                                }
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("草稿第 \(item.index) 题")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        .id(position)
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 10)
             }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 6)
+            .onChange(of: currentIndex, initial: true) { _, position in
+                proxy.scrollTo(position, anchor: .center)
+            }
         }
     }
 
@@ -495,12 +586,6 @@ struct ScratchSplitPanel: View {
         revision += 1
     }
 
-    private func applyTool() {
-        tool = eraser
-            ? PKEraserTool(.vector)
-            : PKInkingTool(.pen, color: color, width: CGFloat(width))
-    }
-
     private func clear() {
         drawing = PKDrawing()
         revision += 1
@@ -520,10 +605,7 @@ struct ScratchPadView: View {
     @State private var drawing = PKDrawing()
     @State private var revision = 0
     @State private var displayedQuestionId = ""
-    @State private var tool: PKTool = PKInkingTool(.pen, color: .label, width: 2.5)
-    @State private var color: UIColor = .label
-    @State private var width: Double = 2.5
-    @State private var eraser = false
+    @State private var toolState = ScratchToolState()
     @State private var saveTask: Task<Void, Never>?
 
     private var current: (id: String, index: Int, title: String)? {
@@ -542,18 +624,19 @@ struct ScratchPadView: View {
                         questionId: displayedQuestionId,
                         revision: revision,
                         initialDrawing: drawing,
-                        tool: tool,
-                        onChanged: handleDrawing
+                        tool: toolState.tool,
+                        onChanged: handleDrawing,
+                        onPencilTap: { toolState.doubleTap($0) }
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                     .padding(10)
                 }
                 Divider()
                 ScratchToolbar(
-                    color: $color,
-                    width: $width,
-                    eraser: $eraser,
-                    onToolChange: applyTool,
+                    color: $toolState.color,
+                    width: $toolState.width,
+                    eraser: $toolState.eraser,
+                    onToolChange: { toolState.apply() },
                     onClear: clear,
                     canClear: !drawing.strokes.isEmpty
                 )
@@ -649,12 +732,6 @@ struct ScratchPadView: View {
         displayedQuestionId = item.id
         drawing = store.drawing(examId: examId, questionId: item.id)
         revision += 1
-    }
-
-    private func applyTool() {
-        tool = eraser
-            ? PKEraserTool(.vector)
-            : PKInkingTool(.pen, color: color, width: CGFloat(width))
     }
 
     private func clear() {

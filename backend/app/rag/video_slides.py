@@ -1,12 +1,14 @@
 """MVP video slide analysis: frames, OCR, slide grouping and summaries."""
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -17,7 +19,7 @@ import yt_dlp
 from PIL import Image
 
 from app.config import DATA_DIR, get_settings
-from app.rag.ocr import ocr_image
+from app.rag.ocr import recognize_image
 from app.rag.parsers import is_public_url
 from app.rag.text import normalize_text
 from app.rag.video import (
@@ -27,6 +29,7 @@ from app.rag.video import (
     _pick_subtitle,
 )
 from app.schemas.settings import LlmSettings
+from app.services.deepseek_tools import DeepSeekConfig, resolve_config
 from app.services.llm import normalize_model, role_model_config
 from app.services.opencode import extra_headers
 
@@ -41,7 +44,9 @@ SUMMARY_BATCH = 6
 
 
 class VideoSlidesError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, ocr_pages: int = 0) -> None:
+        super().__init__(message)
+        self.ocr_pages = ocr_pages
 
 
 # (prompt_tokens, completion_tokens) collected per video summary run.
@@ -91,6 +96,7 @@ class VideoAnalysis:
     slides: list[VideoSlide]
     transcript: str
     warning: str = ""
+    ocr_pages: int = 0
 
 
 def format_time(seconds: float) -> str:
@@ -284,32 +290,36 @@ def _build_slides(
     interval: float,
     duration: float,
     material_id: str,
+    recognize: Callable[[Path], str],
 ) -> list[VideoSlide]:
     slides: list[VideoSlide] = []
     frame_dir = DATA_DIR / "frames" / material_id
     frame_dir.mkdir(parents=True, exist_ok=True)
     effective_duration = duration or len(frames) * interval
 
-    last_hash: int | None = None
+    last_frame: bytes | None = None
+    last_recognized = False
     for index, path in enumerate(frames):
-        frame_hash = _dhash(path)
-        if slides and last_hash is not None and frame_hash == last_hash:
-            slides[-1].end = min(
-                effective_duration, index * interval + interval
-            )
+        try:
+            fingerprint = hashlib.sha256(path.read_bytes()).digest()
+        except OSError:
             continue
-        text, _warning = ocr_image(path)
-        text = text.strip()
-        if len(text) < 6:
+        if fingerprint == last_frame:
+            if last_recognized:
+                slides[-1].end = min(effective_duration, index * interval + interval)
+            continue
+        last_frame = fingerprint
+        text = recognize(path).strip()
+        last_recognized = len(text) >= 6
+        if not last_recognized:
             continue
         candidate = FrameCandidate(
             index=index,
             time=index * interval,
             path=path,
-            hash=frame_hash,
+            hash=_dhash(path),
             text=text,
         )
-        last_hash = frame_hash
         previous = slides[-1] if slides else None
         if previous is not None and _same_slide(previous, candidate):
             previous.end = min(effective_duration, candidate.time + interval)
@@ -560,8 +570,24 @@ def _analyze_sync(
     url: str,
     material_id: str,
     duration: float,
-) -> list[VideoSlide]:
+    deepseek: DeepSeekConfig | None,
+) -> tuple[list[VideoSlide], int, str]:
     interval = _pick_frame_interval(duration)
+    pages = 0
+    failures = 0
+    warnings: dict[str, None] = {}
+
+    def recognize(path: Path) -> str:
+        nonlocal pages, failures
+        result = recognize_image(path, deepseek if failures < 3 else None, min_length=6)
+        pages += result.deepseek_pages
+        if result.deepseek_failed:
+            failures += 1
+        elif result.deepseek_pages:
+            failures = 0
+        if result.warning:
+            warnings[result.warning] = None
+        return result.text
 
     with tempfile.TemporaryDirectory() as temp_dir:
         root = Path(temp_dir)
@@ -569,7 +595,10 @@ def _analyze_sync(
         frames = _extract_frames(video, root / "frames", interval)
         if not frames:
             raise VideoSlidesError("视频没有抽取到画面。")
-        return _build_slides(frames, interval, duration, material_id)
+        slides = _build_slides(frames, interval, duration, material_id, recognize)
+        if pages:
+            warnings[f"DeepSeek OCR 已补读 {pages} 帧。"] = None
+        return slides, pages, "；".join(warnings)
 
 
 async def _transcript_lines(
@@ -618,11 +647,12 @@ async def analyze_video(
     title = str(info.get("title") or "视频课程")[:255]
     duration = float(info.get("duration") or 0)
 
-    slides = await asyncio.to_thread(
-        _analyze_sync, url, material_id, duration
+    slides, ocr_pages, ocr_warning = await asyncio.to_thread(
+        _analyze_sync, url, material_id, duration, resolve_config(llm)
     )
     if not slides:
-        raise VideoSlidesError("视频画面没有识别出幻灯片文字。")
+        message = "；".join(filter(None, ("视频画面没有识别出幻灯片文字。", ocr_warning)))
+        raise VideoSlidesError(message, ocr_pages=ocr_pages)
 
     lines, warning = await _transcript_lines(
         url, info, duration, max_bytes, transcriber
@@ -638,12 +668,14 @@ async def analyze_video(
         warning = "；".join(
             item for item in (warning, f"逐页总结：{model}") if item
         )
+    warning = "；".join(filter(None, (warning, ocr_warning)))
     return VideoAnalysis(
         title=title,
         duration=duration or (slides[-1].end if slides else 0),
         slides=slides,
         transcript=transcript,
         warning=warning,
+        ocr_pages=ocr_pages,
     )
 
 

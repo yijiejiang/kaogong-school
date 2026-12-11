@@ -15,7 +15,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import DATA_DIR, SAMPLE_DIR, UPLOAD_DIR, get_settings
-from app.db.models import Chunk, Job, KnowledgeUnit, Material
+from app.db.models import Answer, Chunk, ExamQuestion, Job, KnowledgeUnit, Material, Question
 from app.db.session import SessionLocal
 from app.rag.asr import (
     AUDIO_SUFFIXES,
@@ -376,6 +376,7 @@ async def run_ingestion_job(job_id: str, material_id: str) -> None:
 
             deepseek = resolve_deepseek(llm)
             slide_items: list[dict] | None = None
+            video_ocr_pages = 0
             if material.kind == "url":
                 parsed = await fetch_url(
                     material.source_url, settings.max_url_bytes, deepseek
@@ -396,6 +397,7 @@ async def run_ingestion_job(job_id: str, material_id: str) -> None:
                         transcriber=transcriber,
                     )
                     slide_items = slide_chunks(analysis)
+                    video_ocr_pages = analysis.ocr_pages
                     text = "\n\n".join(
                         item["content"] for item in slide_items
                     )
@@ -408,6 +410,7 @@ async def run_ingestion_job(job_id: str, material_id: str) -> None:
                         warning=analysis.warning,
                     )
                 except VideoSlidesError as exc:
+                    video_ocr_pages = exc.ocr_pages
                     parsed = await fetch_video(
                         material.source_url,
                         settings.max_url_bytes,
@@ -667,7 +670,7 @@ async def run_ingestion_job(job_id: str, material_id: str) -> None:
             job.progress = 1.0
             warnings = [
                 item
-                for item in (parsed.warning, extraction.get("warning", ""))
+                for item in (parsed.warning, extraction.get("warning", ""), question_result.get("warning", ""))
                 if item
             ]
             slide_count = len(slide_items or [])
@@ -696,7 +699,7 @@ async def run_ingestion_job(job_id: str, material_id: str) -> None:
                 )
                 + (" " + " ".join(warnings) if warnings else "")
             )
-            ocr_pages = drain_ocr_pages()
+            ocr_pages = drain_ocr_pages() + video_ocr_pages
             asr_seconds = drain_asr_seconds()
             summary_prompt, summary_completion = drain_summary_usage()
             try:
@@ -817,6 +820,13 @@ async def delete_material(db: AsyncSession, material_id: str) -> bool:
     if material is None:
         return False
 
+    questions = select(Question.id).where(Question.material_id == material_id)
+    if (
+        await db.scalar(select(ExamQuestion.id).where(ExamQuestion.question_id.in_(questions)).limit(1))
+        or await db.scalar(select(Answer.id).where(Answer.question_id.in_(questions)).limit(1))
+    ):
+        raise ParseError("这份资料仍被试卷引用，请先处理相关试卷。")
+    await db.execute(update(Question).where(Question.material_id == material_id).values(quality_status="archived"))
     await db.execute(delete(Chunk).where(Chunk.material_id == material_id))
     await db.execute(
         delete(KnowledgeUnit).where(KnowledgeUnit.material_id == material_id)

@@ -13,7 +13,7 @@ import httpx
 import pymupdf
 from bs4 import BeautifulSoup
 
-from app.rag.ocr import ocr_image
+from app.rag.ocr import recognize_image
 from app.rag.page_images import find_sparse_pages
 from app.rag.text import normalize_text
 from app.services.deepseek_tools import (
@@ -101,15 +101,10 @@ def _parse_image(
     mime_type: str,
     deepseek: DeepSeekConfig | None = None,
 ) -> ParsedDocument:
-    text, warning = ocr_image(path)
-    if not text.strip() and deepseek and deepseek.ready:
-        try:
-            pages = ocr_file_sync(deepseek, path, filename)
-            text = "\n\n".join(page.text for page in pages)
-            warning = "DeepSeek OCR"
-            record_ocr_pages(len(pages))
-        except DeepSeekError as exc:
-            warning = f"{warning}；DeepSeek OCR 失败：{exc}"
+    result = recognize_image(path, deepseek, filename=filename)
+    text = result.text
+    warning = result.warning or ("DeepSeek OCR" if result.deepseek_pages else "")
+    record_ocr_pages(result.deepseek_pages)
     if not text.strip():
         raise ParseError(warning or "图片没有识别出文字。")
     return ParsedDocument(

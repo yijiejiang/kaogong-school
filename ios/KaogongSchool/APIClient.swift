@@ -369,6 +369,15 @@ actor APIClient {
         )
     }
 
+    func setAttemptTimer(attemptId: String, paused: Bool) async throws -> AttemptTimer {
+        try await send(
+            "/api/attempts/\(attemptId)/timer",
+            method: "PUT",
+            query: ["user_id": userId],
+            json: ["paused": paused]
+        )
+    }
+
     func attempts() async throws -> [AttemptSummary] {
         try await get("/api/attempts", query: ["user_id": userId])
     }
@@ -392,12 +401,54 @@ actor APIClient {
         )
     }
 
-    func submitAttempt(attemptId: String, answers: [[String: Any]]) async throws -> AttemptReport {
-        try await send(
+    func submitAttempt(attemptId: String, answers: [[String: Any]]) async throws {
+        struct Receipt: Decodable {
+            let status: String
+        }
+        let _: Receipt = try await send(
             "/api/attempts/\(attemptId)/submit",
             method: "POST",
             json: ["answers": answers]
         )
+    }
+
+    func examMistakes() async throws -> [ExamMistake] {
+        try await get("/api/exam-mistakes", query: ["user_id": userId])
+    }
+
+    func questionReview(attemptId: String, questionId: String, start: Bool) async throws -> MistakeReview {
+        try await perform(
+            "/api/attempts/\(attemptId)/questions/\(questionId)/review",
+            method: start ? "POST" : "GET",
+            query: ["user_id": userId]
+        )
+    }
+
+    func waitForAttemptReport(attemptId: String) async throws -> AttemptReport {
+        struct Result: Decodable {
+            let status: String
+            let message: String?
+            let report: AttemptReport?
+
+            init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                status = try container.decodeIfPresent(String.self, forKey: .status) ?? "graded"
+                message = try container.decodeIfPresent(String.self, forKey: .message)
+                report = status == "graded" ? try AttemptReport(from: decoder) : nil
+            }
+
+            enum CodingKeys: String, CodingKey { case status, message }
+        }
+
+        for _ in 0..<60 {
+            let result: Result = try await get("/api/attempts/\(attemptId)/report")
+            if let report = result.report { return report }
+            guard result.status == "grading" else {
+                throw APIError.message(result.message ?? "暂时无法生成批改报告。")
+            }
+            try await Task.sleep(for: .seconds(2))
+        }
+        throw APIError.message("仍在批改，可稍后从考试记录查看报告。")
     }
 
     func analytics() async throws -> AnalyticsOverview {
@@ -437,18 +488,21 @@ actor APIClient {
         tag: String = "",
         module: String = "",
         materialId: String = "",
-        search: String = ""
-    ) async throws -> [BankQuestion] {
-        var query = ["limit": "300"]
+        search: String = "",
+        view: String,
+        offset: Int,
+        limit: Int
+    ) async throws -> BankQuestionPage {
+        var query = ["view": view, "offset": String(offset), "limit": String(limit)]
         if !tag.isEmpty { query["tag"] = tag }
         if !module.isEmpty { query["module"] = module }
         if !materialId.isEmpty { query["material_id"] = materialId }
         if !search.isEmpty { query["search"] = search }
-        return try await get("/api/questions", query: query)
+        return try await get("/api/questions/page", query: query)
     }
 
-    func questionTags() async throws -> QuestionTagSummary {
-        try await get("/api/questions/tags")
+    func questionTags(view: String = "all") async throws -> QuestionTagSummary {
+        try await get("/api/questions/tags", query: ["view": view])
     }
 
     func updateQuestion(
@@ -456,13 +510,15 @@ actor APIClient {
         tags: [String]?,
         module: String?,
         answer: String?,
-        difficulty: Int?
+        difficulty: Int?,
+        reviewApproved: Bool = false
     ) async throws -> BankQuestion {
         var payload: [String: Any] = [:]
         if let tags { payload["tags"] = tags }
         if let module { payload["module"] = module }
         if let answer { payload["answer"] = answer }
         if let difficulty { payload["difficulty"] = difficulty }
+        if reviewApproved { payload["review_approved"] = true }
         return try await send(
             "/api/questions/\(id)",
             method: "PATCH",
@@ -476,6 +532,10 @@ actor APIClient {
             method: "DELETE",
             json: [:]
         )
+    }
+
+    func recheckQuestionContext(id: String) async throws -> BankQuestion {
+        try await send("/api/questions/\(id)/context/recheck", method: "POST", json: [:])
     }
 
     func materialDetail(id: String) async throws -> MaterialDetail {

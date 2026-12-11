@@ -15,12 +15,15 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import { API_BASE, fetchAttemptReport } from "@/lib/api";
+import { ExamQuestionImages } from "@/components/ExamQuestionImages";
+import { QuestionContext } from "@/components/QuestionContext";
+import { API_BASE, fetchAttemptReport, fetchQuestionReview } from "@/lib/api";
 import type {
   AttemptReport,
   ExamOption,
   FeedbackSkill,
   FeedbackVariant,
+  MistakeReview,
   QuestionFeedback,
 } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -106,6 +109,11 @@ export default function ReportPage() {
     };
   }, [params.attemptId]);
 
+  useEffect(() => {
+    if (!report || !window.location.hash) return;
+    document.getElementById(window.location.hash.slice(1))?.scrollIntoView();
+  }, [report]);
+
   if (loading && !grading) {
     return (
       <div className="flex h-dvh items-center justify-center bg-[var(--background)] text-sm text-muted">
@@ -121,8 +129,7 @@ export default function ReportPage() {
         <Loader2 className="h-6 w-6 animate-spin text-ink" />
         <div className="text-sm font-medium text-ink">正在批改</div>
         <p className="max-w-sm text-xs leading-6 text-muted">
-          老师正在逐题分析你的作答并生成讲解和举一反三，通常需要几十秒。
-          批完后会发通知，也可以留在这个页面等，会自动刷新。
+          正在计算得分。报告打开后，可以按题生成错题解析。
         </p>
         <Link
           href="/exams"
@@ -203,7 +210,7 @@ export default function ReportPage() {
                 <span>·</span>
                 <span>错题 {wrongCount}</span>
                 <span>·</span>
-                <span>错题本 {report.error_book_added}</span>
+                <Link href="/exams/mistakes">错题集 {report.error_book_added}</Link>
                 <span>·</span>
                 <span>掌握度变化 {report.mastery_changes.length} 个知识点</span>
                 {report.submitted_at && (
@@ -322,6 +329,7 @@ export default function ReportPage() {
               key={feedback.question_id}
               feedback={feedback}
               index={index}
+              attemptId={params.attemptId}
             />
           ))}
         </section>
@@ -345,17 +353,50 @@ export default function ReportPage() {
 function FeedbackCard({
   feedback,
   index,
+  attemptId,
 }: {
   feedback: QuestionFeedback;
   index: number;
+  attemptId: string;
 }) {
   const correct = Boolean(feedback.is_correct);
   const correctKeys = toKeys(feedback.correct_answer);
   const userKeys = toKeys(feedback.user_answer);
   const isShort = feedback.type === "short";
+  const [review, setReview] = useState(feedback.review);
+  const [starting, setStarting] = useState(false);
+  const variants = review?.variants ?? feedback.variants;
+
+  useEffect(() => {
+    if (review?.status !== "running") return;
+    let active = true;
+    const timer = setTimeout(async () => {
+      try {
+        const next = await fetchQuestionReview(attemptId, feedback.question_id, false);
+        if (active) setReview(next);
+      } catch (error) {
+        if (active) setReview(reviewFailure(error));
+      }
+    }, 2000);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [attemptId, feedback.question_id, review]);
+
+  async function startReview() {
+    setStarting(true);
+    try {
+      setReview(await fetchQuestionReview(attemptId, feedback.question_id, true));
+    } catch (error) {
+      setReview(reviewFailure(error));
+    } finally {
+      setStarting(false);
+    }
+  }
 
   return (
-    <article className="rounded-2xl border border-line bg-paper p-5">
+    <article id={`question-${feedback.question_id}`} className="scroll-mt-20 rounded-2xl border border-line bg-paper p-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
           <span className="font-semibold text-ink">第 {index + 1} 题</span>
@@ -395,33 +436,15 @@ function FeedbackCard({
         </div>
       </div>
 
-      {feedback.material_images?.length ? (
-        <div className="mt-3 space-y-2">
-          {feedback.material_images.map((url) => (
-            /* eslint-disable-next-line @next/next/no-img-element */
-            <img
-              key={url}
-              src={`${API_BASE}${url}`}
-              alt="题目材料"
-              loading="lazy"
-              className="max-h-[70vh] w-full rounded-xl border border-line bg-white object-contain"
-            />
-          ))}
-        </div>
-      ) : null}
+      <ExamQuestionImages
+        materials={feedback.material_images}
+        original={feedback.image_url}
+      />
+      <QuestionContext question={feedback} />
 
       <p className="mt-3 whitespace-pre-wrap text-sm leading-7 text-ink">
         {feedback.stem}
       </p>
-      {feedback.image_url && (
-        /* eslint-disable-next-line @next/next/no-img-element */
-        <img
-          src={`${API_BASE}${feedback.image_url}`}
-          alt="题目原图"
-          loading="lazy"
-          className="mt-3 max-h-[420px] w-full rounded-xl border border-line bg-white object-contain"
-        />
-      )}
 
       {isShort ? (
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -477,13 +500,48 @@ function FeedbackCard({
         <p className="mt-3 text-xs leading-5 text-muted">{feedback.comment}</p>
       )}
 
-      {feedback.explanation && (
+      {feedback.explanation && review?.status !== "ready" && (
         <div className="mt-3 rounded-xl bg-[#faf7f1] p-3 text-xs leading-6 text-[#5f5a4d]">
           <span className="inline-flex items-center gap-1 font-medium text-ink">
             <BookOpen className="h-3.5 w-3.5" />
             解析：
           </span>
           {feedback.explanation}
+        </div>
+      )}
+
+      {review && (
+        <div className="mt-3 space-y-2 rounded-xl bg-[#faf7f1] p-3 text-sm leading-6">
+          {starting || review.status === "running" ? (
+            <p role="status" className="text-muted">正在生成解析…</p>
+          ) : review.status === "ready" ? (
+            <>
+              <h3 className="font-semibold">错题解析</h3>
+              <p className="whitespace-pre-wrap">{review.explanation}</p>
+              {review.choice_note && <p className="whitespace-pre-wrap">{review.choice_note}</p>}
+            </>
+          ) : (
+            <>
+              {review.message && <p className="text-muted">{review.message}</p>}
+              <button
+                type="button"
+                onClick={startReview}
+                className="rounded-lg border border-line bg-paper px-3 py-1.5 font-medium text-ink"
+              >
+                {review.status === "idle" ? "生成错题解析" : "重试解析"}
+              </button>
+            </>
+          )}
+          {review.source_url && (
+            <a href={`${API_BASE}${review.source_url}`} target="_blank" rel="noreferrer" className="block text-muted underline">
+              查看原 PDF 第 {review.source_page} 页
+            </a>
+          )}
+          {review.source_pdf_url && (
+            <a href={`${API_BASE}${review.source_pdf_url}`} target="_blank" rel="noreferrer" className="block text-muted underline">
+              打开原卷 PDF
+            </a>
+          )}
         </div>
       )}
 
@@ -499,11 +557,15 @@ function FeedbackCard({
         <SkillUsage text={feedback.skill_usage} />
       )}
 
-      {feedback.variants.length > 0 && (
-        <Variants variants={feedback.variants} />
+      {variants.length > 0 && (
+        <Variants variants={variants} />
       )}
     </article>
   );
+}
+
+function reviewFailure(error: unknown): MistakeReview {
+  return { status: "failed", message: error instanceof Error ? error.message : "暂时无法读取解析。" };
 }
 
 function AnswerBlock({

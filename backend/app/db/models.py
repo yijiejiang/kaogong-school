@@ -315,10 +315,22 @@ class Question(Base):
     question_no: Mapped[int] = mapped_column(Integer, default=0)
     material_group: Mapped[int] = mapped_column(Integer, default=0)
     material_images_json: Mapped[str] = mapped_column(Text, default="[]")
+    context_id: Mapped[str] = mapped_column(String(64), default="")
+    context_review: Mapped[str] = mapped_column(Text, default="")
+    source_pages_json: Mapped[str] = mapped_column(Text, default="[]")
     quality_status: Mapped[str] = mapped_column(String(16), default="approved")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow
     )
+
+
+class QuestionContext(Base):
+    __tablename__ = "question_contexts"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    material_id: Mapped[str] = mapped_column(String(36), index=True)
+    text: Mapped[str] = mapped_column(Text, default="")
+    pages_json: Mapped[str] = mapped_column(Text, default="[]")
 
 
 class Exam(Base):
@@ -365,6 +377,8 @@ class Attempt(Base):
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow
     )
+    paused_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    paused_seconds: Mapped[float] = mapped_column(Float, default=0.0, server_default="0")
     submitted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

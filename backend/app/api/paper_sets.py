@@ -1,7 +1,6 @@
 """套卷识别结果、按套解析和按套出卷。"""
 
 import json
-import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -18,23 +17,71 @@ from app.schemas.paper_sets import (
     PaperSetAnswerUpdate,
     PaperSetListItem,
     PaperSetOut,
+    PaperSetReviewItem,
 )
 from app.services.answer_key import load_set_answers
 from app.services.paper_set_extraction import (
     PaperSetExtractionError,
     start_paper_set_extraction,
 )
-from app.services.question_validation import check_question
+from app.services.paper_set_verification import verified_question_ids
+from app.services.question_assets import PAPER_ORIGINAL_SOURCE
+from app.services.question_identity import (
+    QuestionRevisionConflict,
+    question_is_referenced,
+    revise_question,
+)
+from app.services.question_validation import answer_choices, answer_payload, check_question
 
 router = APIRouter(prefix="/api", tags=["paper-sets"])
 
 
 def _set_out(row: PaperSet) -> PaperSetOut:
     data = PaperSetOut.model_validate(row)
+    verified = verified_question_ids(row.raw_json)
+    data.verified_question_count = len(verified or ())
+    data.needs_revalidation = row.status in {"ready", "partial"} and verified is None
     data.answers = {
         str(number): letter
         for number, letter in load_set_answers(row.answer_json).items()
     }
+    try:
+        raw = json.loads(row.raw_json or "{}")
+    except json.JSONDecodeError:
+        return data
+    if not isinstance(raw, dict):
+        return data
+    questions = raw.get("questions")
+    results = raw.get("verification_errors")
+    if not isinstance(questions, list):
+        return data
+
+    seen: set[int] = set()
+    for question in questions:
+        if not isinstance(question, dict):
+            continue
+        number = question.get("no")
+        if type(number) is not int or number <= 0 or number in seen:
+            continue
+        seen.add(number)
+        reason = results.get(str(number)) if isinstance(results, dict) else None
+        if not isinstance(reason, str) or not reason:
+            continue
+        regions = question.get("regions")
+        first = regions[0] if isinstance(regions, list) and regions else None
+        page = first.get("pdf_page") if isinstance(first, dict) else None
+        if type(page) is not int or not row.start_page <= page <= row.end_page:
+            page = None
+        data.review_items.append(
+            PaperSetReviewItem(question_no=number, reason=reason, suggested_page=page)
+        )
+    if isinstance(results, dict):
+        data.review_items.extend(
+            PaperSetReviewItem(question_no=int(number), reason="原题尚未识别")
+            for number in data.answers
+            if int(number) not in seen
+        )
+    data.review_items.sort(key=lambda item: item.question_no)
     return data
 
 
@@ -106,7 +153,10 @@ async def update_paper_set_answers(
             raise HTTPException(
                 status_code=400, detail=f"题号不合法：{key}"
             ) from exc
-        letter = re.sub(r"[^A-D]", "", str(value).upper())
+        choices = answer_choices(value)
+        if str(value).strip() and (not choices or any(choice not in "ABCD" for choice in choices)):
+            raise HTTPException(status_code=422, detail=f"第 {number} 题的答案格式不合法。")
+        letter = "".join(choices)
         if number > 0 and letter:
             cleaned[number] = letter
 
@@ -122,16 +172,37 @@ async def update_paper_set_answers(
     questions = list(
         (
             await db.execute(
-                select(Question).where(Question.paper_set_id == set_id)
+                select(Question).where(
+                    Question.paper_set_id == set_id,
+                    Question.source != PAPER_ORIGINAL_SOURCE,
+                    Question.quality_status != "archived",
+                )
             )
         ).scalars()
     )
-    for question in questions:
+    verified = verified_question_ids(row.raw_json) or set()
+    for index, question in enumerate(questions):
         letter = cleaned.get(question.question_no, "")
-        question.answer_json = (
-            json.dumps({"value": letter}, ensure_ascii=False) if letter else "{}"
-        )
-        question.type = "multiple" if len(letter) > 1 else "single"
+        qtype = "multiple" if len(letter) > 1 else "single"
+        canonical = json.dumps(answer_payload(qtype, letter), ensure_ascii=False)
+        try:
+            previous = json.loads(question.answer_json or "{}")
+        except json.JSONDecodeError:
+            previous = {}
+        if isinstance(previous, dict):
+            previous = previous.get("value")
+        changed = qtype != question.type or answer_choices(previous) != answer_choices(letter)
+        if changed and await question_is_referenced(db, question.id):
+            was_verified = question.id in verified
+            try:
+                question = await revise_question(db, question)
+            except QuestionRevisionConflict as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            questions[index] = question
+            if was_verified:
+                verified.add(question.id)
+        question.answer_json = canonical
+        question.type = qtype
         ok, _ = check_question(
             qtype=question.type,
             stem=question.stem,
@@ -139,11 +210,15 @@ async def update_paper_set_answers(
             answer_json=question.answer_json,
         )
         question.quality_status = (
-            "approved" if ok and letter else "needs_review"
+            "approved" if ok and letter and question.id in verified else "needs_review"
         )
 
+    if verified:
+        raw = json.loads(row.raw_json)
+        raw["verified_question_ids"] = sorted(verified)
+        row.raw_json = json.dumps(raw, ensure_ascii=False)
     all_answered = bool(questions) and all(
-        question.question_no in cleaned for question in questions
+        question.quality_status == "approved" for question in questions
     )
     if all_answered and row.question_count >= row.expected_count:
         row.status = "ready"
@@ -174,7 +249,7 @@ async def exam_from_set(
 ) -> ExamOut:
     try:
         exam = await generate_exam_from_set(
-            db, payload.set_id, payload.duration_minutes
+            db, payload.set_id, payload.duration_minutes, presentation=payload.presentation
         )
     except ExamError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

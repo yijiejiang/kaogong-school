@@ -6,6 +6,8 @@ import json
 
 from app.db.models import Question
 
+PAPER_ORIGINAL_SOURCE = "paper_set_original"
+
 
 def material_images(question: Question) -> list[str]:
     try:

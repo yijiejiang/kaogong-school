@@ -329,7 +329,13 @@ struct ExamQuestion: Decodable, Identifiable {
     let knowledgePointName: String
     let imageURL: String?
     let materialImages: [String]?
+    let contextText: String?
+    let contextReview: String?
+    let sourcePages: [Int]?
+    let materialId: String?
     let questionNo: Int?
+    let useOriginalPdf: Bool?
+    let suggestedPdfPage: Int?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -341,7 +347,27 @@ struct ExamQuestion: Decodable, Identifiable {
         case knowledgePointName = "knowledge_point_name"
         case imageURL = "image_url"
         case materialImages = "material_images"
+        case contextText = "context_text"
+        case contextReview = "context_review"
+        case sourcePages = "source_pages"
+        case materialId = "material_id"
         case questionNo = "question_no"
+        case useOriginalPdf = "use_original_pdf"
+        case suggestedPdfPage = "suggested_pdf_page"
+    }
+}
+
+struct ExamSourcePdf: Decodable {
+    let materialId: String
+    let startPage: Int
+    let endPage: Int
+    let pdfURL: String?
+
+    enum CodingKeys: String, CodingKey {
+        case materialId = "material_id"
+        case startPage = "start_page"
+        case endPage = "end_page"
+        case pdfURL = "pdf_url"
     }
 }
 
@@ -349,27 +375,47 @@ struct ExamTake: Decodable {
     let id: String
     let title: String
     let durationMinutes: Int
+    let source: String?
+    let warning: String?
     let questions: [ExamQuestion]
+    let sourcePdf: ExamSourcePdf?
 
     enum CodingKeys: String, CodingKey {
         case id
         case title
         case durationMinutes = "duration_minutes"
+        case source
+        case warning
         case questions
+        case sourcePdf = "source_pdf"
     }
 }
 
 struct AttemptStart: Decodable {
     let attemptId: String
     let remainingSeconds: Int
+    let remainingMilliseconds: Int?
+    let timerPaused: Bool?
     let exam: ExamTake
     let answers: [String: JSONValue]
 
     enum CodingKeys: String, CodingKey {
         case attemptId = "attempt_id"
         case remainingSeconds = "remaining_seconds"
+        case remainingMilliseconds = "remaining_milliseconds"
+        case timerPaused = "timer_paused"
         case exam
         case answers
+    }
+}
+
+struct AttemptTimer: Decodable {
+    let paused: Bool
+    let remainingMilliseconds: Int
+
+    enum CodingKeys: String, CodingKey {
+        case paused = "timer_paused"
+        case remainingMilliseconds = "remaining_milliseconds"
     }
 }
 
@@ -490,6 +536,10 @@ struct QuestionFeedback: Decodable, Identifiable {
     let explanation: String
     let imageURL: String?
     let materialImages: [String]?
+    let contextText: String?
+    let contextReview: String?
+    let sourcePages: [Int]?
+    let materialId: String?
     let questionNo: Int?
     let knowledgePointId: String
     let knowledgePointName: String
@@ -499,6 +549,7 @@ struct QuestionFeedback: Decodable, Identifiable {
     let comment: String
     let variants: [FeedbackVariant]
     let skills: [FeedbackSkill]?
+    let review: MistakeReview?
 
     var id: String { questionId }
 
@@ -516,6 +567,10 @@ struct QuestionFeedback: Decodable, Identifiable {
         case explanation
         case imageURL = "image_url"
         case materialImages = "material_images"
+        case contextText = "context_text"
+        case contextReview = "context_review"
+        case sourcePages = "source_pages"
+        case materialId = "material_id"
         case questionNo = "question_no"
         case knowledgePointId = "knowledge_point_id"
         case knowledgePointName = "knowledge_point_name"
@@ -525,6 +580,52 @@ struct QuestionFeedback: Decodable, Identifiable {
         case comment
         case variants
         case skills
+        case review
+    }
+}
+
+struct MistakeReview: Decodable {
+    let status: String
+    let explanation: String?
+    let choiceNote: String?
+    let message: String?
+    let sourcePage: Int?
+    let sourceURL: String?
+    let sourcePdfURL: String?
+    let variants: [FeedbackVariant]?
+
+    enum CodingKeys: String, CodingKey {
+        case status, explanation, message, variants
+        case choiceNote = "choice_note"
+        case sourcePage = "source_page"
+        case sourceURL = "source_url"
+        case sourcePdfURL = "source_pdf_url"
+    }
+}
+
+struct ExamMistake: Decodable, Identifiable {
+    let questionId: String
+    let attemptId: String
+    let examTitle: String
+    let questionNo: Int?
+    let stem: String
+    let userAnswer: JSONValue?
+    let correctAnswer: JSONValue?
+    let timesWrong: Int
+    let reviewStatus: String
+
+    var id: String { questionId }
+
+    enum CodingKeys: String, CodingKey {
+        case stem
+        case questionId = "question_id"
+        case attemptId = "attempt_id"
+        case examTitle = "exam_title"
+        case questionNo = "question_no"
+        case userAnswer = "user_answer"
+        case correctAnswer = "correct_answer"
+        case timesWrong = "times_wrong"
+        case reviewStatus = "review_status"
     }
 }
 
@@ -814,6 +915,19 @@ struct MaterialItem: Decodable, Identifiable {
     }
 }
 
+struct PaperSetReviewItem: Decodable, Identifiable, Hashable {
+    let questionNo: Int
+    let reason: String
+    let suggestedPage: Int?
+    var id: Int { questionNo }
+
+    enum CodingKeys: String, CodingKey {
+        case questionNo = "question_no"
+        case reason
+        case suggestedPage = "suggested_page"
+    }
+}
+
 struct PaperSetModel: Decodable, Identifiable, Hashable {
     let id: String
     let materialId: String
@@ -826,6 +940,8 @@ struct PaperSetModel: Decodable, Identifiable, Hashable {
     let expectedCount: Int
     let questionCount: Int
     let answerCount: Int
+    let needsRevalidation: Bool?
+    let reviewItems: [PaperSetReviewItem]?
     let status: String
     let examId: String
     let durationMinutes: Int
@@ -844,6 +960,8 @@ struct PaperSetModel: Decodable, Identifiable, Hashable {
         case expectedCount = "expected_count"
         case questionCount = "question_count"
         case answerCount = "answer_count"
+        case needsRevalidation = "needs_revalidation"
+        case reviewItems = "review_items"
         case status
         case examId = "exam_id"
         case durationMinutes = "duration_minutes"
@@ -1411,6 +1529,17 @@ struct BankQuestion: Decodable, Identifiable {
     let explanation: String
     let difficulty: Int
     let source: String
+    let qualityStatus: String
+    let paperSetId: String
+    let reviewReason: String
+    let sourcePage: Int
+    let questionNo: Int
+    let pageImageURL: String
+    let imageURL: String?
+    let materialImages: [String]?
+    let contextText: String?
+    let contextReview: String?
+    let sourcePages: [Int]?
     let materialId: String
     let tags: [String]
 
@@ -1426,9 +1555,25 @@ struct BankQuestion: Decodable, Identifiable {
         case explanation
         case difficulty
         case source
+        case qualityStatus = "quality_status"
+        case paperSetId = "paper_set_id"
+        case reviewReason = "review_reason"
+        case sourcePage = "source_page"
+        case questionNo = "question_no"
+        case pageImageURL = "page_image_url"
+        case imageURL = "image_url"
+        case materialImages = "material_images"
+        case contextText = "context_text"
+        case contextReview = "context_review"
+        case sourcePages = "source_pages"
         case materialId = "material_id"
         case tags
     }
+}
+
+struct BankQuestionPage: Decodable {
+    let items: [BankQuestion]
+    let total: Int
 }
 
 struct QuestionTagSummary: Decodable {

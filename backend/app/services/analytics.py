@@ -14,6 +14,7 @@ from app.db.models import (
     PlanTask,
     utcnow,
 )
+from app.exams.clock import active_seconds
 from app.services.settings_service import load_profile_settings
 
 
@@ -151,10 +152,8 @@ async def _stats(db: AsyncSession, user_id: str, items: list[dict]) -> dict:
 
     study_minutes = 0.0
     for attempt in graded:
-        started = _aware(attempt.started_at)
-        submitted = _aware(attempt.submitted_at)
-        if started and submitted:
-            study_minutes += max(0.0, (submitted - started).total_seconds() / 60)
+        if attempt.submitted_at:
+            study_minutes += active_seconds(attempt, attempt.submitted_at) / 60
 
     practiced = sum(1 for item in items if item["attempts"] > 0)
     total = len(items)
@@ -344,10 +343,8 @@ async def build_weekly_report(db: AsyncSession, user_id: str) -> dict:
     accuracy = round(score_sum / total_sum * 100, 1) if total_sum else 0.0
     study_minutes = 0.0
     for attempt in period_attempts:
-        started = _aware(attempt.started_at)
-        submitted = _aware(attempt.submitted_at)
-        if started and submitted:
-            study_minutes += max(0.0, (submitted - started).total_seconds() / 60)
+        if attempt.submitted_at:
+            study_minutes += active_seconds(attempt, attempt.submitted_at) / 60
 
     tasks = (
         await db.execute(
