@@ -656,9 +656,16 @@ export type MistakeReview = {
   source_page?: number;
   source_url?: string;
   source_pdf_url?: string;
+  source_page_verified?: boolean;
+  material_pages?: { page: number; url: string }[];
   variants?: FeedbackVariant[];
   skills?: FeedbackSkill[];
   skill_message?: string;
+  source_evidence?: string[];
+  source_stem?: string;
+  source_options?: ExamOption[];
+  draft_explanation?: string;
+  transcript_verified?: boolean;
 };
 
 export type ExamMistake = {

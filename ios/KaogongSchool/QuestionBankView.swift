@@ -261,7 +261,7 @@ struct QuestionBankView: View {
                 }
                 Spacer()
             }
-            Text(question.stem)
+            MathText(content: question.stem)
                 .font(.caption)
                 .foregroundStyle(Theme.ink)
                 .lineLimit(3)
@@ -429,7 +429,7 @@ private struct QuestionEditSheet: View {
                     ForEach(question.materialImages ?? [], id: \.self) { path in
                         QuestionSourceImage(path: path)
                     }
-                    Text(question.stem)
+                    MathText(content: question.stem)
                         .font(.subheadline)
                     if let path = question.imageURL { QuestionSourceImage(path: path) }
                     if question.sourcePages?.isEmpty != false,
@@ -437,7 +437,7 @@ private struct QuestionEditSheet: View {
                         Link("查看原 PDF 第 \(question.sourcePage) 页", destination: url)
                     }
                     ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
-                        Text("\(option.key). \(option.text)").font(.subheadline)
+                        MathText(content: "\(option.key). \(option.text)").font(.subheadline)
                     }
                     if question.source == "material", question.sourcePage > 0,
                        question.contextReview == "缺少题干列出的作答条件" {

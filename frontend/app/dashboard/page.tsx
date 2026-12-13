@@ -21,6 +21,7 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { StudyPeriodPanel } from "@/components/StudyPeriodPanel";
 import { NotificationBell } from "@/components/NotificationBell";
 import {
   fetchAnalyticsOverview,
@@ -278,6 +279,8 @@ export default function DashboardPage() {
           </div>
         )}
 
+        <StudyPeriodPanel />
+
         {!hasData && (
           <div className="mb-5 flex flex-col gap-3 rounded-2xl border border-[#f0d9a8] bg-[#fffaf0] p-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
@@ -307,7 +310,7 @@ export default function DashboardPage() {
           />
           <StatCard
             icon={Target}
-            label="正确率"
+            label="累计得分率"
             value={`${stats.accuracy}%`}
             hint="按已批改试卷统计"
           />
@@ -394,7 +397,7 @@ export default function DashboardPage() {
         <div className="mt-5 grid gap-5 lg:grid-cols-3">
           <section className="rounded-2xl border border-line bg-paper p-5 lg:col-span-2">
             <div className="flex items-center justify-between">
-              <h2 className="text-base font-semibold">最近 14 天正确率</h2>
+              <h2 className="text-base font-semibold">最近 14 天得分率</h2>
               <span className="text-[10px] text-muted">按天统计</span>
             </div>
             <TrendChart trend={overview.trend} />
@@ -746,7 +749,7 @@ function TrendChart({ trend }: { trend: TrendPoint[] }) {
         ))}
       </div>
       <div className="mt-1 flex justify-between text-[9px] text-muted">
-        <span>{hasAttempts ? "每根柱 = 当天正确率" : "最近还没有练习记录"}</span>
+        <span>{hasAttempts ? "每根柱 = 当天得分率" : "最近还没有练习记录"}</span>
         <span>100%</span>
       </div>
     </div>
@@ -768,7 +771,7 @@ function WeeklyReportCard({ report }: { report: WeeklyReport | null }) {
           <div className="mt-4 grid grid-cols-2 gap-2 text-[10px] text-muted">
             <ReportStat label="练习" value={`${report.attempts} 次`} />
             <ReportStat label="题量" value={`${report.questions} 题`} />
-            <ReportStat label="正确率" value={`${report.accuracy}%`} />
+            <ReportStat label="得分率" value={`${report.accuracy}%`} />
             <ReportStat label="错题" value={`${report.wrong_count} 道`} />
             <ReportStat label="学习时长" value={`${report.study_minutes} 分钟`} />
             <ReportStat label="计划" value={`${report.plan_done}/${report.plan_total}`} />

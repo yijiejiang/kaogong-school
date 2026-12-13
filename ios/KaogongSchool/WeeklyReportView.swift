@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 周报：这一周做了多少、正确率怎么样、计划完成到哪。
+/// 周报：这一周做了多少、得分率怎么样、计划完成到哪。
 struct WeeklyReportView: View {
     @State private var report: WeeklyReport?
     @State private var loading = true
@@ -56,7 +56,7 @@ struct WeeklyReportView: View {
                 Text(String(format: "%.0f%%", report.accuracy * 100))
                     .font(.title3.bold())
                     .foregroundStyle(Theme.accent)
-                Text("正确率")
+                Text("得分率")
                     .font(.caption2)
                     .foregroundStyle(Theme.muted)
             }

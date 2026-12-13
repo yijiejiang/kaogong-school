@@ -178,6 +178,9 @@ select {
   padding: 0.25em 0;
 }
 
+.math-content > :first-child { margin-top: 0; }
+.math-content > :last-child { margin-bottom: 0; }
+
 @keyframes pulse-dot {
   0%,
   100% {

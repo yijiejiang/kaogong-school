@@ -854,7 +854,7 @@ private struct PaperQuestionEditor: View {
                 ForEach(draft.options) { option in
                     HStack {
                         Text(option.key).font(.caption.bold())
-                        Text(option.text).font(.caption)
+                        MathText(content: option.text).font(.caption)
                     }
                 }
             }

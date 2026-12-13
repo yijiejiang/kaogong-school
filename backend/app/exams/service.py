@@ -121,6 +121,7 @@ async def generate_exam(
     llm: LlmSettings | None = None,
     user_id: str = "local-user",
     tags: list[str] | None = None,
+    exam_id: str | None = None,
 ) -> Exam:
     question_count = max(1, min(60, question_count))
     duration_minutes = max(5, min(180, duration_minutes))
@@ -337,7 +338,7 @@ async def generate_exam(
     await db.flush()
 
     exam = Exam(
-        id=uuid.uuid4().hex,
+        id=exam_id or uuid.uuid4().hex,
         title=f"{module} · {len(selected)} 题 · {duration_minutes} 分钟",
         subject=subject,
         module=module,
@@ -1120,6 +1121,8 @@ async def get_latest_attempt_report(
                 "attempt_id": row.id,
                 "report": json.loads(row.report_json or "{}"),
             }
+
+        return {"status": "empty", "report": None, "message": "找不到指定的已批改答卷。"}
 
     row = (
         await db.execute(

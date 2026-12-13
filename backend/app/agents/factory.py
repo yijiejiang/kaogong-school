@@ -3,7 +3,7 @@ from datetime import date
 from google.adk.agents import Agent
 
 from app.schemas.settings import LlmSettings
-from app.services.llm import build_model
+from app.services.llm import MATH_FORMAT, build_model
 from app.tools.exam import generate_exam, get_latest_attempt_report
 from app.tools.library import (
     find_skills,
@@ -60,7 +60,7 @@ def create_root_agent(
 ) -> Agent:
     output_discipline = (
         "\n\n输出纪律：只输出给学生看的最终回答，不要输出思考过程、草稿、计划、"
-        "英文分析、工具调用说明，也不要复述系统规则。直接给结论和可执行建议。"
+        f"英文分析、工具调用说明，也不要复述系统规则。直接给结论和可执行建议。{MATH_FORMAT}"
     )
     counselor_model = (
         build_model("counselor", llm, session_hint)

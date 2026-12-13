@@ -1,5 +1,6 @@
 "use client";
 
+import { MathText } from "@/components/Markdown";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -1175,9 +1176,9 @@ function MaterialChunks({ detail }: { detail: MaterialDetail | null }) {
                     {chunk.heading_path}
                   </div>
                 )}
-                <p className="mt-1 line-clamp-3 text-[11px] leading-5 text-[#5f5a4d]">
-                  {chunk.content}
-                </p>
+                <div className="mt-1 line-clamp-3 text-[11px] leading-5 text-[#5f5a4d]">
+                  <MathText>{chunk.content}</MathText>
+                </div>
                 <span className="mt-1 inline-block text-[9px] text-[#a59d90]">
                   点击查看全文
                 </span>
@@ -1328,7 +1329,7 @@ function ChunkDetailModal({
         <div className="mt-4 grid gap-4 sm:grid-cols-[minmax(0,1fr)_220px]">
           <div className="min-w-0">
             <div className="whitespace-pre-wrap rounded-xl border border-[#ece6da] bg-white px-4 py-3 text-sm leading-7 text-[#3f3a32]">
-              {chunk.content}
+              <MathText>{chunk.content}</MathText>
             </div>
 
             {chunk.labels.length > 0 && (
@@ -1436,9 +1437,9 @@ function SearchResults({ result }: { result: SearchResponse }) {
             <Layers3 className="h-3.5 w-3.5" />
             {card.title}
           </div>
-          <p className="mt-1 text-[11px] leading-5 text-[#3f5d54]">
-            {card.summary}
-          </p>
+          <div className="mt-1 text-[11px] leading-5 text-[#3f5d54]">
+            <MathText>{card.summary}</MathText>
+          </div>
         </div>
       ))}
 

@@ -1,9 +1,13 @@
 """Exam generation and grading tools for the chat agents."""
 
 import json
+import uuid
 
 from google.adk.tools import ToolContext
+from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 
+from app.db.models import Exam
 from app.db.session import SessionLocal
 from app.exams.service import (
     ExamError,
@@ -14,6 +18,7 @@ from app.exams.service import (
 from app.exams.service import (
     get_latest_attempt_report as latest_report,
 )
+from app.schemas.exams import ExamGenerateRequest
 from app.services.settings_service import load_llm_settings
 
 DIFFICULTY_LABELS = {
@@ -48,23 +53,43 @@ async def generate_exam(
             e.g. ["牛吃草", "概率问题"]. Only pass tags the student named.
     """
     user_id = tool_context.state.get("user_id", "local-user")
-    async with SessionLocal() as db:
-        llm = await load_llm_settings(db)
+    write_key = tool_context.state.get("temp:exam_write_key")
+    exam_id = None
+    if write_key:
         try:
-            exam = await create_exam(
-                db,
-                subject,
-                module,
-                question_count,
-                minutes,
-                difficulty,
-                ai_count=ai_count,
-                llm=llm,
-                user_id=user_id,
-                tags=tags,
+            ExamGenerateRequest(
+                subject=subject, module=module, question_count=question_count,
+                duration_minutes=minutes, difficulty=difficulty, ai_count=ai_count,
+                tags=tags or [],
             )
-        except ExamError as exc:
-            return {"status": "error", "message": str(exc)}
+        except ValidationError:
+            return {"status": "error", "message": "组卷参数无效，请检查题量、时长和难度。"}
+        modules = {
+            "行测": {"资料分析", "言语理解与表达", "数量关系", "判断推理", "常识判断"},
+            "申论": {"归纳概括", "综合分析", "提出对策", "文章写作"},
+        }
+        if module not in modules.get(subject, ()) or any(len(tag) > 64 for tag in (tags or [])):
+            return {"status": "error", "message": "请指定有效的科目、模块和题型。"}
+        if ai_count:
+            return {"status": "error", "message": "单助手试点支持题库组卷，请将网上选题数设为零。"}
+        exam_id = uuid.uuid5(uuid.NAMESPACE_URL, f"kaogong:exam:{user_id}:{write_key}").hex
+
+    async with SessionLocal() as db:
+        exam = await db.get(Exam, exam_id) if exam_id else None
+        if exam is None:
+            llm = await load_llm_settings(db)
+            try:
+                exam = await create_exam(
+                    db, subject, module, question_count, minutes, difficulty,
+                    ai_count=ai_count, llm=llm, user_id=user_id, tags=tags, exam_id=exam_id,
+                )
+            except ExamError as exc:
+                return {"status": "error", "message": str(exc)}
+            except IntegrityError:
+                await db.rollback()
+                exam = await db.get(Exam, exam_id) if exam_id else None
+                if exam is None:
+                    raise
 
     try:
         blueprint = json.loads(exam.blueprint_json or "{}")

@@ -222,8 +222,9 @@ async def attempt_question_review(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
     user_id: str = "local-user",
+    reread: bool = False,
 ) -> dict:
     try:
-        return await question_review(db, attempt_id, question_id, user_id, start=request.method == "POST")
+        return await question_review(db, attempt_id, question_id, user_id, start=request.method == "POST", reread=reread)
     except ReviewError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

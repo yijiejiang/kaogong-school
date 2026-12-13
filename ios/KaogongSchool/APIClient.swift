@@ -233,7 +233,8 @@ actor APIClient {
         message: String,
         sessionId: String?,
         attemptId: String? = nil,
-        continueWith: String? = nil
+        continueWith: String? = nil,
+        requestId: String = UUID().uuidString
     ) -> AsyncThrowingStream<ChatEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
@@ -245,6 +246,7 @@ actor APIClient {
                     request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
                     var payload: [String: Any] = [
                         "message": message,
+                        "request_id": requestId,
                         "user_id": self.userId,
                     ]
                     if let sessionId { payload["session_id"] = sessionId }
@@ -416,11 +418,11 @@ actor APIClient {
         try await get("/api/exam-mistakes", query: ["user_id": userId])
     }
 
-    func questionReview(attemptId: String, questionId: String, start: Bool) async throws -> MistakeReview {
+    func questionReview(attemptId: String, questionId: String, start: Bool, reread: Bool = false) async throws -> MistakeReview {
         try await perform(
             "/api/attempts/\(attemptId)/questions/\(questionId)/review",
             method: start ? "POST" : "GET",
-            query: ["user_id": userId]
+            query: ["user_id": userId, "reread": String(reread)]
         )
     }
 

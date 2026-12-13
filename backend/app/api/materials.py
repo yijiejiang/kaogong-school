@@ -40,6 +40,7 @@ from app.services.ingestion import (
     reindex_material,
 )
 from app.services.settings_service import load_llm_settings
+from app.services.study_jobs import REPORT_SCOPE, STUDY_TYPES
 
 router = APIRouter(prefix="/api", tags=["materials"])
 
@@ -273,7 +274,7 @@ async def get_job(
     job_id: str, db: Annotated[AsyncSession, Depends(get_db)]
 ) -> JobOut:
     job = await db.get(Job, job_id)
-    if job is None:
+    if job is None or job.type in (*STUDY_TYPES, REPORT_SCOPE):
         raise HTTPException(status_code=404, detail="任务不存在。")
     return JobOut.model_validate(job)
 

@@ -280,6 +280,10 @@ function ChatWorkspace() {
       if (!text || streaming) return;
       // 显式传入的优先；否则用「点了续问按钮」记下的意图
       const target = explicitTarget ?? continueWith ?? undefined;
+      const requestId = Array.from(
+        crypto.getRandomValues(new Uint8Array(16)),
+        (byte) => byte.toString(16).padStart(2, "0"),
+      ).join("");
 
       setInput("");
       setError(null);
@@ -304,6 +308,7 @@ function ChatWorkspace() {
         await streamChat(
           {
             message: text,
+            request_id: requestId,
             session_id: activeSessionId,
             user_id: userId,
             ...(attemptId ? { attempt_id: attemptId } : {}),

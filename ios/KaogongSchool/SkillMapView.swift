@@ -386,7 +386,7 @@ private struct SkillMapDetailSheet: View {
                     if editing {
                         editor
                     } else if !skill.summary.isEmpty {
-                        Text(skill.summary).font(.subheadline)
+                        MathText(content: skill.summary).font(.subheadline)
                     }
                     HStack(spacing: 12) {
                         Text(
@@ -576,7 +576,7 @@ private struct SkillMapDetailSheet: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.caption.bold())
                     ForEach(Array(values.enumerated()), id: \.offset) { index, item in
-                        Text(ordered ? "\(index + 1). \(item)" : "• \(item)")
+                        MathText(content: ordered ? "\(index + 1). \(item)" : "• \(item)")
                             .font(.caption)
                     }
                 }

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file: 'unsafe-inline'; style-src 'self' file: 'unsafe-inline'; font-src 'self' file:">
+  <link rel="stylesheet" href="katex/katex.min.css">
+  <script src="katex/katex.min.js"></script>
+  <script src="katex/contrib/auto-render.min.js"></script>
+  <style>
+    html, body { margin: 0; background: transparent; }
+    #content { font: 15px/1.45 -apple-system, sans-serif; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .katex { white-space: nowrap; }
+    .katex-display { margin: .25em 0; overflow-x: auto; padding: .08em 0; }
+  </style>
+</head>
+<body>
+  <div id="content"></div>
+  <script>
+    const content = document.getElementById("content");
+    const reportHeight = () => window.webkit.messageHandlers.mathHeight.postMessage(content.getBoundingClientRect().height);
+    new ResizeObserver(reportHeight).observe(content);
+    window.showMath = (runs, size, color) => {
+      content.style.fontSize = size + "px";
+      content.style.color = color;
+      content.replaceChildren(...runs.map(run => {
+        const line = document.createElement(run.code ? "code" : "span");
+        line.textContent = run.text;
+        if (run.bold) line.style.fontWeight = "bold";
+        if (run.italic) line.style.fontStyle = "italic";
+        return line;
+      }));
+      renderMathInElement(content, {
+        delimiters: [
+          {left: "$$", right: "$$", display: true},
+          {left: "\\[", right: "\\]", display: true},
+          {left: "\\(", right: "\\)", display: false},
+          {left: "$", right: "$", display: false}
+        ],
+        trust: false,
+        throwOnError: false,
+        strict: "ignore"
+      });
+      reportHeight();
+      document.fonts.ready.then(reportHeight);
+    };
+  </script>
+</body>
+</html>

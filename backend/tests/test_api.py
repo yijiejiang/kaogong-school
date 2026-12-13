@@ -3691,22 +3691,55 @@ def test_original_pdf_exam_uses_answer_key_without_extraction(tmp_path, monkeypa
     skill_id = uuid4().hex
     skill_name = "原卷测试同比增速"
     model_calls = []
+    transcript_calls = 0
     monkeypatch.setattr(paper_set_pdf, "DATA_DIR", tmp_path)
-    async def review_pdf(_llm, *, prompt, image_paths, image_labels, **_kwargs):
-        assert "学生选择：A" in prompt
+    monkeypatch.setattr(reviews, "_text_page", lambda *_args: None)
+
+    async def review_pdf(_llm, *, prompt, image_paths, image_labels=None, **_kwargs):
+        assert image_paths and all(path.is_file() for path in image_paths)
+        nonlocal transcript_calls
+        if prompt.startswith("逐字转录"):
+            transcript_calls += 1
+            assert "学生选择" not in prompt
+            first_read = image_labels == ["原 PDF 第 3 页"]
+            if not first_read:
+                assert image_labels == ["原 PDF 第 2 页", "原 PDF 第 3 页"]
+                assert "提取的却是金额或收入" in prompt
+            cell = {
+                "page": 3, "section": "邮政行业业务收入" if first_read else "邮政行业寄递业务量",
+                "row": "邮政集团寄递业务", "unit": "亿元" if first_read else "万件",
+            }
+            cells = [
+                {**cell, "column": column, "value": value} for column, value in zip(
+                    ("2023年12月／累计", "2023年12月／当月", "同比／累计", "同比／当月"),
+                    ("379.7", "34.4", "-1.0", "13.8") if first_read else
+                    ("3041019.3", "291698.2", "6.6", "20.4"), strict=True,
+                )
+            ]
+            return VisionResult({
+                "number": 2, "page": 3, "complete": True, "kind": "table",
+                "stem": "2023年1–11月，邮政集团寄递累计业务量比去年同期增长多少？",
+                "options": {"A": "-2.3%", "B": "5.3%", "C": "7.8%", "D": "15.8%"},
+                "cells": cells,
+            }, "test-vision")
+
+        assert "第 3 页开始的印刷题号 2" in prompt
         assert image_labels == ["原 PDF 第 2 页", "原 PDF 第 3 页"]
-        assert all(path.is_file() for path in image_paths)
+        assert "学生选择：A" in prompt
+        assert all(value in prompt for value in ("3041019.3", "291698.2", "6.6", "20.4"))
+        assert "379.7" not in prompt and "答案册" not in prompt
+        assert "先核对累计与当月，再还原基期。" in prompt
+        assert "没有适用技能" in prompt
         model_calls.append(prompt)
-        skill_number = next(
-            int(line.split(".", 1)[0]) for line in prompt.splitlines()
-            if f". {skill_name}：" in line
-        )
+        if len(model_calls) == 5:
+            raise TimeoutError
+        skill_list = prompt.split("候选技能：")[-1].splitlines()
+        skill_number = next(int(skill.split(".", 1)[0]) for skill in skill_list if skill.endswith(skill_name))
         return VisionResult(
-            {"number": 2, "page": 3, "complete": True,
-             "answer": "A" if len(model_calls) in {1, 3} else "B",
+            {"answer": "A" if len(model_calls) in {1, 3} else "B",
              "explanation": "用共用材料中的本期量除以基期量后减 1。",
              "choice_note": "A 把两个时期的量算反了。",
-             "skill": skill_number if len(model_calls) != 4 else 9999,
+             "skill": skill_number if len(model_calls) != 4 else None,
              "skill_evidence": "用本期量除以基期量减 1，求同比增速。"},
             "test-vision",
         )
@@ -3727,11 +3760,14 @@ def test_original_pdf_exam_uses_answer_key_without_extraction(tmp_path, monkeypa
                 id=set_id, material_id=material_id, title="原卷", status="detected",
                 start_page=2, end_page=3, expected_count=2,
                 answer_count=2, answer_json='{"1":"C","2":"B"}',
+                raw_json='{"questions":[{"no":2,"page":3}]}',
             ))
             db.add(Skill(
                 id=skill_id, name=skill_name, normalized_name=skill_name,
                 subject="行测", module="资料分析", status="approved",
                 summary="在已知本期量和基期量时计算同比增速。",
+                signals_json='["寄递累计业务量"]',
+                steps_json='["先核对累计与当月，再还原基期。"]',
             ))
             await db.commit()
 
@@ -3748,7 +3784,8 @@ def test_original_pdf_exam_uses_answer_key_without_extraction(tmp_path, monkeypa
             ))
             feedback = json.loads(answer.feedback_json)
             feedback["skills"] = stale_skills
-            feedback["review"].pop("skills")
+            for key in ("skills", "transcript_verified", "source_evidence"):
+                feedback["review"].pop(key)
             answer.feedback_json = json.dumps(feedback)
             await db.commit()
 
@@ -3798,8 +3835,8 @@ def test_original_pdf_exam_uses_answer_key_without_extraction(tmp_path, monkeypa
         url = f"/api/attempts/{attempt_id}/questions/{questions[1]['id']}/review"
         assert client.post(url).status_code == 404
 
-        def run_review():
-            assert client.post(url, params={"user_id": set_id}).json()["status"] == "running"
+        def run_review(*, reread=False):
+            assert client.post(url, params={"user_id": set_id, "reread": reread}).json()["status"] == "running"
             for _ in range(100):
                 status = client.get(url, params={"user_id": set_id}).json()
                 if status["status"] != "running":
@@ -3809,14 +3846,22 @@ def test_original_pdf_exam_uses_answer_key_without_extraction(tmp_path, monkeypa
 
         rejected = run_review()
         assert rejected["status"] == "needs_review" and "skills" not in rejected
+        assert "3041019.3" in rejected["source_evidence"][0]
+        assert len(rejected["source_evidence"]) == 4
+        assert rejected["draft_explanation"]
         result = run_review()
         assert result["status"] == "ready"
+        assert result["transcript_verified"]
+        assert result["source_evidence"] == rejected["source_evidence"]
         assert result["source_page"] == 3
+        assert result["source_page_verified"]
+        assert result["source_pdf_url"].endswith("/source.pdf#page=2")
         assert result["choice_note"] == "A 把两个时期的量算反了。"
         assert [skill["id"] for skill in result["skills"]] == [skill_id]
         assert result["skills"][0]["evidence"] == "用本期量除以基期量减 1，求同比增速。"
         assert client.post(url, params={"user_id": set_id}).json() == result
         assert len(model_calls) == 2
+        assert transcript_calls == 2
         report = client.get(f"/api/attempts/{attempt_id}/report").json()
         assert report["score"] == 3
         assert report["questions"][1]["review"] == result
@@ -3830,9 +3875,104 @@ def test_original_pdf_exam_uses_answer_key_without_extraction(tmp_path, monkeypa
         preserved = run_review()
         assert preserved["status"] == "ready" and preserved["explanation"] == result["explanation"]
         assert "答案册" in preserved["skill_message"] and "skills" not in preserved
+        assert client.get(f"/api/attempts/{attempt_id}/report").json()["questions"][1]["review"] == preserved
+        mistakes = client.get("/api/exam-mistakes", params={"user_id": set_id}).json()
+        assert mistakes[0]["review"] == preserved
         unmatched = run_review()
         assert unmatched["status"] == "ready" and unmatched["skills"] == []
         assert client.post(url, params={"user_id": set_id}).json() == unmatched
+
+        asyncio.run(make_legacy_report(attempt_id, questions[1]["id"]))
+        timed_out = run_review()
+        assert "推导答案超时" in timed_out["skill_message"]
+        assert timed_out["explanation"] == result["explanation"]
+        assert timed_out["source_evidence"] == result["source_evidence"]
+        assert transcript_calls == 2
+        refreshed = run_review(reread=True)
+        assert refreshed["status"] == "ready"
+        assert transcript_calls > 2
+
+        contradictory = reviews._saved_review({"review": {
+            "status": "ready", "transcript_verified": True, "skills": result["skills"],
+            "explanation": "材料不足，无法从给出的取数推出题干所问指标。",
+        }})
+        assert contradictory["status"] == "needs_review"
+        assert "skills" not in contradictory
+
+
+@pytest.mark.asyncio
+async def test_original_pdf_review_sends_known_cross_page_material_on_first_read(tmp_path, monkeypatch):
+    import pymupdf
+
+    from app.exams import reviews
+    from app.schemas.settings import LlmSettings
+
+    path = tmp_path / "paper.pdf"
+    with pymupdf.open() as pdf:
+        for _ in range(3):
+            pdf.new_page()
+        pdf.save(path)
+    regions = reviews._review_regions({
+        "questions": [{"no": 5, "page": 2, "material_group": 0, "bbox": [0.1, 0.2, 0.9, 0.4]}],
+        "materials": [{"pages": [1], "bbox": [0.1, 0.1, 0.8, 0.6]}],
+    }, 5)
+    assert [page for page, _ in regions] == [2, 1]
+
+    calls = []
+
+    async def timeout(_llm, *, prompt, image_paths, image_labels, **_kwargs):
+        assert "第 2 页起始的印刷题号 5" in prompt
+        assert all(path.is_file() for path in image_paths)
+        calls.append((image_labels, [path.suffix for path in image_paths]))
+        raise TimeoutError
+
+    monkeypatch.setattr(reviews, "vision_json", timeout)
+    result = await reviews._review_pdf(path, 1, 3, 5, "material", regions, {}, LlmSettings(), [])
+    assert calls == [
+        (["原 PDF 第 1 页", "原 PDF 第 2 页"], [".jpg", ".jpg"]),
+        (["原 PDF 第 1 页", "原 PDF 第 2 页"], [".png", ".png"]),
+    ]
+    assert result["status"] == "failed"
+    assert result["source_page"] == 2
+    assert result["message"] == "读取题干和材料超时，可以重试。"
+
+
+@pytest.mark.asyncio
+async def test_original_pdf_review_corrects_stale_pages_with_local_ocr(tmp_path, monkeypatch):
+    import pymupdf
+
+    from app.exams import reviews
+    from app.schemas.settings import LlmSettings
+
+    path = tmp_path / "paper.pdf"
+    with pymupdf.open() as pdf:
+        for _ in range(62):
+            pdf.new_page()
+        pdf.save(path)
+    stem = "已知截至2024年2月广东公共充电桩数量同比增加17.2万台"
+    lines = {
+        "p0058": "11. 其他题和材料",
+        "p0059": "19. 2023年上半年新上市公司募集资金占比",
+        "p0060": "四、根据所给材料，回答16～20题。",
+        "p0061": f"19．{stem}，则同期广东占比同比？",
+    }
+    monkeypatch.setattr(reviews, "ocr_image", lambda image: (lines.get(image.stem, ""), ""))
+
+    async def capture(_llm, *, prompt, image_paths, image_labels, **_kwargs):
+        assert image_labels == ["原 PDF 第 60 页", "原 PDF 第 61 页"]
+        assert all(image.suffix == ".png" for image in image_paths)
+        assert "第 61 页起始的印刷题号 19" in prompt
+        raise TimeoutError
+
+    monkeypatch.setattr(reviews, "vision_json", capture)
+    result = await reviews._review_pdf(
+        path, 56, 62, 19, "material", [(59, [0.1, 0.2, 0.8, 0.4]), (58, [0.1, 0.1, 0.9, 0.7])],
+        {}, LlmSettings(), [], stem_hint=stem,
+    )
+    assert result["source_page"] == 61
+    assert result["source_page_verified"]
+    assert result["material_pages"] == [{"page": 60, "url": "/api/materials/material/page-images/60"}]
+    assert result["status"] == "failed"
 
 
 def test_exam_timer_persists_paused_time_and_resumes(monkeypatch):

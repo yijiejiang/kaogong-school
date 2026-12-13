@@ -541,7 +541,7 @@ async def extract_job_status(
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
     job = await db.get(Job, job_id)
-    if job is None:
+    if job is None or job.type != "question_extract":
         raise HTTPException(status_code=404, detail="任务不存在。")
     result = {}
     try:

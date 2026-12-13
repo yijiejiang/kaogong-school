@@ -589,6 +589,12 @@ struct QuestionFeedback: Decodable, Identifiable {
 }
 
 struct MistakeReview: Decodable {
+    struct MaterialPage: Decodable, Identifiable {
+        let page: Int
+        let url: String
+        var id: Int { page }
+    }
+
     let status: String
     let explanation: String?
     let choiceNote: String?
@@ -596,17 +602,31 @@ struct MistakeReview: Decodable {
     let sourcePage: Int?
     let sourceURL: String?
     let sourcePdfURL: String?
+    let sourcePageVerified: Bool?
+    let materialPages: [MaterialPage]?
     let variants: [FeedbackVariant]?
     let skills: [FeedbackSkill]?
     let skillMessage: String?
+    let sourceEvidence: [String]?
+    let sourceStem: String?
+    let sourceOptions: [ExamOption]?
+    let draftExplanation: String?
+    let transcriptVerified: Bool?
 
     enum CodingKeys: String, CodingKey {
         case status, explanation, message, variants, skills
         case skillMessage = "skill_message"
+        case sourceEvidence = "source_evidence"
+        case sourceStem = "source_stem"
+        case sourceOptions = "source_options"
+        case draftExplanation = "draft_explanation"
+        case transcriptVerified = "transcript_verified"
         case choiceNote = "choice_note"
         case sourcePage = "source_page"
         case sourceURL = "source_url"
         case sourcePdfURL = "source_pdf_url"
+        case sourcePageVerified = "source_page_verified"
+        case materialPages = "material_pages"
     }
 }
 

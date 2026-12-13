@@ -1,5 +1,6 @@
 "use client";
 
+import { Markdown, MathText } from "@/components/Markdown";
 import {
   ArrowLeft,
   ChevronDown,
@@ -496,9 +497,7 @@ function QuestionCard({
           {question.module || "未分类"}
         </span>
         <div className="min-w-0 flex-1">
-          <p className="line-clamp-2 text-xs leading-5 text-[#3f3a32]">
-            {question.stem}
-          </p>
+          <MathText className="line-clamp-2 text-xs leading-5 text-[#3f3a32]">{question.stem}</MathText>
           {question.image_url && (
             /* eslint-disable-next-line @next/next/no-img-element */
             <img
@@ -588,7 +587,7 @@ function QuestionCard({
             <img key={url} src={`${API_BASE}${url}`} alt={`题目材料 ${index + 1}`} loading="lazy"
               className="max-w-full rounded-lg border border-line bg-white" />
           ))}
-          <p className="whitespace-pre-wrap text-sm leading-6">{question.stem}</p>
+          <MathText className="whitespace-pre-wrap text-sm leading-6">{question.stem}</MathText>
           {question.source === "material" && question.context_review === "缺少题干列出的作答条件" && question.source_page ? (
             <button type="button" disabled={busy} onClick={onRecheck}
               className="rounded-md border border-line bg-white px-2 py-1 text-xs">
@@ -609,16 +608,16 @@ function QuestionCard({
                   >
                     {option.key}.
                   </span>
-                  <span>{option.text}</span>
+                  <MathText>{option.text}</MathText>
                 </div>
               ))}
             </div>
           )}
           {question.explanation && (
-            <p>
+            <div>
               <span className="text-[#8a8475]">解析：</span>
-              {question.explanation}
-            </p>
+              <Markdown className="math-content">{question.explanation}</Markdown>
+            </div>
           )}
           {question.source && (
             <p className="text-[9px] text-[#a59d90]">

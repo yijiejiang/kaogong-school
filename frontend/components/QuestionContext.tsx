@@ -1,5 +1,6 @@
 "use client";
 
+import { MathText } from "@/components/Markdown";
 import { useState } from "react";
 
 import { API_BASE } from "@/lib/api";
@@ -18,7 +19,7 @@ export function QuestionContext({ question }: { question: QuestionContextFields 
       {question.context_text && (
         <div className="rounded-lg border border-line bg-paper p-3">
           <p className="text-xs font-semibold text-muted">作答材料</p>
-          <p className="mt-1 whitespace-pre-wrap leading-6">{question.context_text}</p>
+          <MathText className="mt-1 whitespace-pre-wrap leading-6">{question.context_text}</MathText>
         </div>
       )}
       {question.context_review && <p className="text-xs text-amber-800">{question.context_review}</p>}

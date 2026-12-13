@@ -13,7 +13,7 @@ struct QuestionContextPanel: View {
         if let text, !text.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text("作答材料").font(.caption.bold())
-                Text(text).font(.subheadline)
+                MathText(content: text).font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -4,6 +4,8 @@ from app.config import get_settings
 from app.schemas.settings import LlmSettings
 from app.services.opencode import extra_headers
 
+MATH_FORMAT = "有公式时用 LaTeX。行内公式用 $...$，独立公式用单独成行的 $$...$$。"
+
 
 class LlmNotConfigured(RuntimeError):
     """Raised when a role has no model and no default model is available."""

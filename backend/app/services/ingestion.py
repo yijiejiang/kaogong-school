@@ -783,7 +783,8 @@ async def recover_stale_jobs() -> None:
     async with SessionLocal() as db:
         await db.execute(
             update(Job)
-            .where(Job.status.in_(["pending", "processing"]))
+            .where(Job.type.in_(["ingest", "question_extract", "knowledge_extract", "paper_set_extract"]),
+                   Job.status.in_(["pending", "processing"]))
             .values(
                 status="failed",
                 message="已中断",

@@ -306,7 +306,7 @@ struct KnowledgeMiningView: View {
             .font(.caption2)
             .foregroundStyle(Theme.muted)
             if !unit.summary.isEmpty {
-                Text(unit.summary)
+                MathText(content: unit.summary)
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
                     .lineLimit(2)
@@ -471,7 +471,7 @@ private struct UnitDetailSheet: View {
                     } else {
                         Text(title).font(.title3.bold())
                         if !summary.isEmpty {
-                            Text(summary).font(.subheadline)
+                            MathText(content: summary).font(.subheadline)
                         }
                     }
                     if !unit.proposedKnowledgePoint.isEmpty {
@@ -540,7 +540,7 @@ private struct UnitDetailSheet: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.caption.bold())
                     ForEach(Array(values.enumerated()), id: \.offset) { index, item in
-                        Text(ordered ? "\(index + 1). \(item)" : "• \(item)")
+                        MathText(content: ordered ? "\(index + 1). \(item)" : "• \(item)")
                             .font(.caption)
                     }
                 }
@@ -617,7 +617,7 @@ private struct SkillDetailSheet: View {
                     } else {
                         Text(name).font(.title3.bold())
                         if !summary.isEmpty {
-                            Text(summary).font(.subheadline)
+                            MathText(content: summary).font(.subheadline)
                         }
                     }
                     section("怎么考", skill.examPatterns)
@@ -714,7 +714,7 @@ private struct SkillDetailSheet: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.caption.bold())
                     ForEach(Array(values.enumerated()), id: \.offset) { index, item in
-                        Text(ordered ? "\(index + 1). \(item)" : "• \(item)")
+                        MathText(content: ordered ? "\(index + 1). \(item)" : "• \(item)")
                             .font(.caption)
                     }
                 }

@@ -674,10 +674,10 @@ export function fetchExamMistakes(): Promise<ExamMistake[]> {
 }
 
 export function fetchQuestionReview(
-  attemptId: string, questionId: string, start: boolean,
+  attemptId: string, questionId: string, start: boolean, reread = false,
 ): Promise<MistakeReview> {
   return request(
-    `/api/attempts/${encodeURIComponent(attemptId)}/questions/${encodeURIComponent(questionId)}/review?user_id=${encodeURIComponent(getUserId())}`,
+    `/api/attempts/${encodeURIComponent(attemptId)}/questions/${encodeURIComponent(questionId)}/review?user_id=${encodeURIComponent(getUserId())}&reread=${reread}`,
     { method: start ? "POST" : "GET" },
   );
 }
@@ -832,6 +832,7 @@ export type StreamEvent = {
 export async function streamChat(
   payload: {
     message: string;
+    request_id?: string;
     session_id?: string | null;
     user_id?: string;
     attempt_id?: string | null;
@@ -1026,4 +1027,54 @@ export async function commitPaper(
     `/api/paper-gradings/${encodeURIComponent(paperId)}/commit?user_id=${encodeURIComponent(userId)}`,
     { method: "POST" },
   );
+}
+
+export interface StudyTotals {
+  start: string;
+  end: string;
+  attempts: number;
+  questions: number;
+  answered: number;
+  graded: number;
+  blank: number;
+  ungradable: number;
+  objective_answered: number;
+  objective_accuracy: number | null;
+  score_rate: number | null;
+  active_seconds: number;
+  attempt_evidence: { exam_id: string; attempt_id: string; title: string }[];
+  mistake_evidence: { exam_id: string; attempt_id: string; question_id: string }[];
+}
+
+export interface StudyPeriod {
+  timezone: string;
+  current: StudyTotals;
+  previous: StudyTotals;
+}
+
+export interface StudyReport {
+  id: string;
+  status: string;
+  stage: string;
+  start: string;
+  end: string;
+  snapshot: StudyPeriod | null;
+  interpretation: { mode: string; text: string } | null;
+  error: string;
+}
+
+export function studyPeriod(query: URLSearchParams) {
+  return request<StudyPeriod>(`/api/analytics/study-period?${query}`);
+}
+
+export function studyReports(query: URLSearchParams) {
+  return request<StudyReport[]>(`/api/analytics/study-reports?${query}`);
+}
+
+export function startStudyReport(query: URLSearchParams) {
+  return request<StudyReport>(`/api/analytics/study-reports?${query}`, { method: "POST" });
+}
+
+export function retryStudyReport(id: string, query: URLSearchParams) {
+  return request<StudyReport>(`/api/analytics/study-reports/${id}/retry?${query}`, { method: "POST" });
 }

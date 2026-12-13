@@ -334,6 +334,10 @@ async def get_skill_detail(
     Args:
         skill_id_or_name: Skill id or skill name shown by find_skills.
     """
+    if not skill_id_or_name and tool_context is not None:
+        skill_id_or_name = tool_context.state.get("last_skill_id", "")
+    if not skill_id_or_name:
+        return {"status": "not_found", "message": "请先指定技能。"}
     async with SessionLocal() as db:
         skill = await db.get(Skill, skill_id_or_name)
         if skill is None:
@@ -390,6 +394,8 @@ async def get_skill_detail(
                 }
                 for unit in unit_rows
             ]
+    if tool_context is not None:
+        tool_context.state["last_skill_id"] = skill.id
     return {
         "status": "success",
         "skill": _skill_payload(skill),

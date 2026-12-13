@@ -34,6 +34,7 @@ from app.services.ingestion import recover_stale_jobs
 from app.services.question_context import audit_existing_contexts
 from app.services.question_identity import backfill_question_pages
 from app.services.scheduler import notification_loop
+from app.services.study_jobs import study_job_loop
 
 logging.basicConfig(level=logging.INFO)
 
@@ -58,11 +59,16 @@ async def lifespan(app: FastAPI):
     scheduler = (
         asyncio.create_task(notification_loop()) if cfg.enable_scheduler else None
     )
-    yield
-    if scheduler is not None:
-        scheduler.cancel()
-        with suppress(asyncio.CancelledError):
-            await scheduler
+    study_worker = asyncio.create_task(study_job_loop())
+    try:
+        yield
+    finally:
+        tasks = [task for task in (scheduler, study_worker) if task is not None]
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with suppress(asyncio.CancelledError):
+                await task
 
 
 app = FastAPI(title="考公私塾 API", version="0.1.0", lifespan=lifespan)

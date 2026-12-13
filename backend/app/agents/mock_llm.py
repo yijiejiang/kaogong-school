@@ -4,6 +4,7 @@ It lets the full UI, session persistence, transfer flow, ingestion and
 retrieval be exercised without an external LLM key.
 """
 
+import json
 import re
 from collections.abc import AsyncGenerator
 from datetime import date
@@ -94,6 +95,44 @@ class MockLlm(BaseLlm):
         user_text = _last_user_text(llm_request)
         tool_response = _last_function_response(llm_request)
         has_transfer = "transfer_to_agent" in llm_request.tools_dict
+
+        if "get_study_period" in llm_request.tools_dict:
+            result = None
+            for content in reversed(llm_request.contents):
+                if any(part.text == user_text for part in content.parts or []):
+                    break
+                for part in content.parts or []:
+                    if part.function_response:
+                        result = part.function_response.response
+                        break
+                if result is not None:
+                    break
+            if result is not None:
+                async for response in self._yield_text(
+                    "查到以下记录。\n" + json.dumps(result, ensure_ascii=False), stream,
+                ):
+                    yield response
+                return
+            name = "get_study_period"
+            dates = re.findall(r"\d{4}-\d{2}-\d{2}", user_text)
+            args = {"days": 7 if re.search(r"\b7\s*天", user_text) else 30}
+            if len(dates) == 2:
+                args = {"start": dates[0], "end": dates[1]}
+            if "阶段报告" in user_text and "生成" in user_text:
+                name = "start_study_report"
+            elif "组卷" in user_text and "generate_exam" in llm_request.tools_dict:
+                name, args = "generate_exam", {
+                    "subject": "行测", "module": "资料分析",
+                    "question_count": 5, "minutes": 10, "difficulty": "medium",
+                }
+            elif "答卷" in user_text or "考得" in user_text:
+                name, args = "get_latest_attempt_report", {}
+            elif match := re.search(r"技能[：:]\s*(.+)", user_text):
+                name, args = "get_skill_detail", {"skill_id_or_name": match.group(1)}
+            elif "这个技能" in user_text or "刚才的技能" in user_text:
+                name, args = "get_skill_detail", {"skill_id_or_name": ""}
+            yield self._function_call(name, args)
+            return
 
         if agent == "supervisor":
             if "辅导员" in user_text and has_transfer:

@@ -3,9 +3,16 @@ from datetime import date
 from google.adk.tools import ToolContext
 
 from app.db.session import SessionLocal
-from app.services.analytics import build_overview
+from app.exams.reviews import list_mistakes
+from app.services.analytics import (
+    build_overview,
+    build_study_period,
+    load_mastery_items,
+    study_period,
+)
 from app.services.plan import generate_week_plan, get_week_plan
 from app.services.settings_service import load_profile_settings
+from app.services.study_jobs import enqueue_report, report_view
 
 
 async def get_student_context(tool_context: ToolContext) -> dict:
@@ -74,3 +81,67 @@ async def generate_study_plan(tool_context: ToolContext) -> dict:
         "plan": plan,
         "message": "本周计划已生成。",
     }
+
+async def get_study_period(
+    tool_context: ToolContext,
+    days: int = 30,
+    start: str = "",
+    end: str = "",
+    timezone: str = "Asia/Shanghai",
+) -> dict:
+    """Read measured performance and the preceding equal-length period.
+
+    Set days to 7 or 30, or provide both inclusive YYYY-MM-DD dates.
+    Use an IANA timezone if the student specifies one.
+    """
+    try:
+        period = study_period(
+            days, date.fromisoformat(start) if start else None,
+            date.fromisoformat(end) if end else None, timezone,
+        )
+    except ValueError as exc:
+        return {"status": "error", "message": str(exc)}
+    user_id = tool_context.state.get("user_id", "local-user")
+    async with SessionLocal() as db:
+        return await build_study_period(db, user_id, *period)
+
+
+async def get_current_mastery(tool_context: ToolContext) -> dict:
+    """Read current knowledge-point mastery. Use this for mastery questions, separate from period metrics."""
+    user_id = tool_context.state.get("user_id", "local-user")
+    async with SessionLocal() as db:
+        points = await load_mastery_items(db, user_id)
+    practiced = sorted(
+        (point for point in points if point["attempts"] and point["decayed_score"] is not None),
+        key=lambda point: point["decayed_score"],
+    )
+    return {"practiced": len(practiced), "total": len(points), "weak_points": practiced[:6]}
+
+
+async def list_student_mistakes(tool_context: ToolContext) -> dict:
+    """List the current student's recent mistakes and source attempts."""
+    user_id = tool_context.state.get("user_id", "local-user")
+    async with SessionLocal() as db:
+        return {"items": (await list_mistakes(db, user_id))[:20]}
+
+async def start_study_report(
+    tool_context: ToolContext,
+    days: int = 30,
+    start: str = "",
+    end: str = "",
+    timezone: str = "Asia/Shanghai",
+) -> dict:
+    """Start a persistent study report. Set days to 7 or 30 or provide inclusive YYYY-MM-DD dates."""
+    try:
+        first, last, zone = study_period(
+            days, date.fromisoformat(start) if start else None,
+            date.fromisoformat(end) if end else None, timezone,
+        )
+    except ValueError as exc:
+        return {"status": "error", "message": str(exc)}
+    async with SessionLocal() as db:
+        job = await enqueue_report(
+            db, tool_context.state.get("user_id", "local-user"), first, last, zone,
+        )
+        view = report_view(job)
+    return {**view, "message": "可在学情看板查看阶段报告与生成进度。"}

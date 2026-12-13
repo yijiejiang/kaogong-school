@@ -1,5 +1,6 @@
 "use client";
 
+import { MathText } from "@/components/Markdown";
 import {
   ArrowLeft,
   BadgeCheck,
@@ -652,9 +653,9 @@ function UnitCard({
         </div>
       ) : (
         unit.summary && (
-          <p className="mt-2 line-clamp-3 text-xs leading-5 text-[#5f5a4d]">
-            {unit.summary}
-          </p>
+          <div className="mt-2 line-clamp-3 text-xs leading-5 text-[#5f5a4d]">
+            <MathText>{unit.summary}</MathText>
+          </div>
         )
       )}
 
@@ -764,7 +765,7 @@ function UnitDetail({ unit }: { unit: KnowledgeUnit }) {
           <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#8a8475]">
             定义
           </div>
-          <p className="mt-1 whitespace-pre-wrap">{unit.definition}</p>
+          <div className="mt-1 whitespace-pre-wrap"><MathText>{unit.definition}</MathText></div>
         </div>
       )}
       {unit.exam_pattern && (
@@ -772,7 +773,7 @@ function UnitDetail({ unit }: { unit: KnowledgeUnit }) {
           <div className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[#8a8475]">
             怎么考
           </div>
-          <p className="mt-1 whitespace-pre-wrap">{unit.exam_pattern}</p>
+          <div className="mt-1 whitespace-pre-wrap"><MathText>{unit.exam_pattern}</MathText></div>
         </div>
       )}
       {sections.map(([label, items]) =>
@@ -783,7 +784,7 @@ function UnitDetail({ unit }: { unit: KnowledgeUnit }) {
             </div>
             <ul className="mt-1 list-disc space-y-0.5 pl-5">
               {items.map((item, index) => (
-                <li key={`${label}-${index}`}>{item}</li>
+                <li key={`${label}-${index}`}><MathText>{item}</MathText></li>
               ))}
             </ul>
           </div>
@@ -891,9 +892,9 @@ function SkillCard({ skill, busy, onStatus, onSave }: SkillCardProps) {
         </div>
       ) : (
         skill.summary && (
-          <p className="mt-2 line-clamp-2 text-xs leading-5 text-[#5f5a4d]">
-            {skill.summary}
-          </p>
+          <div className="mt-2 line-clamp-2 text-xs leading-5 text-[#5f5a4d]">
+            <MathText>{skill.summary}</MathText>
+          </div>
         )
       )}
 
@@ -918,7 +919,7 @@ function SkillCard({ skill, busy, onStatus, onSave }: SkillCardProps) {
                 </div>
                 <ul className="mt-1 list-disc space-y-0.5 pl-5">
                   {items.map((item, index) => (
-                    <li key={`${label}-${index}`}>{item}</li>
+                    <li key={`${label}-${index}`}><MathText>{item}</MathText></li>
                   ))}
                 </ul>
               </div>

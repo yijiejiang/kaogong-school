@@ -13,12 +13,13 @@ struct MarkdownText: View {
     }
 }
 
-private enum MarkdownBlock {
+enum MarkdownBlock {
     case heading(level: Int, text: String)
     case paragraph(String)
     case bullet(marker: String, text: String)
     case quote(String)
     case code(String)
+    case formula(String)
     case table([[String]])
     case divider
 
@@ -26,13 +27,13 @@ private enum MarkdownBlock {
     var view: some View {
         switch self {
         case .heading(let level, let text):
-            Text(MarkdownBlock.inline(text))
+            MathText(content: text, markdown: true)
                 .font(.system(size: headingSize(level), weight: .bold))
                 .foregroundStyle(Theme.ink)
                 .fixedSize(horizontal: false, vertical: true)
 
         case .paragraph(let text):
-            Text(MarkdownBlock.inline(text))
+            MathText(content: text, markdown: true)
                 .font(.subheadline)
                 .foregroundStyle(Theme.ink)
                 .lineSpacing(3)
@@ -44,7 +45,7 @@ private enum MarkdownBlock {
                     .font(.subheadline)
                     .foregroundStyle(Theme.accent)
                     .frame(minWidth: 16, alignment: .trailing)
-                Text(MarkdownBlock.inline(text))
+                MathText(content: text, markdown: true)
                     .font(.subheadline)
                     .foregroundStyle(Theme.ink)
                     .lineSpacing(3)
@@ -56,7 +57,7 @@ private enum MarkdownBlock {
                 RoundedRectangle(cornerRadius: 2)
                     .fill(Theme.accent.opacity(0.45))
                     .frame(width: 3)
-                Text(MarkdownBlock.inline(text))
+                MathText(content: text, markdown: true)
                     .font(.subheadline)
                     .foregroundStyle(Theme.muted)
                     .lineSpacing(3)
@@ -77,13 +78,16 @@ private enum MarkdownBlock {
             )
             .clipShape(RoundedRectangle(cornerRadius: 9))
 
+        case .formula(let text):
+            MathText(content: text)
+
         case .table(let rows):
             ScrollView(.horizontal, showsIndicators: false) {
                 Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
                     ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                         GridRow {
                             ForEach(Array(row.enumerated()), id: \.offset) { _, cell in
-                                Text(MarkdownBlock.inline(cell))
+                                MathText(content: cell, markdown: true)
                                     .font(.caption)
                                     .fontWeight(index == 0 ? .semibold : .regular)
                                     .foregroundStyle(Theme.ink)
@@ -154,6 +158,15 @@ private enum MarkdownBlock {
                 continue
             }
 
+            if let closer = displayCloser(trimmed),
+               let end = (index..<lines.count).first(where: { row in
+                   (row == index ? String(trimmed.dropFirst(2)) : lines[row]).contains(closer)
+               }) {
+                blocks.append(.formula(lines[index...end].joined(separator: "\n")))
+                index = end + 1
+                continue
+            }
+
             if let heading = heading(trimmed) {
                 blocks.append(.heading(level: heading.level, text: heading.text))
                 index += 1
@@ -212,6 +225,7 @@ private enum MarkdownBlock {
                     || isTableStart(lines, at: index)
                     || nextTrimmed.hasPrefix(">")
                     || nextTrimmed.hasPrefix("```")
+                    || displayCloser(nextTrimmed) != nil
                     || listMarker(next) != nil
                     || isDivider(nextTrimmed) {
                     break
@@ -228,6 +242,12 @@ private enum MarkdownBlock {
         }
 
         return blocks
+    }
+
+    private static func displayCloser(_ line: String) -> String? {
+        if line.hasPrefix("$$") { return "$$" }
+        if line.hasPrefix(#"\["#) { return #"\]"# }
+        return nil
     }
 
     private static func heading(

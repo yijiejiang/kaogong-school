@@ -1,7 +1,10 @@
 """Real study analytics, mastery v2, and weekly report."""
 
+import json
 import math
-from datetime import UTC, date, datetime, timedelta
+from dataclasses import asdict, dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,12 +12,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models import (
     Answer,
     Attempt,
+    Exam,
     KnowledgePoint,
     Mastery,
     PlanTask,
+    Question,
+    Skill,
     utcnow,
 )
 from app.exams.clock import active_seconds
+from app.services.question_assets import PAPER_ORIGINAL_SOURCE
 from app.services.settings_service import load_profile_settings
 
 
@@ -303,48 +310,12 @@ async def build_overview(db: AsyncSession, user_id: str) -> dict:
 
 
 async def build_weekly_report(db: AsyncSession, user_id: str) -> dict:
-    today = date.today()
-    start = today - timedelta(days=6)
-    attempts = (
-        await db.execute(
-            select(Attempt).where(
-                Attempt.user_id == user_id, Attempt.status == "graded"
-            )
-        )
-    ).scalars().all()
-    period_attempts = []
-    for attempt in attempts:
-        submitted = _aware(attempt.submitted_at)
-        if submitted and start <= submitted.date() <= today:
-            period_attempts.append(attempt)
-
-    attempt_ids = [attempt.id for attempt in period_attempts]
-    questions = 0
-    wrong_count = 0
-    if attempt_ids:
-        questions = (
-            await db.execute(
-                select(func.count(Answer.id)).where(
-                    Answer.attempt_id.in_(attempt_ids)
-                )
-            )
-        ).scalar() or 0
-        wrong_count = (
-            await db.execute(
-                select(func.count(Answer.id)).where(
-                    Answer.attempt_id.in_(attempt_ids),
-                    Answer.is_correct.is_(False),
-                )
-            )
-        ).scalar() or 0
-
-    score_sum = sum(attempt.score or 0 for attempt in period_attempts)
-    total_sum = sum(attempt.total_score or 0 for attempt in period_attempts)
-    accuracy = round(score_sum / total_sum * 100, 1) if total_sum else 0.0
-    study_minutes = 0.0
-    for attempt in period_attempts:
-        if attempt.submitted_at:
-            study_minutes += active_seconds(attempt, attempt.submitted_at) / 60
+    start, today, zone = study_period(days=7)
+    period = (await build_study_period(db, user_id, start, today, zone))["current"]
+    attempts = period["attempts"]
+    questions = period["questions"]
+    accuracy = period["score_rate"] or 0.0
+    study_minutes = round(period["active_seconds"] / 60)
 
     tasks = (
         await db.execute(
@@ -361,13 +332,13 @@ async def build_weekly_report(db: AsyncSession, user_id: str) -> dict:
     items = await load_mastery_items(db, user_id)
     weak = _weak_points(items, limit=3)
 
-    if not period_attempts:
+    if not attempts:
         summary = "本周还没有练习记录。建议先完成一次诊断小卷，再按薄弱点生成计划。"
     else:
         parts = [
             (
-                f"本周完成 {len(period_attempts)} 次练习，共 {questions} 题，"
-                f"正确率 {accuracy}%。"
+                f"本周完成 {attempts} 次练习，共 {questions} 题，"
+                f"得分率 {accuracy}%。"
             )
         ]
         if weak:
@@ -375,19 +346,169 @@ async def build_weekly_report(db: AsyncSession, user_id: str) -> dict:
             parts.append(f"最需要关注：{names}。")
         if plan_total:
             parts.append(f"本周计划完成 {plan_done}/{plan_total} 项。")
-        parts.append(f"累计学习约 {round(study_minutes)} 分钟。")
+        parts.append(f"累计学习约 {study_minutes} 分钟。")
         summary = " ".join(parts)
 
     return {
         "period_start": start.isoformat(),
         "period_end": today.isoformat(),
-        "attempts": len(period_attempts),
+        "attempts": attempts,
         "questions": int(questions),
         "accuracy": accuracy,
-        "study_minutes": round(study_minutes),
-        "wrong_count": int(wrong_count),
+        "objective_accuracy": period["objective_accuracy"],
+        "score_rate": period["score_rate"],
+        "study_minutes": study_minutes,
+        "wrong_count": period["wrong_count"],
         "plan_done": plan_done,
         "plan_total": plan_total,
         "weak_points": weak,
         "summary": summary,
     }
+
+
+def study_period(
+    days: int = 30,
+    start: date | None = None,
+    end: date | None = None,
+    timezone: str = "Asia/Shanghai",
+) -> tuple[date, date, ZoneInfo]:
+    try:
+        zone = ZoneInfo(timezone)
+    except (ValueError, ZoneInfoNotFoundError) as exc:
+        raise ValueError("时区必须是有效的 IANA 时区。") from exc
+    if (start is None) != (end is None):
+        raise ValueError("请同时填写起止日期。")
+    if start is None or end is None:
+        if days not in (7, 30):
+            raise ValueError("预设范围只支持近 7 天和近 30 天。")
+        end = datetime.now(zone).date()
+        start = end - timedelta(days=days - 1)
+    if not date(1900, 1, 1) <= start <= end < date.max or (end - start).days >= 366:
+        raise ValueError("日期范围必须有效且最多包含 366 天。")
+    return start, end, zone
+
+
+@dataclass
+class PeriodTotals:
+    questions: int = 0
+    graded: int = 0
+    answered: int = 0
+    blank: int = 0
+    ungradable: int = 0
+    objective_answered: int = 0
+    objective_correct: int = 0
+    wrong_count: int = 0
+    score: float = 0
+    max_score: float = 0
+
+    def add(self, answer: Answer, question: Question, feedback: dict, answered: bool) -> None:
+        self.questions += 1
+        self.answered += answered
+        self.blank += not answered
+        gradable = feedback.get("gradable", answer.is_correct is not None)
+        if not gradable:
+            self.ungradable += 1
+            return
+        self.graded += 1
+        self.wrong_count += answer.is_correct is False
+        self.score += answer.score or 0
+        self.max_score += answer.max_score or 0
+        if answered and feedback.get("type", question.type) in {"single", "multiple", "judge"}:
+            self.objective_answered += 1
+            self.objective_correct += answer.is_correct is True
+
+    def summary(self) -> dict:
+        return {
+            **asdict(self),
+            "objective_accuracy": round(self.objective_correct / self.objective_answered * 100, 1)
+            if self.objective_answered else None,
+            "score_rate": round(self.score / self.max_score * 100, 1) if self.max_score else None,
+        }
+
+
+def _decode_json(raw: str, default):
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return default
+
+
+def _has_response(value) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, dict)):
+        return any(_has_response(item) for item in (value.values() if isinstance(value, dict) else value))
+    return value is not None
+
+
+async def build_study_period(
+    db: AsyncSession, user_id: str, start: date, end: date, zone: ZoneInfo,
+) -> dict:
+    length = end - start + timedelta(days=1)
+    previous_start = start - length
+    rows = (await db.execute(
+        select(Attempt, Exam.title, Answer, Question)
+        .join(Exam, Exam.id == Attempt.exam_id)
+        .outerjoin(Answer, Answer.attempt_id == Attempt.id)
+        .outerjoin(Question, Question.id == Answer.question_id)
+        .where(
+            Attempt.user_id == user_id,
+            Attempt.status == "graded",
+            Attempt.submitted_at >= datetime.combine(previous_start, time.min, zone).astimezone(UTC),
+            Attempt.submitted_at < datetime.combine(end + timedelta(days=1), time.min, zone).astimezone(UTC),
+        )
+        .order_by(Attempt.submitted_at.desc(), Attempt.id, Answer.id)
+    )).all()
+    approved_skills = set(await db.scalars(select(Skill.id).where(Skill.status == "approved")))
+    periods = []
+    for first, last in ((start, end), (previous_start, start - timedelta(days=1))):
+        totals = PeriodTotals()
+        breakdown: dict[str, dict[str, PeriodTotals]] = {
+            key: {} for key in ("module", "type", "difficulty", "skill")
+        }
+        attempts = {}
+        mistakes = []
+        seconds = 0.0
+        for attempt, title, answer, question in rows:
+            submitted = _aware(attempt.submitted_at).astimezone(zone)
+            if not first <= submitted.date() <= last:
+                continue
+            if attempt.id not in attempts:
+                attempts[attempt.id] = {"attempt_id": attempt.id, "exam_id": attempt.exam_id, "title": title}
+                seconds += active_seconds(attempt, attempt.submitted_at)
+            if answer is None or question is None:
+                continue
+            feedback = _decode_json(answer.feedback_json, {})
+            if not isinstance(feedback, dict):
+                feedback = {}
+            answered = _has_response(_decode_json(answer.response_json, None))
+            totals.add(answer, question, feedback, answered)
+            groups = {
+                "module": f"{question.subject} / {question.module}",
+                "type": feedback.get("type", question.type),
+                "difficulty": str(question.difficulty),
+            }
+            if answered and feedback.get("gradable", answer.is_correct is not None):
+                review = feedback.get("review") or {}
+                if question.source == PAPER_ORIGINAL_SOURCE and review.get("transcript_verified"):
+                    for skill in review.get("skills", []):
+                        if skill.get("id") in approved_skills and skill.get("evidence"):
+                            groups["skill"] = skill["id"]
+                            break
+            for dimension, label in groups.items():
+                breakdown[dimension].setdefault(label, PeriodTotals()).add(answer, question, feedback, answered)
+            if (len(mistakes) < 20 and answered and answer.is_correct is False
+                    and feedback.get("gradable", answer.is_correct is not None)):
+                mistakes.append({"attempt_id": attempt.id, "exam_id": attempt.exam_id,
+                                 "question_id": question.id, "answer_id": answer.id})
+        periods.append({
+            "start": first.isoformat(), "end": last.isoformat(),
+            "attempts": len(attempts), "active_seconds": round(seconds, 2),
+            **totals.summary(),
+            "breakdown": {
+                key: {label: bucket.summary() for label, bucket in value.items()}
+                for key, value in breakdown.items()
+            },
+            "attempt_evidence": list(attempts.values())[:20], "mistake_evidence": mistakes,
+        })
+    return {"timezone": zone.key, "current": periods[0], "previous": periods[1]}

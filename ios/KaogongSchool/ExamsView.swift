@@ -1180,7 +1180,7 @@ private struct ExamPlayerView: View {
                 pages: question.sourcePages, materialId: question.materialId
             )
             .id(question.id)
-            Text(question.stem)
+            MathText(content: question.stem)
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
             if question.useOriginalPdf == true, let source = attempt?.exam.sourcePdf,
@@ -1253,7 +1253,7 @@ private struct ExamPlayerView: View {
                             .foregroundStyle(selected ? Theme.onAccent : Theme.ink)
                             .background(selected ? Theme.accent : Theme.line.opacity(0.5), in: Circle())
                         if !compact {
-                            Text(option.text)
+                            MathText(content: option.text).allowsHitTesting(false)
                                 .font(.subheadline)
                                 .multilineTextAlignment(.leading)
                         }
@@ -1943,7 +1943,7 @@ struct ReportView: View {
                 text: feedback.contextText, warning: feedback.contextReview,
                 pages: feedback.sourcePages, materialId: feedback.materialId
             )
-            Text(feedback.stem)
+            MathText(content: review?.sourceStem ?? feedback.stem)
                 .font(.subheadline)
                 .fixedSize(horizontal: false, vertical: true)
             if let path = feedback.imageURL,
@@ -1995,7 +1995,7 @@ struct ReportView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                 }
             } else {
-                ForEach(feedback.options) { option in
+                ForEach(review?.sourceOptions ?? feedback.options) { option in
                     let isCorrectOption = correctKeys.contains(option.key)
                     let isUserOption = userKeys.contains(option.key)
                     HStack(alignment: .top, spacing: 8) {
@@ -2014,7 +2014,7 @@ struct ReportView: View {
                                     : isUserOption ? .white : Theme.ink
                             )
                             .clipShape(Circle())
-                        Text(option.text)
+                        MathText(content: option.text).allowsHitTesting(false)
                             .font(.subheadline)
                         Spacer()
                     }
@@ -2075,7 +2075,7 @@ struct ReportView: View {
                                     .foregroundStyle(Theme.muted)
                             }
                             if !skill.steps.isEmpty {
-                                Text("步骤：\(skill.steps.prefix(2).joined(separator: " → "))")
+                                MathText(content: "步骤：\(skill.steps.prefix(2).joined(separator: " → "))")
                                     .font(.caption2)
                                     .foregroundStyle(Theme.muted)
                             }
@@ -2099,7 +2099,7 @@ struct ReportView: View {
                         .foregroundStyle(Theme.accent)
                     ForEach(variants) { variant in
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(variant.stem)
+                            MathText(content: variant.stem)
                                 .font(.caption)
                             if let answer = variant.answer {
                                 Text("答案：\(answer)")
@@ -2130,11 +2130,11 @@ struct ReportView: View {
                 if let note = review.choiceNote, !note.isEmpty {
                     MarkdownText(content: note)
                 }
-                if original && review.skills == nil {
+                if original {
                     if let message = reviewErrors[questionId] ?? review.skillMessage {
                         Text(message).foregroundStyle(Theme.muted)
                     }
-                    Button("补识别技能") { Task { await loadReview(questionId, start: true) } }
+                    Button("重新读取原题") { Task { await loadReview(questionId, start: true, reread: true) } }
                         .buttonStyle(.bordered)
                 }
             } else {
@@ -2145,9 +2145,25 @@ struct ReportView: View {
                     Task { await loadReview(questionId, start: true) }
                 }
                 .buttonStyle(.bordered)
+                if original && review.status != "idle" {
+                    Button("重新读取原题") { Task { await loadReview(questionId, start: true, reread: true) } }
+                        .buttonStyle(.bordered)
+                }
+            }
+            if let evidence = review.sourceEvidence, !evidence.isEmpty {
+                DisclosureGroup("原题取数与材料") {
+                    ForEach(evidence, id: \.self) { item in
+                        MathText(content: item).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            if let draft = review.draftExplanation {
+                Text("待核对的推导").font(.caption.bold())
+                MarkdownText(content: draft)
             }
             if let path = review.sourceURL, let url = APIClient.shared.frameURL(path) {
-                DisclosureGroup("查看原 PDF 第 \(review.sourcePage ?? 0) 页") {
+                let label = review.sourcePageVerified == true || review.status == "ready" ? "查看原题" : "查看候选页"
+                DisclosureGroup("\(label) · PDF 第 \(review.sourcePage ?? 0) 页") {
                     AsyncImage(url: url) { phase in
                         if let image = phase.image {
                             image.resizable().scaledToFit()
@@ -2159,6 +2175,11 @@ struct ReportView: View {
                     }
                 }
             }
+            ForEach(review.materialPages ?? []) { material in
+                if let url = APIClient.shared.frameURL(material.url) {
+                    Link("查看作答材料 · PDF 第 \(material.page) 页", destination: url)
+                }
+            }
             if let path = review.sourcePdfURL, let url = APIClient.shared.frameURL(path) {
                 Link("打开原卷 PDF", destination: url)
             }
@@ -2166,13 +2187,13 @@ struct ReportView: View {
         .font(.caption)
     }
 
-    private func loadReview(_ questionId: String, start: Bool) async {
+    private func loadReview(_ questionId: String, start: Bool, reread: Bool = false) async {
         guard reviewing.insert(questionId).inserted else { return }
         defer { reviewing.remove(questionId) }
         reviewErrors[questionId] = nil
         do {
             var review = try await APIClient.shared.questionReview(
-                attemptId: attemptId, questionId: questionId, start: start
+                attemptId: attemptId, questionId: questionId, start: start, reread: reread
             )
             for _ in 0..<120 {
                 reviews[questionId] = review

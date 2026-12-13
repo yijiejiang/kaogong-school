@@ -1,5 +1,6 @@
 "use client";
 
+import { MathText } from "@/components/Markdown";
 import {
   ArrowLeft,
   BookOpenCheck,
@@ -760,7 +761,7 @@ function SkillDrawer({
           <div className="mt-5 space-y-4 text-xs leading-6 text-[#5f5a4d]">
             {!editing && skill.summary && (
               <p className="rounded-xl bg-white/80 px-3 py-2.5">
-                {skill.summary}
+                <MathText>{skill.summary}</MathText>
               </p>
             )}
 
@@ -878,7 +879,7 @@ function DrawerSection({
         )}
       >
         {items.map((item, index) => (
-          <li key={`${title}-${index}`}>{item}</li>
+          <li key={`${title}-${index}`}><MathText>{item}</MathText></li>
         ))}
       </List>
     </div>

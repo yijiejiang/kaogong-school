@@ -3,6 +3,7 @@ import logging
 import re
 import uuid
 from collections.abc import AsyncGenerator
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -11,6 +12,7 @@ from google.genai import types
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
+from app.agents.assistant import create_study_assistant
 from app.agents.factory import create_root_agent
 from app.config import get_settings
 from app.db.models import ChatSessionFlag
@@ -41,6 +43,8 @@ class ChatRequest(BaseModel):
     attempt_id: str | None = None
     # 续接上一位老师：跳过辅导员分诊，直接由这位老师回答
     continue_with: str | None = None
+    assistant_mode: Literal["legacy", "default"] = "default"
+    request_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
 class SessionFlagUpdate(BaseModel):
@@ -438,12 +442,18 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
         await _ensure_session(
             session_service, user_id, session_id, req.message, req.attempt_id or ""
         )
-        root_agent = create_root_agent(
-            llm,
-            attempt_id=req.attempt_id or "",
-            continue_with=req.continue_with or "",
-            session_hint=session_id,
-        )
+        if cfg.single_assistant and not req.continue_with and req.assistant_mode != "legacy":
+            root_agent = create_study_assistant(
+                llm, attempt_id=req.attempt_id or "", session_id=session_id,
+                write_key=(req.request_id or uuid.uuid4().hex) if cfg.assistant_exam_writes else "",
+            )
+        else:
+            root_agent = create_root_agent(
+                llm,
+                attempt_id=req.attempt_id or "",
+                continue_with=req.continue_with or "",
+                session_hint=session_id,
+            )
         runner = RootFirstRunner(
             agent=root_agent, app_name=APP_NAME, session_service=session_service
         )

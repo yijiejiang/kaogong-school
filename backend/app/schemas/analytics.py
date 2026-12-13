@@ -116,6 +116,8 @@ class WeeklyReportOut(BaseModel):
     attempts: int = 0
     questions: int = 0
     accuracy: float = 0.0
+    objective_accuracy: float | None = None
+    score_rate: float | None = None
     study_minutes: int = 0
     wrong_count: int = 0
     plan_done: int = 0

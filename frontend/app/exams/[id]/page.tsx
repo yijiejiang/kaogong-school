@@ -1,5 +1,6 @@
 "use client";
 
+import { MathText } from "@/components/Markdown";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -360,9 +361,9 @@ export default function ExamPage() {
               )}
 
               {!exam.source_pdf?.pdf_url && <QuestionContext key={currentQuestion.id} question={currentQuestion} />}
-              <h1 className="mt-5 whitespace-pre-wrap text-base font-medium leading-7 text-ink">
-                {currentQuestion.stem}
-              </h1>
+              <div role="heading" aria-level={1} className="mt-5 whitespace-pre-wrap text-base font-medium leading-7 text-ink">
+                <MathText>{currentQuestion.stem}</MathText>
+              </div>
 
               <div className="mt-6">
                 {currentQuestion.type === "short" ? (
@@ -426,7 +427,7 @@ export default function ExamPage() {
                           >
                             {option.key}
                           </span>
-                          <span className="leading-6">{option.text}</span>
+                          <MathText className="leading-6">{option.text}</MathText>
                         </button>
                       );
                     })}

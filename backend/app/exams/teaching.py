@@ -18,7 +18,7 @@ import litellm
 
 from app.config import get_settings
 from app.schemas.settings import LlmSettings
-from app.services.llm import normalize_model, role_model_config
+from app.services.llm import MATH_FORMAT, normalize_model, role_model_config
 from app.services.opencode import extra_headers
 
 logger = logging.getLogger(__name__)
@@ -63,18 +63,20 @@ def _answer_text(question) -> str:
     return str(data.get("value") or data.get("reference") or "").strip()
 
 
-def _skill_block(skills: list[dict]) -> str:
+def skill_guidance(skills: list[dict], *, numbered: bool = False) -> str:
     if not skills:
         return "（这道题没有匹配到技能，按你的教学经验讲）"
     parts = []
-    for skill in skills[:2]:
+    for number, skill in enumerate(skills[:3 if numbered else 2], start=1):
         steps = "\n".join(f"  - {s}" for s in (skill.get("steps") or [])[:6])
         pitfalls = "、".join((skill.get("pitfalls") or [])[:4])
         signals = "、".join((skill.get("signals") or [])[:4])
+        label = f"{number}. " if numbered else ""
+        method = steps or (str(skill.get("summary") or "")[:240] if numbered else "") or "  未提供"
         parts.append(
-            f"技能：{skill.get('name')}\n"
+            f"{label}技能：{skill.get('name')}\n"
             f"  适用信号：{signals or '未提供'}\n"
-            f"  标准步骤：\n{steps or '  未提供'}\n"
+            f"  标准步骤：\n{method}\n"
             f"  常见陷阱：{pitfalls or '未提供'}"
         )
     return "\n\n".join(parts)
@@ -96,7 +98,7 @@ def _build_prompt(
         f"【选项】\n{options or '（本题无选项）'}\n\n"
         f"【正确答案】{correct_answer or '未标注'}\n"
         f"【学生作答】{student_answer or '未作答'}\n\n"
-        f"【这道题对应的技能】\n{_skill_block(skills)}\n\n"
+        f"【这道题对应的技能】\n{skill_guidance(skills)}\n\n"
         "只返回 JSON，不要 Markdown：\n"
         '{"explanation":"...","skill_usage":"...","variants":['
         '{"stem":"...","answer":"...","explanation":"..."}]}\n\n'
@@ -108,6 +110,7 @@ def _build_prompt(
         "3. variants：出 2 道变式题，每题 stem 和 explanation 各 60 字以内。"
         "必须换掉关键条件或换个问法，不能只改数字。\n"
         "4. 全部用中文，不要编造题干里没有的数据。\n"
+        f"5. {MATH_FORMAT}公式中的反斜杠按 JSON 字符串规则转义。\n"
         "请直接输出 JSON。"
     )
 

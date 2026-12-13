@@ -1,5 +1,6 @@
 "use client";
 
+import { Markdown, MathText } from "@/components/Markdown";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -385,10 +386,10 @@ function FeedbackCard({
     };
   }, [attemptId, feedback.question_id, review]);
 
-  async function startReview() {
+  async function startReview(reread = false) {
     setStarting(true);
     try {
-      setReview(await fetchQuestionReview(attemptId, feedback.question_id, true));
+      setReview(await fetchQuestionReview(attemptId, feedback.question_id, true, reread));
     } catch (error) {
       setReview(reviewFailure(error));
     } finally {
@@ -443,9 +444,9 @@ function FeedbackCard({
       />
       <QuestionContext question={feedback} />
 
-      <p className="mt-3 whitespace-pre-wrap text-sm leading-7 text-ink">
-        {feedback.stem}
-      </p>
+      <MathText className="mt-3 whitespace-pre-wrap text-sm leading-7 text-ink">
+        {review?.source_stem ?? feedback.stem}
+      </MathText>
 
       {isShort ? (
         <div className="mt-4 grid gap-3 sm:grid-cols-2">
@@ -462,7 +463,7 @@ function FeedbackCard({
         </div>
       ) : (
         <div className="mt-4 space-y-2">
-          {feedback.options.map((option) => {
+          {(review?.source_options ?? feedback.options).map((option) => {
             const isCorrectOption = correctKeys.includes(option.key);
             const isUserOption = userKeys.includes(option.key);
             return (
@@ -480,7 +481,7 @@ function FeedbackCard({
                 <span className="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white/70 text-[10px] font-semibold">
                   {option.key}
                 </span>
-                <span className="leading-6">{option.text}</span>
+                <MathText className="leading-6">{option.text}</MathText>
                 {isCorrectOption && (
                   <span className="ml-auto shrink-0 text-[10px] font-medium">
                     正确答案
@@ -507,7 +508,7 @@ function FeedbackCard({
             <BookOpen className="h-3.5 w-3.5" />
             解析：
           </span>
-          {feedback.explanation}
+          <Markdown>{feedback.explanation}</Markdown>
         </div>
       )}
 
@@ -518,14 +519,14 @@ function FeedbackCard({
           ) : review.status === "ready" ? (
             <>
               <h3 className="font-semibold">错题解析</h3>
-              <p className="whitespace-pre-wrap">{review.explanation}</p>
-              {review.choice_note && <p className="whitespace-pre-wrap">{review.choice_note}</p>}
-              {feedback.use_original_pdf && review.skills === undefined && (
+              <Markdown className="math-content">{review.explanation ?? ""}</Markdown>
+              {review.choice_note && <Markdown className="math-content">{review.choice_note}</Markdown>}
+              {feedback.use_original_pdf && (
                 <>
                   {review.skill_message && <p className="text-muted">{review.skill_message}</p>}
-                  <button type="button" onClick={startReview}
+                  <button type="button" onClick={() => void startReview(true)}
                     className="rounded-lg border border-line bg-paper px-3 py-1.5 font-medium text-ink">
-                    补识别技能
+                    重新读取原题
                   </button>
                 </>
               )}
@@ -535,18 +536,44 @@ function FeedbackCard({
               {review.message && <p className="text-muted">{review.message}</p>}
               <button
                 type="button"
-                onClick={startReview}
+                onClick={() => void startReview()}
                 className="rounded-lg border border-line bg-paper px-3 py-1.5 font-medium text-ink"
               >
                 {review.status === "idle" ? "生成错题解析" : "重试解析"}
               </button>
+              {feedback.use_original_pdf && review.status !== "idle" && (
+                <button type="button" className="ml-2 underline" onClick={() => void startReview(true)}>
+                  重新读取原题
+                </button>
+              )}
             </>
+          )}
+          {Boolean(review.source_evidence?.length) && (
+            <details open={review.status === "needs_review" || Boolean(review.draft_explanation)}>
+              <summary className="cursor-pointer font-medium">原题取数与材料</summary>
+              <ul className="mt-1 list-disc space-y-1 pl-5 text-muted">
+                {review.source_evidence?.map((item, index) => (
+                  <li key={index}><MathText className="whitespace-pre-wrap">{item}</MathText></li>
+                ))}
+              </ul>
+            </details>
+          )}
+          {review.draft_explanation && (
+            <div>
+              <h3 className="font-medium">待核对的推导</h3>
+              <Markdown className="math-content">{review.draft_explanation}</Markdown>
+            </div>
           )}
           {review.source_url && (
             <a href={`${API_BASE}${review.source_url}`} target="_blank" rel="noreferrer" className="block text-muted underline">
-              查看原 PDF 第 {review.source_page} 页
+              {review.source_page_verified || review.status === "ready" ? "查看原题" : "查看候选页"} · PDF 第 {review.source_page} 页
             </a>
           )}
+          {review.material_pages?.map(({ page, url }) => (
+            <a key={page} href={`${API_BASE}${url}`} target="_blank" rel="noreferrer" className="block text-muted underline">
+              查看作答材料 · PDF 第 {page} 页
+            </a>
+          ))}
           {review.source_pdf_url && (
             <a href={`${API_BASE}${review.source_pdf_url}`} target="_blank" rel="noreferrer" className="block text-muted underline">
               打开原卷 PDF
@@ -658,9 +685,9 @@ function SkillInsight({ skills }: { skills: FeedbackSkill[] }) {
         {skills.map((skill) => (
           <div key={skill.id} className="rounded-lg bg-white/70 px-2.5 py-2">
             <div className="font-medium text-ink">{skill.name}</div>
-            {skill.evidence && <div className="mt-0.5">本题依据：{skill.evidence}</div>}
+            {skill.evidence && <MathText className="mt-0.5">{`本题依据：${skill.evidence}`}</MathText>}
             {skill.summary && (
-              <div className="mt-0.5 text-[#4a5561]">{skill.summary}</div>
+              <MathText className="mt-0.5 text-[#4a5561]">{skill.summary}</MathText>
             )}
             {skill.exam_patterns.length > 0 && (
               <div className="mt-0.5">怎么考：{skill.exam_patterns.join("；")}</div>
@@ -672,7 +699,7 @@ function SkillInsight({ skills }: { skills: FeedbackSkill[] }) {
             )}
             {skill.steps.length > 0 && (
               <div className="mt-0.5">
-                步骤：{skill.steps.join(" → ")}
+                <MathText>{`步骤：${skill.steps.join(" → ")}`}</MathText>
               </div>
             )}
             {!skill.summary &&
@@ -702,9 +729,7 @@ function SkillUsage({ text }: { text: string }) {
       <div className="text-[11px] font-semibold text-[#3f5f7a]">
         这道题怎么用这个技能
       </div>
-      <p className="mt-1.5 whitespace-pre-wrap text-xs leading-6 text-[#4a5561]">
-        {text}
-      </p>
+      <MathText className="mt-1.5 whitespace-pre-wrap text-xs leading-6 text-[#4a5561]">{text}</MathText>
     </div>
   );
 }
@@ -720,10 +745,10 @@ function Variants({ variants }: { variants: FeedbackVariant[] }) {
         {variants.map((variant, index) => (
           <div key={`${variant.stem}-${index}`} className="text-[11px] leading-5">
             <div className="font-medium text-ink">
-              {index + 1}. {variant.stem}
+              <MathText>{`${index + 1}. ${variant.stem}`}</MathText>
             </div>
-            <div className="text-[#8a6a24]">答案：{variant.answer}</div>
-            <div className="text-muted">{variant.explanation}</div>
+            <MathText className="text-[#8a6a24]">{`答案：${variant.answer}`}</MathText>
+            <MathText className="text-muted">{variant.explanation}</MathText>
           </div>
         ))}
       </div>

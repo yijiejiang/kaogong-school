@@ -89,6 +89,30 @@ def match_skills(
     )
 
 
+def match_teaching_skills(text: str, candidates: list[dict], limit: int = 3) -> list[dict]:
+    scored = []
+    for skill in candidates:
+        if not (skill.get("steps") or skill.get("summary")):
+            continue
+        name = skill["name"]
+        tokens = {name, re.sub(r"(?:计算与比较|计算|比较|判断)$", "", name)}
+        for signal in skill.get("signals") or []:
+            tokens.update(re.split(r'["+、，；]+', signal))
+        score = 0
+        for token in tokens:
+            token = token.strip()
+            if len(token) < 2:
+                continue
+            if token in text:
+                score += 2 * len(token)
+            elif (partial := _partial_score(token, text)) >= 4:
+                score += partial
+        if score:
+            scored.append((score, skill))
+    scored.sort(key=lambda item: (item[0], bool(item[1].get("steps"))), reverse=True)
+    return [skill for _, skill in scored[:limit]]
+
+
 def _match_across(
     text: str,
     index: dict[str, list[dict]],
