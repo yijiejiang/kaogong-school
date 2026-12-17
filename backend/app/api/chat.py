@@ -452,40 +452,96 @@ async def _stream_harness(
         if not endpoint.ready:
             raise HarnessReportError("请先在设置的模型接入中配置 DeepSeek API Key。")
         settings = get_settings()
+        queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
+
         async def answer_with_context() -> HarnessReply:
-            previous = next((item["content"] for item in reversed(history) if item["role"] == "user"), "")
-            async with SessionLocal() as db:
-                context = await build_harness_context(
-                    db, user_id=user_id, message=req.message, previous_user_message=previous,
-                    page=req.page, material_id=req.material_id, exam_id=req.exam_id,
-                    attempt_id=req.attempt_id or (
-                        session.state.get("active_attempt_id", "") if not req.page else ""
-                    ),
+            try:
+                previous = next((item["content"] for item in reversed(history) if item["role"] == "user"), "")
+                async with SessionLocal() as db:
+                    context = await build_harness_context(
+                        db, user_id=user_id, message=req.message, previous_user_message=previous,
+                        page=req.page, material_id=req.material_id, exam_id=req.exam_id,
+                        attempt_id=req.attempt_id or (
+                            session.state.get("active_attempt_id", "") if not req.page else ""
+                        ),
+                    )
+
+                def on_event(event: dict) -> None:
+                    queue.put_nowait(("event", event))
+
+                reply = await run_harness_chat(
+                    req.message, history[-8:], context=context, python=settings.study_report_dsh_python,
+                    model=settings.study_report_dsh_model,
+                    api_key=endpoint.api_key, api_base=endpoint.api_base,
+                    user_id=user_id,
+                    selection={
+                        "page": req.page, "material_id": req.material_id,
+                        "exam_id": req.exam_id, "attempt_id": req.attempt_id or "",
+                    },
+                    on_event=on_event,
                 )
-            reply = await run_harness_chat(
-                req.message, history[-8:], context=context, python=settings.study_report_dsh_python,
-                model=settings.study_report_dsh_model,
-                api_key=endpoint.api_key, api_base=endpoint.api_base,
-                user_id=user_id,
-                selection={
-                    "page": req.page, "material_id": req.material_id,
-                    "exam_id": req.exam_id, "attempt_id": req.attempt_id or "",
-                },
-            )
-            if isinstance(reply, str):
-                return HarnessReply(text=reply)
-            return reply
+                if isinstance(reply, str):
+                    reply = HarnessReply(text=reply)
+                queue.put_nowait(("done", reply))
+                return reply
+            except Exception:
+                queue.put_nowait(("error", None))
+                raise
 
         task = asyncio.create_task(answer_with_context())
-        while not task.done():
-            done, _ = await asyncio.wait({task}, timeout=10)
-            if not done:
-                yield ": keep-alive\n\n"
-        reply = await task
+        streamed_calls: set[str] = set()
+        reply: HarnessReply | None = None
+        getter = asyncio.create_task(queue.get())
+        try:
+            while True:
+                done, _ = await asyncio.wait({getter}, timeout=10)
+                if not done:
+                    yield ": keep-alive\n\n"
+                    continue
+                kind, payload = getter.result()
+                getter = asyncio.create_task(queue.get())
+                if kind == "event":
+                    event = payload if isinstance(payload, dict) else {}
+                    event_type = str(event.get("type") or "")
+                    if event_type == "reasoning":
+                        text = str(event.get("text") or "")
+                        if text.strip():
+                            yield _sse({"type": "reasoning", "text": text})
+                    elif event_type == "tool_call":
+                        call_id = str(event.get("call_id") or "")
+                        streamed_calls.add(call_id)
+                        yield _sse({
+                            "type": "tool_call",
+                            "name": str(event.get("name") or "tool"),
+                            "call_id": call_id,
+                            "detail": str(event.get("detail") or ""),
+                        })
+                    elif event_type == "tool_result":
+                        call_id = str(event.get("call_id") or "")
+                        streamed_calls.add(call_id)
+                        yield _sse({
+                            "type": "tool_result",
+                            "name": str(event.get("name") or "tool"),
+                            "call_id": call_id,
+                            "status": str(event.get("status") or "done"),
+                            "summary": str(event.get("summary") or ""),
+                        })
+                    continue
+                if kind == "done":
+                    reply = payload if isinstance(payload, HarnessReply) else None
+                    break
+                break
+        finally:
+            getter.cancel()
+            await asyncio.gather(getter, return_exceptions=True)
+        if reply is None:
+            reply = await task
         answer = reply.text
         for tool in reply.tools:
             name = str(tool.get("name") or "tool")
             call_id = str(tool.get("call_id") or "")
+            if call_id and call_id in streamed_calls:
+                continue
             yield _sse({
                 "type": "tool_call", "name": name, "call_id": call_id,
                 "detail": str(tool.get("detail") or ""),

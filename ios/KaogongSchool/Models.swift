@@ -195,6 +195,7 @@ struct TraceStep: Identifiable, Equatable {
     enum Kind: String {
         case transfer
         case tool
+        case thinking
     }
 
     enum Status: String {

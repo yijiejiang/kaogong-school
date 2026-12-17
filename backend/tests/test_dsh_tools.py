@@ -197,7 +197,10 @@ def test_dsh_mcp_server_protocol_lists_business_tools() -> None:
     names = {tool["name"] for tool in responses[2]["result"]["tools"]}
     assert {
         "list_materials", "get_material_overview", "read_answer_book_for_set",
-        "save_paper_set_answers",
+        "save_paper_set_answers", "list_review_questions", "get_question_detail",
+        "lookup_question_answers", "review_question", "review_questions_batch",
+        "repair_question_context", "save_question_context", "recrop_question",
+        "inspect_question_image", "reverify_paper_set",
     } <= names
     assert responses[3]["result"]["isError"] is False
     payload = json.loads(responses[3]["result"]["content"][0]["text"])
@@ -236,3 +239,381 @@ def test_harness_tool_activity_ignores_resource_tools() -> None:
     activity = _tool_activity(events)
     assert [(item["name"], item["status"]) for item in activity] == [("list_materials", "done")]
     assert activity[0]["summary"] == "{\"materials\": []}"
+
+
+async def _cleanup_question_fixture(
+    material_ids: list[str], set_ids: list[str], question_ids: list[str]
+) -> None:
+    from sqlalchemy import delete
+
+    from app.db.models import Material, PaperSet, Question, QuestionContext
+    from app.db.session import SessionLocal
+
+    async with SessionLocal() as db:
+        for question_id in question_ids:
+            await db.execute(delete(Question).where(Question.id == question_id))
+        for set_id in set_ids:
+            await db.execute(delete(PaperSet).where(PaperSet.id == set_id))
+        for material_id in material_ids:
+            await db.execute(
+                delete(QuestionContext).where(QuestionContext.material_id == material_id)
+            )
+            await db.execute(delete(Material).where(Material.id == material_id))
+        await db.commit()
+
+
+def _options_json() -> str:
+    return json.dumps(
+        [{"key": key, "text": f"选项{key}"} for key in "ABCD"], ensure_ascii=False
+    )
+
+
+async def test_dsh_question_review_tools_lookup_batch_and_dry_run() -> None:
+    from app.db.models import Material, PaperSet, Question
+    from app.db.session import SessionLocal
+    from app.services import dsh_tools
+
+    material_id = "dsh-qr-material"
+    set_id = "dsh-qr-set"
+    first_id = "dsh-qr-question-1"
+    second_id = "dsh-qr-question-2"
+    with TestClient(app):
+        pass
+    await _cleanup_question_fixture(
+        [material_id], [set_id], [first_id, second_id]
+    )
+    async with SessionLocal() as db:
+        db.add(Material(
+            id=material_id, title="答案表测试题本", status="ready",
+            doc_kind="paper_book", pdf_page_count=10,
+            answer_status="parsed", answer_section_count=1,
+            answer_map_json=json.dumps(
+                {"练习题 01 套": {"1": "D"}}, ensure_ascii=False
+            ),
+        ))
+        await db.flush()
+        db.add(PaperSet(
+            id=set_id, material_id=material_id, title="练习题 01 套",
+            start_page=1, end_page=2, expected_count=1, status="detected",
+        ))
+        db.add_all([
+            Question(
+                id=first_id, type="single", subject="行测", module="数量关系",
+                stem="甲和乙同时出发，问甲的速度是多少？", options_json=_options_json(),
+                answer_json="{}", source="vision", quality_status="needs_review",
+                material_id=material_id, source_page=1, question_no=1,
+                image_path="questions/first.jpg",
+                crop_bbox_json="[0.1,0.1,0.9,0.5]",
+            ),
+            Question(
+                id=second_id, type="single", subject="行测", module="数量关系",
+                stem="乙和丙同时出发，问乙的速度是多少？", options_json=_options_json(),
+                answer_json="{}", source="vision", quality_status="needs_review",
+                material_id=material_id, source_page=1, question_no=2,
+                image_path="", crop_bbox_json="",
+            ),
+        ])
+        await db.commit()
+    try:
+        async with SessionLocal() as db:
+            listing = await dsh_tools.list_review_questions(
+                db, material_id=material_id, reason="答案缺失"
+            )
+            assert listing["total_pending"] == 2
+            assert listing["total_matched"] == 2
+            assert listing["reason_counts"]["答案缺失"] == 2
+            assert {item["question_id"] for item in listing["items"]} == {
+                first_id, second_id,
+            }
+            looked = await dsh_tools.lookup_question_answers(db, [first_id])
+            assert looked["found_count"] == 1
+            assert looked["results"][0]["answer"] == "D"
+            assert looked["results"][0]["set_title"] == "练习题 01 套"
+
+            dry = await dsh_tools.review_questions_batch(
+                db, [{"question_id": first_id, "answer": "D"}], dry_run=True,
+            )
+            assert dry["dry_run"] is True
+            assert dry["succeeded"] == 1
+            assert dry["results"][0]["quality_status"] == "approved"
+        async with SessionLocal() as db:
+            unchanged = await db.get(Question, first_id)
+            assert unchanged is not None
+            assert unchanged.quality_status == "needs_review"
+            assert unchanged.answer_json == "{}"
+
+            real = await dsh_tools.review_questions_batch(db, [
+                {"question_id": first_id, "answer": "D"},
+                {"question_id": second_id, "answer": "D"},
+            ])
+            assert real["succeeded"] == 1
+            assert real["failed"] == 1
+            assert real["results"][1]["ok"] is False
+            assert "原图" in real["results"][1]["error"]
+        async with SessionLocal() as db:
+            approved = await db.get(Question, first_id)
+            assert approved is not None
+            assert approved.quality_status == "approved"
+            assert json.loads(approved.answer_json) == {"value": "D"}
+            assert approved.context_review == ""
+            failed = await db.get(Question, second_id)
+            assert failed is not None
+            assert failed.quality_status == "needs_review"
+            assert failed.answer_json == "{}"
+            detail = await dsh_tools.get_question_detail(db, first_id)
+            assert detail["quality_status"] == "approved"
+            assert detail["answer"] == "D"
+    finally:
+        await _cleanup_question_fixture(
+            [material_id], [set_id], [first_id, second_id]
+        )
+
+
+async def test_dsh_recrop_question_uses_normalized_bbox_and_unlocks_approval(
+    tmp_path, monkeypatch,
+) -> None:
+    from app.db.models import Material, Question
+    from app.db.session import SessionLocal
+    from app.services import dsh_tools, question_review
+
+    material_id = "dsh-qr-recrop-material"
+    question_id = "dsh-qr-recrop-question"
+    with TestClient(app):
+        pass
+    await _cleanup_question_fixture([material_id], [], [question_id])
+    async with SessionLocal() as db:
+        db.add(Material(
+            id=material_id, title="重裁测试资料", status="ready", pdf_page_count=10,
+        ))
+        await db.flush()
+        db.add(Question(
+            id=question_id, type="single", subject="行测", module="数量关系",
+            stem="有 3 男 4 女，选派 2 男 2 女，共有多少种选法？",
+            options_json=_options_json(), answer_json="{}",
+            source="vision", quality_status="needs_review",
+            material_id=material_id, source_page=2, question_no=3,
+            image_path="", crop_bbox_json="",
+        ))
+        await db.commit()
+
+    async def fake_page_image(_db, _row):
+        page = tmp_path / "page.png"
+        page.write_bytes(b"page")
+        return page
+
+    def fake_crop(_page, target, bbox):
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(json.dumps(bbox).encode())
+        return True
+
+    async def fake_locate(_db, _row, _page):
+        return question_review._normalize_bbox([76, 102, 918, 191])
+
+    monkeypatch.setattr(question_review, "ensure_question_page_image", fake_page_image)
+    monkeypatch.setattr(question_review, "crop_question", fake_crop)
+    monkeypatch.setattr(question_review, "_locate_bbox_with_vision", fake_locate)
+    monkeypatch.setattr(question_review, "UPLOAD_DIR", tmp_path)
+
+    assert question_review._normalize_bbox([0.1, 0.2, 0.9, 0.5]) == [
+        0.1, 0.2, 0.9, 0.5,
+    ]
+    assert question_review._normalize_bbox([76, 102, 918, 191]) == [
+        0.076, 0.102, 0.918, 0.191,
+    ]
+    assert question_review._normalize_bbox([0.1, 0.2, 0.1, 0.2]) is None
+
+    try:
+        async with SessionLocal() as db:
+            detail = await dsh_tools.recrop_question(db, question_id)
+            assert detail["crop_bbox"] == [0.076, 0.102, 0.918, 0.191]
+            assert detail["has_image"] is True
+            reviewed = await dsh_tools.review_question(
+                db, question_id, answer="C"
+            )
+            assert reviewed["quality_status"] == "approved"
+            assert reviewed["answer"] == "C"
+    finally:
+        await _cleanup_question_fixture([material_id], [], [question_id])
+
+
+async def test_dsh_save_question_context_resolves_shared_material_reason() -> None:
+    from app.db.models import Material, Question
+    from app.db.session import SessionLocal
+    from app.services import dsh_tools
+
+    material_id = "dsh-qr-context-material"
+    question_id = "dsh-qr-context-question"
+    with TestClient(app):
+        pass
+    await _cleanup_question_fixture([material_id], [], [question_id])
+    async with SessionLocal() as db:
+        db.add(Material(
+            id=material_id, title="材料题测试资料", status="ready", pdf_page_count=10,
+        ))
+        await db.flush()
+        db.add(Question(
+            id=question_id, type="single", subject="行测", module="资料分析",
+            stem="根据上述材料，下列说法正确的是：",
+            options_json=_options_json(), answer_json=json.dumps({"value": "A"}),
+            source="material", quality_status="needs_review",
+            material_id=material_id, source_page=3, question_no=1,
+        ))
+        await db.commit()
+    try:
+        async with SessionLocal() as db:
+            before = await dsh_tools.get_question_detail(db, question_id)
+            assert before["review_reason"] == "缺少题目引用的共用材料"
+            saved = await dsh_tools.save_question_context(
+                db, question_id, "2024年某市完成地区生产总值 1200 亿元，同比增长 5%。", [3],
+            )
+            assert saved["review_reason"] == ""
+            assert "生产总值" in saved["context_text"]
+            reviewed = await dsh_tools.review_question(db, question_id)
+            assert reviewed["quality_status"] == "approved"
+    finally:
+        await _cleanup_question_fixture([material_id], [], [question_id])
+
+
+async def test_dsh_paper_set_detail_exposes_review_items() -> None:
+    from app.db.models import Material, PaperSet
+    from app.db.session import SessionLocal
+    from app.services import dsh_tools
+
+    material_id = "dsh-qr-paper-material"
+    set_id = "dsh-qr-paper-set"
+    with TestClient(app):
+        pass
+    await _cleanup_question_fixture([material_id], [set_id], [])
+    async with SessionLocal() as db:
+        db.add(Material(id=material_id, title="套卷复核资料", status="ready"))
+        await db.flush()
+        db.add(PaperSet(
+            id=set_id, material_id=material_id, title="套题训练 2",
+            start_page=62, end_page=67, expected_count=2, question_count=2,
+            answer_count=2, answer_json=json.dumps({"1": "C", "2": "D"}),
+            status="partial",
+            raw_json=json.dumps({
+                "verification_version": 2,
+                "verified_question_ids": [],
+                "verification_errors": {"1": "裁图的印刷题号不符"},
+                "questions": [{
+                    "no": 1, "regions": [{"pdf_page": 63, "bbox": [0.1, 0.1, 0.9, 0.5]}],
+                }],
+            }, ensure_ascii=False),
+        ))
+        await db.commit()
+    try:
+        async with SessionLocal() as db:
+            detail = await dsh_tools.get_paper_set_detail(db, set_id)
+            assert detail["review_items"] == [{
+                "question_no": 1,
+                "reason": "裁图的印刷题号不符",
+                "suggested_page": 63,
+            }]
+            assert detail["verified_question_count"] == 0
+    finally:
+        await _cleanup_question_fixture([material_id], [set_id], [])
+
+
+def test_harness_stream_item_maps_reasoning_and_tool_events() -> None:
+    from app.services.deepseek_harness_runner import _harness_stream_item
+
+    calls: dict[str, str] = {}
+    reasoning = _harness_stream_item({
+        "type": "assistant/message",
+        "data": {"message": {"content": [
+            {"type": "reasoning", "text": "先看题目"},
+            {"type": "reasoning", "text": "再查答案"},
+            {"type": "tool-call", "id": "c1", "name": "mcp__kaogong__list_materials"},
+        ]}},
+    }, calls)
+    assert reasoning == {"type": "reasoning", "text": "先看题目\n\n再查答案"}
+    assert _harness_stream_item({
+        "type": "tool/call",
+        "data": {"callId": "r0", "name": "list_mcp_resources", "arguments": "{}"},
+    }, calls) is None
+    call = _harness_stream_item({
+        "type": "tool/call",
+        "data": {
+            "callId": "c1", "name": "mcp__kaogong__list_materials",
+            "arguments": "{\"query\": \"片段阅读\"}",
+        },
+    }, calls)
+    assert call == {
+        "type": "tool_call", "call_id": "c1", "name": "list_materials",
+        "detail": "{\"query\": \"片段阅读\"}",
+    }
+    result = _harness_stream_item({
+        "type": "tool/result",
+        "data": {"message": {
+            "toolCallId": "c1",
+            "content": [{"type": "text", "text": "找到 1 份资料"}],
+            "isError": False,
+        }},
+    }, calls)
+    assert result == {
+        "type": "tool_result", "call_id": "c1", "name": "list_materials",
+        "status": "done", "summary": "找到 1 份资料",
+    }
+    assert _harness_stream_item({
+        "type": "tool/result",
+        "data": {"message": {"toolCallId": "r0", "content": [], "isError": False}},
+    }, calls) is None
+
+
+def test_chat_harness_streams_reasoning_and_tool_events_live(monkeypatch) -> None:
+    from app.api import chat
+    from app.services.deepseek_harness_runner import HarnessReply
+    from app.services.deepseek_tools import DeepSeekConfig
+
+    async def run_harness(message, history, **kwargs):
+        on_event = kwargs.get("on_event")
+        if on_event is not None:
+            on_event({"type": "reasoning", "text": "先列出待复核题。"})
+            on_event({
+                "type": "tool_call", "call_id": "c1",
+                "name": "list_review_questions", "detail": "{}",
+            })
+            on_event({
+                "type": "tool_result", "call_id": "c1",
+                "name": "list_review_questions", "status": "done",
+                "summary": "2 道",
+            })
+            on_event({"type": "reasoning", "text": "再写回答案。"})
+        return HarnessReply("处理完成。", [{
+            "call_id": "c1", "name": "list_review_questions",
+            "detail": "{}", "status": "done", "summary": "2 道",
+        }])
+
+    monkeypatch.setattr(chat, "run_harness_chat", run_harness)
+    monkeypatch.setattr(
+        chat, "resolve_deepseek",
+        lambda llm: DeepSeekConfig(
+            api_base="https://deepseek.invalid", api_key="test-key",
+        ),
+    )
+    with TestClient(app) as client:
+        response = client.post("/api/chat/stream", json={
+            "message": "看看待复核题", "assistant_mode": "dsh",
+            "user_id": "pytest-harness-stream",
+        })
+    assert response.status_code == 200
+    events = [
+        json.loads(line[6:])
+        for line in response.text.splitlines()
+        if line.startswith("data: ")
+    ]
+    types = [event["type"] for event in events]
+    assert types.count("reasoning") == 2
+    assert types.index("reasoning") < types.index("tool_call")
+    assert types.index("tool_call") < types.index("tool_result")
+    assert types.index("tool_result") < types.index("message")
+    assert types.count("tool_call") == 1
+    assert types.count("tool_result") == 1
+    assert [
+        event["text"] for event in events if event["type"] == "reasoning"
+    ] == ["先列出待复核题。", "再写回答案。"]
+    assert any(
+        event.get("type") == "message" and event.get("text") == "处理完成。"
+        for event in events
+    )

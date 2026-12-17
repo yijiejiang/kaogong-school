@@ -1,6 +1,6 @@
 export type TraceStep = {
   id: string;
-  kind: "transfer" | "tool";
+  kind: "transfer" | "tool" | "thinking";
   name?: string;
   detail?: string;
   summary?: string;

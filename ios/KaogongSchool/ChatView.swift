@@ -629,6 +629,14 @@ private struct TraceCardView: View {
     let message: ChatMessage
     @State private var expanded = true
 
+    private var traceTitle: String {
+        let hasThinking = message.trace.contains { $0.kind == .thinking }
+        let hasAction = message.trace.contains { $0.kind != .thinking }
+        if hasThinking && hasAction { return "思考与执行过程" }
+        if hasThinking { return "思考过程" }
+        return "执行过程"
+    }
+
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 8) {
@@ -645,11 +653,14 @@ private struct TraceCardView: View {
                     Image(systemName: "checkmark.circle.fill")
                         .foregroundStyle(Theme.accent)
                 }
-                Text("执行过程")
+                Text(traceTitle)
                     .font(.caption2.bold())
-                Text("\(message.trace.count) 步")
-                    .font(.caption2)
-                    .foregroundStyle(Theme.muted)
+                let actionCount = message.trace.filter { $0.kind != .thinking }.count
+                if actionCount > 0 {
+                    Text("\(actionCount) 步")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
+                }
             }
         }
         .padding(10)
@@ -696,39 +707,59 @@ private struct TraceStepRow: View {
     ]
 
     var body: some View {
-        HStack(alignment: .top, spacing: 6) {
-            if step.kind == .transfer {
-                Image(systemName: "arrow.right")
-                    .foregroundStyle(Theme.muted)
-                Text("\(AppStore.agentName(step.from)) → \(AppStore.agentName(step.to))")
+        if step.kind == .thinking {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 4) {
+                    Image(systemName: "sparkles")
+                    Text("思考过程").font(.caption2.bold())
+                }
+                .foregroundStyle(Theme.muted)
+                Text(step.detail)
                     .font(.caption2)
                     .foregroundStyle(Theme.muted)
-            } else {
-                Image(
-                    systemName: Self.webTools.contains(step.name)
-                        ? "globe" : "wrench.and.screwdriver"
-                )
-                .foregroundStyle(Theme.muted)
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(Self.labels[step.name] ?? step.name)
-                            .font(.caption2.bold())
-                        if !step.detail.isEmpty {
-                            Text("· \(step.detail)")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .padding(8)
+            .background(Theme.paper)
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+        } else {
+            HStack(alignment: .top, spacing: 6) {
+                if step.kind == .transfer {
+                    Image(systemName: "arrow.right")
+                        .foregroundStyle(Theme.muted)
+                    Text("\(AppStore.agentName(step.from)) → \(AppStore.agentName(step.to))")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
+                } else {
+                    Image(
+                        systemName: Self.webTools.contains(step.name)
+                            ? "globe" : "wrench.and.screwdriver"
+                    )
+                    .foregroundStyle(Theme.muted)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 4) {
+                            Text(Self.labels[step.name] ?? step.name)
+                                .font(.caption2.bold())
+                            if !step.detail.isEmpty {
+                                Text("· \(step.detail)")
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.muted)
+                                    .lineLimit(1)
+                            }
+                        }
+                        if !step.summary.isEmpty {
+                            Text(step.summary)
                                 .font(.caption2)
                                 .foregroundStyle(Theme.muted)
-                                .lineLimit(1)
                         }
                     }
-                    if !step.summary.isEmpty {
-                        Text(step.summary)
-                            .font(.caption2)
-                            .foregroundStyle(Theme.muted)
-                    }
                 }
+                Spacer(minLength: 4)
+                statusIcon
             }
-            Spacer(minLength: 4)
-            statusIcon
         }
     }
 

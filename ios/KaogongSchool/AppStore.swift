@@ -161,6 +161,8 @@ final class AppStore: ObservableObject {
             if let ui = pendingUI.removeValue(forKey: author) {
                 messages[index].ui = ui
             }
+        case "reasoning":
+            pushReasoning(event.text ?? "")
         case "transfer":
             if let to = event.to {
                 activeAuthor = to
@@ -233,6 +235,23 @@ final class AppStore: ObservableObject {
     private func pushTrace(_ step: TraceStep) {
         let index = ensureTraceMessage()
         messages[index].trace.append(step)
+    }
+
+    private func pushReasoning(_ text: String) {
+        let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !content.isEmpty else { return }
+        let index = ensureTraceMessage()
+        if let last = messages[index].trace.indices.last,
+           messages[index].trace[last].kind == .thinking {
+            let existing = messages[index].trace[last].detail
+            messages[index].trace[last].detail = existing.isEmpty
+                ? content : existing + "\n\n" + content
+        } else {
+            var step = TraceStep(id: UUID().uuidString, kind: .thinking)
+            step.detail = content
+            step.status = .done
+            messages[index].trace.append(step)
+        }
     }
 
     private func finishTrace(

@@ -56,6 +56,7 @@ import type {
   OcrEngine,
   PdfMode,
   PaperSet,
+  SearchHit,
   SearchResponse,
 } from "@/lib/types";
 import { cn, formatRelative } from "@/lib/utils";
@@ -1961,6 +1962,7 @@ function ChunkDetailModal({
 }
 
 function SearchResults({ result }: { result: SearchResponse }) {
+  const [selected, setSelected] = useState<SearchHit | null>(null);
   return (
     <div className="mt-4 space-y-3">
       {result.cards.map((card) => (
@@ -1986,17 +1988,24 @@ function SearchResults({ result }: { result: SearchResponse }) {
         result.results.map((hit) => (
           <div
             key={hit.chunk_id}
-            className="rounded-xl border border-line bg-[#faf7f1] p-3"
+            className="rounded-xl border border-line bg-[#faf7f1] p-3 transition hover:border-[#d3c8b8]"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-muted">
-              <span className="font-medium text-ink">
-                {hit.material_title}
-              </span>
-              <span>score {hit.score.toFixed(3)}</span>
-            </div>
-            <p className="mt-1 line-clamp-4 text-[11px] leading-5 text-[#5f5a4d]">
-              {hit.content}
-            </p>
+            <button
+              type="button"
+              onClick={() => setSelected(hit)}
+              aria-label={`查看搜索结果详情：${hit.heading || hit.material_title}`}
+              className="block w-full text-left"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-muted">
+                <span className="font-medium text-ink">
+                  {hit.material_title}
+                </span>
+                <span>score {hit.score.toFixed(3)}</span>
+              </div>
+              <p className="mt-1 line-clamp-4 text-[11px] leading-5 text-[#5f5a4d]">
+                {hit.content}
+              </p>
+            </button>
             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-muted">
               {hit.page_url ? (
                 <a href={`${API_BASE}${hit.page_url}`} target="_blank" rel="noreferrer" className="underline">
@@ -2021,11 +2030,236 @@ function SearchResults({ result }: { result: SearchResponse }) {
                   {hit.knowledge_point_name}
                 </span>
               )}
-              <span>《{hit.material_title}》</span>
+              <button
+                type="button"
+                onClick={() => setSelected(hit)}
+                className="font-medium text-[#3f5f7f] underline"
+              >
+                查看详情
+              </button>
             </div>
           </div>
         ))
       )}
+      {selected && (
+        <SearchHitDetailModal hit={selected} onClose={() => setSelected(null)} />
+      )}
+    </div>
+  );
+}
+
+function SearchHitDetailModal({ hit, onClose }: { hit: SearchHit; onClose: () => void }) {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  const isVideo = hit.time_start != null || Boolean(hit.frame_url);
+  const classification = [hit.subject, hit.module].filter(Boolean).join(" · ");
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/35 p-0 sm:items-center sm:p-6"
+      role="dialog"
+      aria-modal="true"
+      aria-label="搜索结果详情"
+    >
+      <button
+        type="button"
+        aria-label="关闭"
+        onClick={onClose}
+        className="absolute inset-0 cursor-default"
+      />
+      <div className="relative z-10 max-h-[88vh] w-full max-w-3xl overflow-y-auto rounded-t-2xl border border-line bg-[#fdfbf7] p-5 shadow-2xl sm:rounded-2xl">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-[10px] text-muted">
+              {hit.page != null && (
+                <span>
+                  {isVideo ? `幻灯片 ${hit.page}` : `第 ${hit.page} 页`}
+                </span>
+              )}
+              {hit.time_start != null && (
+                <span className="rounded-full bg-[#eef5f2] px-2 py-0.5 text-[#2f5d50]">
+                  {formatVideoTime(hit.time_start)}
+                  {hit.time_end != null
+                    ? `–${formatVideoTime(hit.time_end)}`
+                    : ""}
+                </span>
+              )}
+              <span className="rounded-full bg-[#f1ece2] px-2 py-0.5">
+                {chunkTypeLabel(hit.chunk_type)}
+              </span>
+              <span>相关度 {hit.score.toFixed(3)}</span>
+            </div>
+            <h2 className="mt-2 truncate font-serif text-lg font-semibold">
+              {hit.heading || hit.material_title}
+            </h2>
+            <div className="mt-1 truncate text-[11px] text-muted">
+              {hit.heading_path || hit.material_title}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭搜索结果详情"
+            className="rounded-lg border border-line bg-white p-1.5 text-[#6b6459]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {hit.frame_url && (
+          <div className="mt-4">
+            <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8a8475]">
+              关键帧
+            </div>
+            <img
+              src={`${API_BASE}${hit.frame_url}`}
+              alt="视频关键帧"
+              className="mt-1.5 w-full rounded-xl border border-line object-cover"
+            />
+          </div>
+        )}
+
+        {hit.page_url && (
+          <div className="mt-4">
+            <div className="flex items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8a8475]">
+              <span>第 {hit.page} 页原图</span>
+              <a
+                href={`${API_BASE}${hit.page_url}`}
+                target="_blank"
+                rel="noreferrer"
+                className="normal-case tracking-normal text-[#3f5f7f] underline"
+              >
+                打开大图
+              </a>
+            </div>
+            <a
+              href={`${API_BASE}${hit.page_url}`}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-1.5 block"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={`${API_BASE}${hit.page_url}`}
+                alt={`第 ${hit.page} 页原图`}
+                loading="lazy"
+                className="max-h-[60vh] w-full rounded-xl border border-line bg-white object-contain"
+              />
+            </a>
+          </div>
+        )}
+
+        <div className="mt-4 grid gap-4 sm:grid-cols-[minmax(0,1fr)_220px]">
+          <div className="min-w-0">
+            <div className="whitespace-pre-wrap rounded-xl border border-[#ece6da] bg-white px-4 py-3 text-sm leading-7 text-[#3f3a32]">
+              <MathText>{hit.content}</MathText>
+            </div>
+
+            {hit.adjacent_pages?.length ? (
+              <div className="mt-4">
+                <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8a8475]">
+                  相邻页
+                </div>
+                <div className="mt-2 space-y-2">
+                  {hit.adjacent_pages.map((adjacent) => (
+                    <div
+                      key={adjacent.page}
+                      className="rounded-lg border border-[#ece6da] bg-white px-3 py-2"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[10px] text-muted">
+                        <span>第 {adjacent.page} 页</span>
+                        <a
+                          href={`${API_BASE}${adjacent.page_url}`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-[#3f5f7f] underline"
+                        >
+                          查看原页
+                        </a>
+                      </div>
+                      <p className="mt-1 whitespace-pre-wrap text-[11px] leading-5 text-[#5f5a4d]">
+                        <MathText>{adjacent.content}</MathText>
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            {hit.labels.length > 0 && (
+              <div className="mt-4">
+                <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#8a8475]">
+                  候选知识点
+                </div>
+                <div className="mt-2 space-y-2">
+                  {hit.labels.map((label) => (
+                    <div
+                      key={`${label.knowledge_point_id}-${label.score}`}
+                      className="rounded-lg border border-[#ece6da] bg-white px-3 py-2"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-medium text-ink">
+                          {label.knowledge_point_name || "未命名知识点"}
+                        </span>
+                        <span className="text-[10px] text-muted">
+                          {label.subject}
+                          {label.module ? ` · ${label.module}` : ""}
+                        </span>
+                        <span className="ml-auto rounded-full bg-[#e6edf5] px-2 py-0.5 text-[10px] text-[#3f5f7f]">
+                          置信度 {Math.round(label.confidence * 100)}%
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <aside className="space-y-3">
+            <div className="rounded-xl border border-[#ece6da] bg-white px-3 py-2.5 text-[11px] leading-6 text-[#5f5a4d]">
+              <div className="flex justify-between gap-2">
+                <span className="text-muted">资料</span>
+                <span className="truncate text-right">{hit.material_title}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-muted">科目 / 模块</span>
+                <span className="truncate text-right">{classification || "未分类"}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-muted">知识点</span>
+                <span className="truncate text-right">
+                  {hit.knowledge_point_name || "未归类"}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-muted">类型</span>
+                <span>{chunkTypeLabel(hit.chunk_type)}</span>
+              </div>
+              {hit.tags.length > 0 && (
+                <div className="mt-1 border-t border-[#f0ebe1] pt-1">
+                  <div className="text-muted">标签</div>
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {hit.tags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="rounded-full bg-[#f1ece2] px-2 py-0.5 text-[9px]"
+                      >
+                        {tag}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </aside>
+        </div>
+      </div>
     </div>
   );
 }

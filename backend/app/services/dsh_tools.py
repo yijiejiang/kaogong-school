@@ -12,15 +12,16 @@ import json
 import logging
 import re
 import unicodedata
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 import pymupdf
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import DATA_DIR, UPLOAD_DIR
-from app.db.models import Material, MaterialPdfPage, PaperSet
+from app.db.models import Material, MaterialPdfPage, PaperSet, Question
 from app.rag.ocr import ocr_image
 from app.services.answer_key import (
     _numbered_practice_key,
@@ -31,7 +32,25 @@ from app.services.answer_key import (
 from app.services.paper_set_answers import PaperAnswerError
 from app.services.paper_set_answers import save_paper_set_answers as store_answers
 from app.services.paper_set_pdf import original_pdf_path
-from app.services.question_identity import QuestionRevisionConflict
+from app.services.question_context import context_payload, load_question_contexts
+from app.services.question_identity import QuestionRevisionConflict, question_is_referenced
+from app.services.question_review import (
+    QuestionReviewError,
+    answer_display,
+    apply_question_update,
+    crop_question_image,
+    lookup_question_answer,
+    review_reason,
+)
+from app.services.question_review import (
+    inspect_question_image as inspect_image,
+)
+from app.services.question_review import (
+    repair_question_context as repair_context,
+)
+from app.services.question_review import (
+    save_question_context as store_question_context,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -129,10 +148,19 @@ async def _issue_summary(db: AsyncSession, material_id: str) -> dict:
         if pending:
             with_issues += 1
             total += len(pending)
+    pending_questions = await db.scalar(
+        select(func.count())
+        .select_from(Question)
+        .where(
+            Question.material_id == material_id,
+            Question.quality_status == "needs_review",
+        )
+    )
     return {
         "paper_set_count": len(sets),
         "sets_with_answer_issues": with_issues,
         "pending_answer_count": total,
+        "pending_review_questions": int(pending_questions or 0),
     }
 
 
@@ -361,8 +389,62 @@ async def get_material_overview(db: AsyncSession, material_id: str) -> dict:
         "paper_set_count": len(paper_sets),
         "sets_with_answer_issues": sets_with_issues,
         "pending_answer_total": pending_total,
+        "pending_review_questions": int(
+            await db.scalar(
+                select(func.count())
+                .select_from(Question)
+                .where(
+                    Question.material_id == material.id,
+                    Question.quality_status == "needs_review",
+                )
+            )
+            or 0
+        ),
         "paper_sets": paper_sets,
     }
+
+
+def _paper_set_review_items(row: PaperSet) -> tuple[list[dict], int]:
+    raw = _json_object(row.raw_json)
+    errors = raw.get("verification_errors")
+    if not isinstance(errors, dict):
+        errors = {}
+    questions = raw.get("questions")
+    if not isinstance(questions, list):
+        questions = []
+    items: list[dict] = []
+    seen: set[int] = set()
+    for question in questions:
+        if not isinstance(question, dict):
+            continue
+        number = question.get("no")
+        if type(number) is not int or number <= 0 or number in seen:
+            continue
+        seen.add(number)
+        reason = errors.get(str(number))
+        if not isinstance(reason, str) or not reason:
+            continue
+        regions = question.get("regions")
+        first = regions[0] if isinstance(regions, list) and regions else None
+        page = first.get("pdf_page") if isinstance(first, dict) else None
+        if type(page) is not int or not row.start_page <= page <= row.end_page:
+            page = None
+        items.append({
+            "question_no": number,
+            "reason": reason,
+            "suggested_page": page,
+        })
+    for key in errors:
+        if str(key).isdigit() and int(key) not in seen:
+            items.append({
+                "question_no": int(key),
+                "reason": "原题尚未识别或裁图未通过",
+                "suggested_page": None,
+            })
+    items.sort(key=lambda item: item["question_no"])
+    verified = raw.get("verified_question_ids")
+    verified_count = len(verified) if isinstance(verified, list) else 0
+    return items, verified_count
 
 
 async def get_paper_set_detail(db: AsyncSession, set_id: str) -> dict:
@@ -371,6 +453,7 @@ async def get_paper_set_detail(db: AsyncSession, set_id: str) -> dict:
         raise DshToolError(f"套卷不存在：{set_id}")
     material = await db.get(Material, row.material_id)
     issues = _issues(row)
+    review_items, verified_count = _paper_set_review_items(row)
     return {
         "material_id": row.material_id,
         "material_title": material.title if material else "",
@@ -388,6 +471,8 @@ async def get_paper_set_detail(db: AsyncSession, set_id: str) -> dict:
         "pending_answer_numbers": _pending_numbers(row, issues),
         "answer_issues": issues,
         "answer_evidence": _evidence_map(row),
+        "review_items": review_items,
+        "verified_question_count": verified_count,
         "has_answer_pdf": bool(material and material.answer_file_path),
         "answer_filename": material.answer_filename if material else "",
     }
@@ -622,6 +707,373 @@ async def save_answers(
     return detail
 
 
+def _json_list(raw: str) -> list:
+    try:
+        value = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    return value if isinstance(value, list) else []
+
+
+async def _question_detail(db: AsyncSession, row: Question) -> dict:
+    contexts = await load_question_contexts(db, [row])
+    context = context_payload(row, contexts)
+    material = await db.get(Material, row.material_id) if row.material_id else None
+    paper_set = await db.get(PaperSet, row.paper_set_id) if row.paper_set_id else None
+    return {
+        "question_id": row.id,
+        "type": row.type,
+        "subject": row.subject,
+        "module": row.module,
+        "knowledge_point_name": row.knowledge_point_name,
+        "stem": row.stem,
+        "options": _json_list(row.options_json),
+        "answer": answer_display(row),
+        "explanation": row.explanation,
+        "difficulty": row.difficulty,
+        "source": row.source,
+        "quality_status": row.quality_status,
+        "review_reason": review_reason(row),
+        "context_review": context["context_review"],
+        "context_text": context["context_text"],
+        "source_pages": context["source_pages"],
+        "material_id": row.material_id,
+        "material_title": material.title if material else "",
+        "paper_set_id": row.paper_set_id,
+        "paper_set_title": paper_set.title if paper_set else "",
+        "source_page": row.source_page,
+        "question_no": row.question_no,
+        "tags": _json_list(row.tags_json),
+        "crop_bbox": _json_list(row.crop_bbox_json),
+        "has_image": bool(row.image_path),
+        "has_crop_bbox": bool(row.crop_bbox_json),
+        "has_page_image": bool(
+            row.image_page_path or (row.material_id and row.source_page)
+        ),
+        "material_image_count": len(_json_list(row.material_images_json)),
+        "referenced_by_exam": await question_is_referenced(db, row.id),
+    }
+
+
+async def list_review_questions(
+    db: AsyncSession,
+    material_id: str = "",
+    module: str = "",
+    source: str = "",
+    reason: str = "",
+    limit: int = 20,
+    offset: int = 0,
+) -> dict:
+    try:
+        limit = max(1, min(int(limit or 20), 50))
+        offset = max(0, int(offset or 0))
+    except (TypeError, ValueError):
+        limit, offset = 20, 0
+    statement = select(Question).where(Question.quality_status == "needs_review")
+    if material_id:
+        statement = statement.where(Question.material_id == material_id)
+    if module:
+        statement = statement.where(Question.module == module)
+    if source:
+        statement = statement.where(Question.source == source)
+    rows = list((await db.scalars(statement)).all())
+    reason_filter = str(reason or "").strip()
+    counts: Counter[str] = Counter()
+    matched: list[tuple[Question, str]] = []
+    for row in rows:
+        why = review_reason(row) or "待核对"
+        counts[why] += 1
+        if reason_filter and reason_filter not in why:
+            continue
+        matched.append((row, why))
+    matched.sort(key=lambda item: (
+        item[0].material_id, item[0].source_page, item[0].question_no, item[0].id,
+    ))
+    selected = matched[offset:offset + limit]
+    material_ids = {row.material_id for row, _ in selected if row.material_id}
+    set_ids = {row.paper_set_id for row, _ in selected if row.paper_set_id}
+    materials = {
+        row.id: row.title
+        for row in (
+            await db.scalars(select(Material).where(Material.id.in_(material_ids)))
+        ).all()
+    } if material_ids else {}
+    paper_sets = {
+        row.id: row.title
+        for row in (
+            await db.scalars(select(PaperSet).where(PaperSet.id.in_(set_ids)))
+        ).all()
+    } if set_ids else {}
+    items = [
+        {
+            "question_id": row.id,
+            "source": row.source,
+            "module": row.module,
+            "material_id": row.material_id,
+            "material_title": materials.get(row.material_id, ""),
+            "paper_set_id": row.paper_set_id,
+            "paper_set_title": paper_sets.get(row.paper_set_id, ""),
+            "source_page": row.source_page,
+            "question_no": row.question_no,
+            "review_reason": why,
+            "has_answer": bool(answer_display(row)),
+            "has_image": bool(row.image_path),
+            "has_crop_bbox": bool(row.crop_bbox_json),
+            "stem_preview": row.stem[:120].replace("\n", " "),
+        }
+        for row, why in selected
+    ]
+    return {
+        "total_pending": len(rows),
+        "total_matched": len(matched),
+        "offset": offset,
+        "limit": limit,
+        "reason_counts": dict(counts.most_common()),
+        "items": items,
+    }
+
+
+async def get_question_detail(db: AsyncSession, question_id: str) -> dict:
+    row = await db.get(Question, str(question_id or ""))
+    if row is None:
+        raise DshToolError(f"题目不存在：{question_id}")
+    return await _question_detail(db, row)
+
+
+async def lookup_question_answers(db: AsyncSession, question_ids: list[str]) -> dict:
+    if not isinstance(question_ids, list) or not question_ids:
+        raise DshToolError("question_ids 必须是非空数组。")
+    if len(question_ids) > 100:
+        raise DshToolError("一次最多查找 100 道题，请分批调用。")
+    results = []
+    for value in question_ids:
+        question_id = str(value or "")
+        row = await db.get(Question, question_id)
+        if row is None:
+            results.append({
+                "question_id": question_id,
+                "found": False,
+                "reason": "题目不存在。",
+            })
+            continue
+        results.append(await lookup_question_answer(db, row))
+    return {
+        "results": results,
+        "found_count": sum(1 for item in results if item.get("found")),
+    }
+
+
+_ALLOWED_REVIEW_FIELDS = {
+    "type", "subject", "module", "stem", "options", "answer",
+    "explanation", "difficulty", "tags", "review_approved",
+}
+
+
+async def review_question(db: AsyncSession, question_id: str, **fields) -> dict:
+    question_id = str(question_id or "")
+    unknown = set(fields) - _ALLOWED_REVIEW_FIELDS
+    if unknown:
+        raise DshToolError(f"不支持的字段：{', '.join(sorted(unknown))}")
+    data = dict(fields)
+    data.setdefault("review_approved", True)
+    try:
+        row, changed = await apply_question_update(db, question_id, data, commit=True)
+    except QuestionReviewError as exc:
+        raise DshToolError(str(exc)) from exc
+    detail = await _question_detail(db, row)
+    detail["changed"] = changed
+    detail["message"] = (
+        "已保存并复核通过，题目已移入可练。"
+        if detail["quality_status"] == "approved"
+        else "已保存，题目仍需复核。"
+    )
+    return detail
+
+
+async def review_questions_batch(
+    db: AsyncSession, items: list[dict], dry_run: bool = False
+) -> dict:
+    if not isinstance(items, list) or not items:
+        raise DshToolError("items 必须是非空数组。")
+    if len(items) > 50:
+        raise DshToolError("一次最多复核 50 道题，请分批调用。")
+    results: list[dict] = []
+    for item in items:
+        if not isinstance(item, dict):
+            results.append({"ok": False, "error": "列表项必须是对象。"})
+            continue
+        question_id = str(item.get("question_id") or "")
+        if not question_id:
+            results.append({"ok": False, "error": "缺少 question_id。"})
+            continue
+        payload = {
+            key: value for key, value in item.items() if key != "question_id"
+        }
+        unknown = set(payload) - _ALLOWED_REVIEW_FIELDS
+        if unknown:
+            results.append({
+                "question_id": question_id,
+                "ok": False,
+                "error": f"不支持的字段：{', '.join(sorted(unknown))}",
+            })
+            continue
+        payload.setdefault("review_approved", True)
+        nested = await db.begin_nested()
+        try:
+            row, changed = await apply_question_update(
+                db, question_id, payload, commit=False
+            )
+            summary = {
+                "ok": True,
+                "changed": changed,
+                "quality_status": row.quality_status,
+                "review_reason": review_reason(row),
+                "answer": answer_display(row),
+            }
+        except QuestionReviewError as exc:
+            await nested.rollback()
+            results.append({
+                "question_id": question_id, "ok": False, "error": str(exc),
+            })
+            continue
+        except Exception as exc:  # noqa: BLE001 - isolate one bad batch item
+            await nested.rollback()
+            logger.warning(
+                "batch question review %s failed: %s",
+                question_id, type(exc).__name__,
+            )
+            results.append({
+                "question_id": question_id,
+                "ok": False,
+                "error": f"{type(exc).__name__}: {str(exc)[:200]}",
+            })
+            continue
+        if dry_run:
+            await nested.rollback()
+        else:
+            await nested.commit()
+        results.append({"question_id": question_id, **summary})
+    succeeded = sum(1 for item in results if item.get("ok"))
+    if not dry_run:
+        await db.commit()
+    else:
+        await db.rollback()
+    return {
+        "dry_run": bool(dry_run),
+        "succeeded": succeeded,
+        "failed": len(results) - succeeded,
+        "results": results,
+    }
+
+
+async def repair_question_context(db: AsyncSession, question_id: str) -> dict:
+    try:
+        row = await repair_context(db, str(question_id or ""))
+    except QuestionReviewError as exc:
+        raise DshToolError(str(exc)) from exc
+    detail = await _question_detail(db, row)
+    detail["message"] = (
+        "已补齐作答条件。"
+        if not detail["review_reason"]
+        else f"已尝试补读，仍有待核对项：{detail['review_reason']}"
+    )
+    return detail
+
+
+async def save_question_context(
+    db: AsyncSession,
+    question_id: str,
+    context_text: str,
+    pages: list[int] | None = None,
+) -> dict:
+    try:
+        row = await store_question_context(
+            db, str(question_id or ""), context_text, pages
+        )
+    except QuestionReviewError as exc:
+        raise DshToolError(str(exc)) from exc
+    detail = await _question_detail(db, row)
+    detail["message"] = (
+        "已保存作答材料。"
+        if not detail["review_reason"]
+        else f"已保存作答材料，仍有待核对项：{detail['review_reason']}"
+    )
+    return detail
+
+
+async def recrop_question(
+    db: AsyncSession, question_id: str, bbox: list[float] | None = None
+) -> dict:
+    try:
+        row = await crop_question_image(
+            db, str(question_id or ""), bbox, commit=True
+        )
+    except QuestionReviewError as exc:
+        raise DshToolError(str(exc)) from exc
+    detail = await _question_detail(db, row)
+    detail["message"] = "已保存新的题目裁剪图。"
+    return detail
+
+
+async def inspect_question_image(db: AsyncSession, question_id: str) -> dict:
+    try:
+        return await inspect_image(db, str(question_id or ""))
+    except QuestionReviewError as exc:
+        raise DshToolError(str(exc)) from exc
+
+
+async def reverify_paper_set(db: AsyncSession, set_id: str) -> dict:
+    from app.services.paper_set_extraction import (
+        PaperSetExtractionError,
+        extract_paper_set,
+    )
+
+    try:
+        result = await extract_paper_set(db, str(set_id or ""))
+    except PaperSetExtractionError as exc:
+        raise DshToolError(str(exc)) from exc
+    except Exception as exc:
+        logger.warning(
+            "paper set re-verification %s failed: %s", set_id, type(exc).__name__
+        )
+        raise DshToolError(
+            f"套卷复核失败：{type(exc).__name__}: {str(exc)[:200]}"
+        ) from exc
+    detail = await get_paper_set_detail(db, set_id)
+    return {"result": result, "paper_set": detail}
+
+
+_REVIEW_ITEM_PROPERTIES: dict[str, Any] = {
+    "answer": {
+        "type": "string",
+        "description": "标准答案，例如 C；多选填 AC；判断题写正确或错误。",
+    },
+    "stem": {"type": "string", "description": "修正后的题干。"},
+    "options": {
+        "type": "array",
+        "description": "修正后的选项数组，每项 {key, text}。",
+        "items": {
+            "type": "object",
+            "properties": {
+                "key": {"type": "string"},
+                "text": {"type": "string"},
+            },
+            "required": ["key", "text"],
+        },
+    },
+    "explanation": {"type": "string", "description": "修正后的解析。"},
+    "type": {"type": "string", "enum": ["single", "multiple", "short"]},
+    "subject": {"type": "string"},
+    "module": {"type": "string"},
+    "difficulty": {"type": "integer", "minimum": 1, "maximum": 5},
+    "tags": {"type": "array", "items": {"type": "string"}},
+    "review_approved": {
+        "type": "boolean",
+        "description": "复核通过并移入可练；默认 true，传 false 只保存不批准。",
+    },
+}
+
+
 TOOL_SPECS: list[dict[str, Any]] = [
     {
         "name": "list_materials",
@@ -762,6 +1214,177 @@ TOOL_SPECS: list[dict[str, Any]] = [
             "required": ["set_id", "answers"],
         },
     },
+    {
+        "name": "list_review_questions",
+        "description": (
+            "列出题库中待复核（quality_status=needs_review）的题目，可按资料、模块、来源、原因筛选。"
+            "返回 question_id、来源、页码范围、题号、待复核原因、是否有答案/题图/裁剪框、题干摘要，"
+            "以及各原因数量统计。复核题库时先用它了解待处理清单。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "material_id": {"type": "string", "description": "只查某份资料，可留空。"},
+                "module": {"type": "string", "description": "例如 数量关系、资料分析。"},
+                "source": {"type": "string", "description": "vision / material / paper_set / seed。"},
+                "reason": {"type": "string", "description": "按待复核原因关键词过滤，如 答案缺失。"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+                "offset": {"type": "integer", "minimum": 0, "default": 0},
+            },
+        },
+    },
+    {
+        "name": "get_question_detail",
+        "description": (
+            "查看一道题的完整信息：题干、选项、当前答案、解析、待复核原因、作答材料、"
+            "来源页、所属资料/套卷、题图和裁剪框是否存在、是否被试卷引用。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"question_id": {"type": "string"}},
+            "required": ["question_id"],
+        },
+    },
+    {
+        "name": "lookup_question_answers",
+        "description": (
+            "批量从已解析的答案表（material.answer_map_json）查找待复核题的答案。返回每道题的 found、"
+            "answer、所属套卷与题号。找不到时说明原因，可再用 read_material_pages / 答案册工具核对原页。"
+            "一次最多 100 道题。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "question_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": 100,
+                },
+            },
+            "required": ["question_ids"],
+        },
+    },
+    {
+        "name": "review_question",
+        "description": (
+            "复核并修改一道非套卷题：可填答案、改题干/选项/解析/模块/标签/难度，并通过与题库编辑页相同的校验。"
+            "review_approved 默认 true；校验不通过（答案缺失、缺材料、缺原图等）会返回具体原因。"
+            "被试卷引用的题会自动保留旧版本。套卷题请使用 save_paper_set_answers 或 reverify_paper_set。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "question_id": {"type": "string"},
+                **_REVIEW_ITEM_PROPERTIES,
+            },
+            "required": ["question_id"],
+        },
+    },
+    {
+        "name": "review_questions_batch",
+        "description": (
+            "批量复核题目，每项包含 question_id 和要修改的字段（如 answer），默认对每项 review_approved=true。"
+            "一次最多 50 项，会逐题校验并返回每题成功或失败原因，适合把答案表结果批量写回。"
+            "dry_run=true 时只校验不保存。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "question_id": {"type": "string"},
+                            **_REVIEW_ITEM_PROPERTIES,
+                        },
+                        "required": ["question_id"],
+                    },
+                },
+                "dry_run": {"type": "boolean", "default": False},
+            },
+            "required": ["items"],
+        },
+    },
+    {
+        "name": "repair_question_context",
+        "description": (
+            "对缺少数值条件的资料题，从同题原 PDF 页面重新补读条件并保存，结果会按校验规则更新状态。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"question_id": {"type": "string"}},
+            "required": ["question_id"],
+        },
+    },
+    {
+        "name": "save_question_context",
+        "description": (
+            "给一道非套卷题保存共用作答材料（context_text）及材料所在页码；保存后重新检查是否还缺材料，"
+            "再由 review_question 复核通过。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "question_id": {"type": "string"},
+                "context_text": {"type": "string"},
+                "pages": {
+                    "type": "array",
+                    "items": {"type": "integer", "minimum": 1},
+                },
+            },
+            "required": ["question_id", "context_text"],
+        },
+    },
+    {
+        "name": "recrop_question",
+        "description": (
+            "重新裁剪非套卷题的题图。传入 bbox=[x1,y1,x2,y2]（归一化 0–1）时按给定框裁剪；"
+            "不传 bbox 时调用已配置的多模态模型在原页上自动定位整题范围。"
+            "缺原图或需要重新裁剪时使用，完成后可再调用 review_question 复核通过。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "question_id": {"type": "string"},
+                "bbox": {
+                    "type": "array",
+                    "items": {"type": "number", "minimum": 0, "maximum": 1},
+                    "minItems": 4,
+                    "maxItems": 4,
+                },
+            },
+            "required": ["question_id"],
+        },
+    },
+    {
+        "name": "inspect_question_image",
+        "description": (
+            "调用多模态模型检查一道题的题图（或原页）：转录印刷题号、题干、选项、可见答案、"
+            "图表材料和是否完整，并与题库记录比对，返回 JSON 观察结果。用于人工/模型判断是否需要修改或重裁。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"question_id": {"type": "string"}},
+            "required": ["question_id"],
+        },
+    },
+    {
+        "name": "reverify_paper_set",
+        "description": (
+            "重新解析一套已识别的套卷并重新做裁图与材料复核（会调用多模态模型，耗时较长）。"
+            "用于处理套卷 review_items 中的印刷题号不符、材料不匹配、图表不完整、裁图缺失等问题。"
+            "完成后返回新的复核结果与剩余待复核项。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"set_id": {"type": "string"}},
+            "required": ["set_id"],
+        },
+    },
 ]
 
 TOOL_HANDLERS = {
@@ -773,6 +1396,16 @@ TOOL_HANDLERS = {
     "read_answer_book_pages": read_answer_book_pages,
     "read_answer_book_for_set": read_answer_book_for_set,
     "save_paper_set_answers": save_answers,
+    "list_review_questions": list_review_questions,
+    "get_question_detail": get_question_detail,
+    "lookup_question_answers": lookup_question_answers,
+    "review_question": review_question,
+    "review_questions_batch": review_questions_batch,
+    "repair_question_context": repair_question_context,
+    "save_question_context": save_question_context,
+    "recrop_question": recrop_question,
+    "inspect_question_image": inspect_question_image,
+    "reverify_paper_set": reverify_paper_set,
 }
 
 

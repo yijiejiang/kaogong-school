@@ -317,6 +317,43 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
     [ensureTrace],
   );
 
+  const pushReasoning = useCallback(
+    (text: string) => {
+      const content = text.trim();
+      if (!content) return;
+      const id = ensureTrace();
+      setMessages((prev) =>
+        prev.map((message) => {
+          if (message.id !== id) return message;
+          const steps = message.trace ?? [];
+          const last = steps[steps.length - 1];
+          if (last && last.kind === "thinking") {
+            const next = [...steps];
+            next[next.length - 1] = {
+              ...last,
+              detail: last.detail ? `${last.detail}\n\n${content}` : content,
+            };
+            return { ...message, trace: next };
+          }
+          return {
+            ...message,
+            trace: [
+              ...steps,
+              {
+                id: `think_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                kind: "thinking",
+                name: "thinking",
+                detail: content,
+                status: "done",
+              },
+            ],
+          };
+        }),
+      );
+    },
+    [ensureTrace],
+  );
+
   const send = useCallback(
     async (raw?: string, explicitTarget?: string, useHarness = false) => {
       const text = (raw ?? input).trim();
@@ -399,6 +436,10 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
                   ),
                 );
                 resetActiveAssistant();
+                break;
+              }
+              case "reasoning": {
+                pushReasoning(String(event.text ?? ""));
                 break;
               }
               case "transfer": {
@@ -525,6 +566,7 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
       materialId,
       page,
       pageAttempt,
+      pushReasoning,
       pushTrace,
       refreshSessions,
       resetActiveAssistant,

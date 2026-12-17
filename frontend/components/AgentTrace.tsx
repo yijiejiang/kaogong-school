@@ -7,6 +7,7 @@ import {
   ChevronDown,
   Globe,
   Loader2,
+  Sparkles,
   Wrench,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -46,6 +47,19 @@ function agentName(key?: string): string {
 }
 
 function Step({ step }: { step: TraceStep }) {
+  if (step.kind === "thinking") {
+    return (
+      <div className="rounded-lg border border-dashed border-[#e1d6c5] bg-white/70 px-2.5 py-2 text-[11px] leading-5 text-[#6b6459]">
+        <div className="mb-1 flex items-center gap-1 text-[10px] font-medium text-[#8a8475]">
+          <Sparkles className="h-3 w-3" />
+          思考过程
+        </div>
+        <div className="max-h-64 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">
+          {step.detail}
+        </div>
+      </div>
+    );
+  }
   if (step.kind === "transfer") {
     return (
       <div className="flex items-center gap-1.5 text-[11px] text-muted">
@@ -101,6 +115,12 @@ export function AgentTrace({
   }, [running]);
 
   if (steps.length === 0) return null;
+  const actionCount = steps.filter((step) => step.kind !== "thinking").length;
+  const hasThinking = steps.some((step) => step.kind === "thinking");
+  const hasAction = steps.some((step) => step.kind !== "thinking");
+  const title = hasThinking && hasAction
+    ? "思考与执行过程"
+    : hasThinking ? "思考过程" : "执行过程";
 
   return (
     <div className="rounded-xl border border-line bg-[#faf7f1]">
@@ -114,8 +134,8 @@ export function AgentTrace({
         ) : (
           <Check className="h-3 w-3 text-[#2f5d50]" />
         )}
-        <span className="font-medium text-ink">执行过程</span>
-        <span className="text-muted">{steps.length} 步</span>
+        <span className="font-medium text-ink">{title}</span>
+        {actionCount > 0 && <span className="text-muted">{actionCount} 步</span>}
         <ChevronDown
           className={cn(
             "ml-auto h-3.5 w-3.5 text-muted transition",
