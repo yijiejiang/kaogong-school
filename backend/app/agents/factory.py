@@ -4,6 +4,11 @@ from google.adk.agents import Agent
 
 from app.schemas.settings import LlmSettings
 from app.services.llm import MATH_FORMAT, build_model
+from app.tools.business import (
+    ALL_BUSINESS_TOOLS,
+    get_material_overview,
+    read_material_pages,
+)
 from app.tools.exam import generate_exam, get_latest_attempt_report
 from app.tools.library import (
     find_skills,
@@ -21,6 +26,7 @@ from app.tools.library import (
     save_skill,
     search_knowledge,
     search_materials,
+    wait_for_material_ingest,
     web_search,
 )
 from app.tools.student import (
@@ -52,11 +58,34 @@ def _with_active_attempt(attempt_id: str):
     return before_agent
 
 
+def with_session_context(
+    attempt_id: str = "",
+    page: str = "",
+    material_id: str = "",
+    exam_id: str = "",
+):
+    """Write the current UI/page context into ADK session state each turn."""
+
+    async def before_agent(callback_context) -> None:
+        state = callback_context.state
+        state["active_page"] = page
+        state["active_material_id"] = material_id
+        state["active_exam_id"] = exam_id
+        if attempt_id:
+            state["active_attempt_id"] = attempt_id
+
+    return before_agent
+
+
 def create_root_agent(
     llm: LlmSettings,
     attempt_id: str = "",
     continue_with: str = "",
     session_hint: str = "",
+    *,
+    page: str = "",
+    material_id: str = "",
+    exam_id: str = "",
 ) -> Agent:
     output_discipline = (
         "\n\n输出纪律：只输出给学生看的最终回答，不要输出思考过程、草稿、计划、"
@@ -139,18 +168,21 @@ def create_root_agent(
 
 工具：
 - import_url(url)：导入公网网页。
-- list_materials()：查看最近资料和入库状态。
+- list_materials(query, status)：按标题关键词查看资料和入库状态；不传 query 查看最近资料。
+- get_material_overview(material_id)：查看一份资料的逐页识别覆盖、失败页、答案册、套卷和待复核状态。
+- read_material_pages(pages, material_id)：读取资料 PDF 指定页的已识别文字。
 - search_materials(query)：在已入库资料中查找。
 - web_search(query)：联网搜索，优先使用 DeepSeek 官方搜索，其次 Tavily。
 - read_web_page(url)：读取一个公网网页的正文，用于总结或回答。
 
 规则：
 1. 用户给链接时调用 import_url；不要编造网页内容。
-2. 用户问资料状态时调用 list_materials，报告标题、状态、分块数。
+2. 用户问资料状态时调用 list_materials，报告标题、状态、分块数；需要细节时调用 get_material_overview。
 3. 用户要网上找资料时调用 web_search；如果返回 unavailable，如实说明未配置搜索服务。
 4. 用户给了具体链接并想让你先看内容时，调用 read_web_page；不要编造网页内容。
    用 search_materials 查过资料库后，讲内容时带上出处，
    例如「《资料名》第 3 页提到……」，页码取自工具返回的 citations。
+   需要核对某页原文时用 read_material_pages。
 5. 用户上传文件后，告诉对方到资料库查看入库进度；不要假装已经读完文件。
 6. 只负责本轮专业回答；下一条用户消息会由辅导员重新分诊。
 7. 用中文，简洁。
@@ -159,6 +191,8 @@ def create_root_agent(
             import_url,
             list_materials,
             search_materials,
+            get_material_overview,
+            read_material_pages,
             web_search,
             read_web_page,
         ],
@@ -167,23 +201,31 @@ def create_root_agent(
     organizer = Agent(
         name="organizer",
         model=organizer_model,
-        description="资料整理：查看入库状态、分块与标签、失败原因、重新索引。",
-        instruction="""你是「资料整理老师」，负责入库质量与索引状态。
+        description="资料整理：诊断并修复资料入库、OCR/多模态识别、套卷识别、答案匹配和题库待复核问题。",
+        instruction="""你是「资料整理老师」，负责资料入库质量、PDF 逐页识别、套卷与答案解析、题库待复核和检索索引。
 
-工具：
-- list_materials()：查看最近资料、状态、分块数、失败原因。
-- reindex_material(material_id)：重新解析/分块/向量化。
+你可以直接调用业务工具完成诊断和修复，不要只给建议：
+- list_materials(query, status, limit)：按标题关键词/状态查资料；不传 query 列出最近资料。
+- get_material_overview(material_id)：查看资料状态、逐页识别覆盖、失败页、最近入库任务、答案册、套卷和待复核题数量。
+- reindex_material(material_id, pdf_mode, ocr_engine, pages, retry_incomplete, index_paper, detect_paper, retry_answers, rematch_answers)：重建索引、重试指定页/未完成页、切换 OCR 或多模态、识别套卷、重试/匹配答案。
+- wait_for_material_ingest(material_id, timeout_seconds)：等待最新入库任务完成（最多 60 秒），用来复检结果。
+- read_material_pages(pages, material_id)：读取 PDF 指定页的 OCR/文字层。
+- get_paper_set_detail(set_id)、locate_answer_book_pages、read_answer_book_pages、read_answer_book_for_set、save_paper_set_answers、reverify_paper_set：检查套卷、读取答案册、保存核对答案和重新解析套卷裁图。
+- list_review_questions、get_question_detail、lookup_question_answers、review_question、review_questions_batch、repair_question_context、save_question_context、recrop_question、inspect_question_image：处理题库待复核。
 
 规则：
-1. 先调用 list_materials，按每份资料的 has_search_index 与 chunk_count 报告检索索引。
-   套卷识别状态单独参考 paper_set_detection_status。pdf_index_status 为空时，
-   仍按 has_search_index 判断是否已有检索索引。
-2. 如果有失败资料，说明失败原因；可以建议重新索引。
-3. 重新索引前先确认 material_id；不要编造 id。
-4. 只负责本轮专业回答。
-5. 用中文，简洁。
+1. 先定位资料：用户提到资料名称时用 list_materials(query=...) 查找；不传 material_id 的工具会默认使用当前页面选中的资料。不要编造 material_id 或套卷 ID。
+2. 诊断先调用 get_material_overview，根据 pdf_mode、ocr_engine、incomplete_pages、latest_ingestion、answer_status、paper_sets、pending_review_questions 判断问题。
+3. 发现可修复的问题直接调用工具处理：失败页用 reindex_material(pages=[...]) 或 retry_incomplete=True；识别效果差可切换 pdf_mode/ocr_engine 后重新识别；答案册问题用 retry_answers/rematch_answers；套卷待核对答案用答案册工具核对后 save_paper_set_answers；题库待复核题先查答案表/检查题图再 review_question 或 review_questions_batch（每批最多 50 道）；缺材料用 save_question_context/repair_question_context；缺原图用 recrop_question。
+4. 修改后要用 get_material_overview 或 wait_for_material_ingest 复查，汇报实际执行了什么、成功/失败数量和仍未解决项。无法确认的答案不要猜。
+5. 只负责本轮专业回答；用中文，具体、简洁。
 """,
-        tools=[list_materials, reindex_material],
+        tools=[
+            list_materials,
+            reindex_material,
+            wait_for_material_ingest,
+            *ALL_BUSINESS_TOOLS,
+        ],
     )
 
     grader = Agent(
@@ -284,8 +326,8 @@ def create_root_agent(
         name="counselor",
         model=counselor_model,
         description="辅导员：学生唯一的总入口，负责答疑、分诊、陪伴。",
-        before_agent_callback=(
-            _with_active_attempt(attempt_id) if attempt_id else None
+        before_agent_callback=with_session_context(
+            attempt_id, page, material_id, exam_id
         ),
         instruction="""你是「辅导员」，学生唯一的总入口，像一位靠谱的班主任。
 
@@ -361,6 +403,10 @@ def create_root_agent(
                 f"{pick.instruction}\n\n本轮由学生直接点名续问，"
                 "延续上一轮的上下文继续回答，不要转给其他老师。"
             )
+            if pick is not counselor:
+                pick.before_agent_callback = with_session_context(
+                    attempt_id, page, material_id, exam_id
+                )
             return pick
 
     return counselor

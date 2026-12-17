@@ -94,6 +94,38 @@ async def record_usage(
     return True
 
 
+async def record_harness_usage(
+    db: AsyncSession,
+    *,
+    user_id: str,
+    session_id: str,
+    llm: LlmSettings,
+    api_base: str,
+    model: str,
+    usage: dict,
+) -> bool:
+    """Record DeepSeek Harness token usage reported by the SDK runtime."""
+    prompt_tokens = (
+        int(usage.get("input_tokens") or 0)
+        + int(usage.get("cache_read_tokens") or 0)
+        + int(usage.get("cache_write_tokens") or 0)
+    )
+    completion_tokens = int(usage.get("output_tokens") or 0)
+    if prompt_tokens <= 0 and completion_tokens <= 0:
+        return False
+    return await record_usage(
+        db,
+        user_id=user_id,
+        session_id=session_id,
+        role="deepseek_harness",
+        model=model,
+        prompt_tokens=prompt_tokens,
+        completion_tokens=completion_tokens,
+        llm=llm,
+        api_base=api_base,
+    )
+
+
 async def record_service_usage(
     db: AsyncSession,
     *,

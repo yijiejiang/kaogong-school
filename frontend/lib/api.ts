@@ -903,7 +903,7 @@ export async function streamChat(
     attempt_id?: string | null;
     continue_with?: string | null;
     assistant_mode?: "legacy" | "default" | "dsh";
-    page?: "library" | "exams" | "dashboard" | "settings";
+    page?: "library" | "exams" | "dashboard" | "settings" | "";
     material_id?: string;
     exam_id?: string;
   },

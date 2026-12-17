@@ -21,6 +21,7 @@ from app.services.deepseek_harness_runner import HarnessReportError, run_harness
 from app.services.deepseek_tools import resolve_config as resolve_deepseek
 from app.services.llm import normalize_model, role_model_config
 from app.services.settings_service import load_llm_settings
+from app.services.usage import record_harness_usage
 
 REPORT = "study_report"
 REPORT_SCOPE = "study_report_scope"
@@ -157,7 +158,9 @@ async def _claim() -> tuple[str, str] | None:
         return (candidate, token) if changed.rowcount == 1 else None
 
 
-async def interpret_snapshot(snapshot: dict, *, engine: str | None = None) -> dict:
+async def interpret_snapshot(
+    snapshot: dict, *, engine: str | None = None, user_id: str = "local-user",
+) -> dict:
     settings = get_settings()
     if settings.mock_llm:
         return {"mode": "statistics", "text": "当前可查看统计版报告，可单独重试解读。"}
@@ -171,12 +174,28 @@ async def interpret_snapshot(snapshot: dict, *, engine: str | None = None) -> di
         endpoint = resolve_deepseek(llm)
         if not endpoint.ready:
             return {"mode": "statistics", "text": "请在模型接入中配置 DeepSeek API Key，再重试解读。"}
+        usage: dict[str, int] = {}
         try:
             text = await run_harness_report(
                 sample, python=settings.study_report_dsh_python,
                 model=settings.study_report_dsh_model, api_key=endpoint.api_key,
-                api_base=endpoint.api_base,
+                api_base=endpoint.api_base, usage_out=usage,
             )
+            if usage:
+                try:
+                    async with SessionLocal() as db:
+                        await record_harness_usage(
+                            db,
+                            user_id=user_id,
+                            session_id="study-report",
+                            llm=llm,
+                            api_base=endpoint.api_base,
+                            model=settings.study_report_dsh_model,
+                            usage=usage,
+                        )
+                        await db.commit()
+                except Exception:
+                    logger.exception("failed to persist study report Harness usage")
             return {"mode": "dsh", "text": text}
         except (HarnessReportError, OSError, TimeoutError):
             logger.exception("DeepSeek Harness report unavailable")
@@ -213,6 +232,7 @@ async def _report_step(db: AsyncSession, payload: dict, result: dict) -> str:
         await db.rollback()
         result["interpretation"] = await interpret_snapshot(
             result["snapshot"], engine=payload.get("engine"),
+            user_id=payload.get("user_id", "local-user"),
         )
     else:
         result["published"] = True

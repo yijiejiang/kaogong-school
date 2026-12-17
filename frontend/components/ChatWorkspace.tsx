@@ -60,6 +60,7 @@ const QUICK_PROMPTS = [
 ];
 
 type ChatRecord = { kind: "material" | "attempt"; id: string };
+const EMPTY_MESSAGES: ChatMessage[] = [];
 const ChatRecordContext = createContext<(record: ChatRecord | null) => void>(() => {});
 
 export function useChatRecord(kind: ChatRecord["kind"], id: string | null) {
@@ -100,9 +101,15 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
   const onSettingsPage = pathname === "/settings";
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [threads, setThreads] = useState<Record<string, ChatMessage[]>>({});
+  const [busySessions, setBusySessions] = useState<Record<string, boolean>>({});
+  const activeSessionIdRef = useRef<string | null>(null);
+  const threadsRef = useRef<Record<string, ChatMessage[]>>({});
+  const busyRef = useRef<Record<string, boolean>>({});
+  const controllersRef = useRef<Map<string, AbortController>>(new Map());
+  const messages = (activeSessionId && threads[activeSessionId]) || EMPTY_MESSAGES;
+  const streaming = Boolean(activeSessionId && busySessions[activeSessionId]);
   const [input, setInput] = useState("");
-  const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [settings, setSettings] = useState<SettingsBundle | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -110,17 +117,52 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
   // 点了「继续问这位老师」但还没发出去时，记住下一条消息要绕过辅导员
   const [continueWith, setContinueWith] = useState<string | null>(null);
 
-  const abortRef = useRef<AbortController | null>(null);
   const launcherRef = useRef<HTMLButtonElement | null>(null);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const restoreFocusRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const activeAssistantIdRef = useRef<string | null>(null);
-  const activeAuthorRef = useRef<string | null>(null);
-  const traceIdRef = useRef<string | null>(null);
-  const pendingUiRef = useRef<
-    Record<string, NonNullable<ChatMessage["ui"]>>
-  >({});
+
+  const setViewedSession = useCallback((id: string | null) => {
+    activeSessionIdRef.current = id;
+    setActiveSessionId(id);
+  }, []);
+
+  const setThread = useCallback(
+    (key: string, updater: (prev: ChatMessage[]) => ChatMessage[]) => {
+      const previous = threadsRef.current[key] ?? EMPTY_MESSAGES;
+      const next = updater(previous);
+      if (next === previous) return;
+      threadsRef.current = { ...threadsRef.current, [key]: next };
+      setThreads(threadsRef.current);
+    },
+    [],
+  );
+
+  const markBusy = useCallback((key: string, busy: boolean) => {
+    const next = { ...busyRef.current };
+    if (busy) next[key] = true;
+    else delete next[key];
+    busyRef.current = next;
+    setBusySessions(next);
+  }, []);
+
+  const moveThread = useCallback((oldKey: string, newKey: string) => {
+    if (oldKey === newKey) return;
+    if (oldKey in threadsRef.current) {
+      const nextThreads = { ...threadsRef.current };
+      nextThreads[newKey] = nextThreads[oldKey];
+      delete nextThreads[oldKey];
+      threadsRef.current = nextThreads;
+      setThreads(nextThreads);
+    }
+    if (oldKey in busyRef.current) {
+      const nextBusy = { ...busyRef.current };
+      nextBusy[newKey] = nextBusy[oldKey];
+      delete nextBusy[oldKey];
+      busyRef.current = nextBusy;
+      setBusySessions(nextBusy);
+    }
+  }, []);
 
   const refreshSessions = useCallback(async () => {
     try {
@@ -161,7 +203,13 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
     return () => { active = false; };
   }, [userId, visible, onSettingsPage]);
 
-  useEffect(() => () => abortRef.current?.abort(), []);
+  useEffect(
+    () => () => {
+      controllersRef.current.forEach((controller) => controller.abort());
+      controllersRef.current.clear();
+    },
+    [],
+  );
 
   useEffect(() => {
     setSidebarOpen(false);
@@ -196,168 +244,11 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
     }
   }, [messages, streaming, visible, compact]);
 
-  const ensureAssistant = useCallback((author: string) => {
-    if (activeAssistantIdRef.current && activeAuthorRef.current === author) {
-      return activeAssistantIdRef.current;
-    }
-    const id = `a_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    activeAssistantIdRef.current = id;
-    activeAuthorRef.current = author;
-    const pendingUi = pendingUiRef.current[author] ?? null;
-    if (pendingUi) delete pendingUiRef.current[author];
-    setMessages((prev) => [
-      ...prev,
-      {
-        id,
-        role: "assistant",
-        author,
-        content: "",
-        streaming: true,
-        ui: pendingUi,
-      },
-    ]);
-    return id;
-  }, []);
-
-  const flushPendingUi = useCallback(() => {
-    const pending = pendingUiRef.current;
-    pendingUiRef.current = {};
-    const entries = Object.entries(pending);
-    if (entries.length === 0) return;
-    setMessages((prev) => [
-      ...prev,
-      ...entries.map(([author, ui]) => ({
-        id: `ui_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-        role: "assistant" as const,
-        author,
-        content: "",
-        ui,
-      })),
-    ]);
-  }, []);
-
-  const resetActiveAssistant = useCallback(() => {
-    activeAssistantIdRef.current = null;
-    activeAuthorRef.current = null;
-  }, []);
-
-  const ensureTrace = useCallback(() => {
-    if (traceIdRef.current) return traceIdRef.current;
-    const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    traceIdRef.current = id;
-    setMessages((prev) => [
-      ...prev,
-      {
-        id,
-        role: "trace",
-        author: "system",
-        content: "",
-        streaming: true,
-        trace: [],
-      },
-    ]);
-    return id;
-  }, []);
-
-  const pushTrace = useCallback(
-    (step: TraceStep) => {
-      const id = ensureTrace();
-      setMessages((prev) =>
-        prev.map((message) =>
-          message.id === id
-            ? { ...message, trace: [...(message.trace ?? []), step] }
-            : message,
-        ),
-      );
-    },
-    [ensureTrace],
-  );
-
-  const finishTrace = useCallback(
-    (
-      callId: string,
-      name: string,
-      status: "done" | "error",
-      summary: string,
-    ) => {
-      const id = ensureTrace();
-      setMessages((prev) =>
-        prev.map((message) => {
-          if (message.id !== id) return message;
-          const steps = message.trace ?? [];
-          const index = steps.findIndex(
-            (step) =>
-              step.kind === "tool" &&
-              step.status === "running" &&
-              (callId ? step.id === callId : step.name === name),
-          );
-          if (index >= 0) {
-            const next = [...steps];
-            next[index] = { ...next[index], status, summary };
-            return { ...message, trace: next };
-          }
-          return {
-            ...message,
-            trace: [
-              ...steps,
-              {
-                id:
-                  callId ||
-                  `tool_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                kind: "tool",
-                name,
-                status,
-                summary,
-              },
-            ],
-          };
-        }),
-      );
-    },
-    [ensureTrace],
-  );
-
-  const pushReasoning = useCallback(
-    (text: string) => {
-      const content = text.trim();
-      if (!content) return;
-      const id = ensureTrace();
-      setMessages((prev) =>
-        prev.map((message) => {
-          if (message.id !== id) return message;
-          const steps = message.trace ?? [];
-          const last = steps[steps.length - 1];
-          if (last && last.kind === "thinking") {
-            const next = [...steps];
-            next[next.length - 1] = {
-              ...last,
-              detail: last.detail ? `${last.detail}\n\n${content}` : content,
-            };
-            return { ...message, trace: next };
-          }
-          return {
-            ...message,
-            trace: [
-              ...steps,
-              {
-                id: `think_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-                kind: "thinking",
-                name: "thinking",
-                detail: content,
-                status: "done",
-              },
-            ],
-          };
-        }),
-      );
-    },
-    [ensureTrace],
-  );
-
   const send = useCallback(
     async (raw?: string, explicitTarget?: string, useHarness = false) => {
       const text = (raw ?? input).trim();
-      if (!text || streaming) return;
+      const currentKey = activeSessionIdRef.current;
+      if (!text || (currentKey ? busyRef.current[currentKey] : false)) return;
       // 显式传入的优先；否则用「点了续问按钮」记下的意图
       const target = useHarness ? undefined : (explicitTarget ?? continueWith ?? undefined);
       const targetAttempt = (useHarness && pageAttempt) || attemptId;
@@ -366,45 +257,241 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
         (byte) => byte.toString(16).padStart(2, "0"),
       ).join("");
 
+      const existingSessionId = currentKey;
+      let sessionKey = existingSessionId ?? `draft-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      if (!existingSessionId) setViewedSession(sessionKey);
+
+      const update = (updater: (prev: ChatMessage[]) => ChatMessage[]) => {
+        setThread(sessionKey, updater);
+      };
+      const viewing = () => activeSessionIdRef.current === sessionKey;
+      const reportError = (message: string) => {
+        if (viewing()) {
+          setError(message);
+        } else {
+          update((prev) => [
+            ...prev,
+            {
+              id: `err_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              role: "system",
+              author: "system",
+              content: message,
+            },
+          ]);
+        }
+      };
+
+      let assistantId: string | null = null;
+      let assistantAuthor: string | null = null;
+      let traceId: string | null = null;
+      let pendingUi: Record<string, NonNullable<ChatMessage["ui"]>> = {};
+
+      const ensureAssistant = (author: string) => {
+        if (assistantId && assistantAuthor === author) return assistantId;
+        const id = `a_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        assistantId = id;
+        assistantAuthor = author;
+        const ui = pendingUi[author] ?? null;
+        if (ui) delete pendingUi[author];
+        update((prev) => [
+          ...prev,
+          {
+            id,
+            role: "assistant",
+            author,
+            content: "",
+            streaming: true,
+            ui,
+          },
+        ]);
+        return id;
+      };
+
+      const flushPendingUi = () => {
+        const entries = Object.entries(pendingUi);
+        pendingUi = {};
+        if (entries.length === 0) return;
+        update((prev) => [
+          ...prev,
+          ...entries.map(([author, ui]) => ({
+            id: `ui_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            role: "assistant" as const,
+            author,
+            content: "",
+            ui,
+          })),
+        ]);
+      };
+
+      const resetActiveAssistant = () => {
+        assistantId = null;
+        assistantAuthor = null;
+      };
+
+      const ensureTrace = () => {
+        if (traceId) return traceId;
+        const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        traceId = id;
+        update((prev) => [
+          ...prev,
+          {
+            id,
+            role: "trace",
+            author: "system",
+            content: "",
+            streaming: true,
+            trace: [],
+          },
+        ]);
+        return id;
+      };
+
+      const pushTrace = (step: TraceStep) => {
+        const id = ensureTrace();
+        update((prev) =>
+          prev.map((message) =>
+            message.id === id
+              ? { ...message, trace: [...(message.trace ?? []), step] }
+              : message,
+          ),
+        );
+      };
+
+      const finishTrace = (
+        callId: string,
+        name: string,
+        status: "done" | "error",
+        summary: string,
+      ) => {
+        const id = ensureTrace();
+        update((prev) =>
+          prev.map((message) => {
+            if (message.id !== id) return message;
+            const steps = message.trace ?? [];
+            const index = steps.findIndex(
+              (step) =>
+                step.kind === "tool" &&
+                step.status === "running" &&
+                (callId ? step.id === callId : step.name === name),
+            );
+            if (index >= 0) {
+              const next = [...steps];
+              next[index] = { ...next[index], status, summary };
+              return { ...message, trace: next };
+            }
+            return {
+              ...message,
+              trace: [
+                ...steps,
+                {
+                  id:
+                    callId ||
+                    `tool_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  kind: "tool",
+                  name,
+                  status,
+                  summary,
+                },
+              ],
+            };
+          }),
+        );
+      };
+
+      const pushReasoning = (reasoningText: string) => {
+        const content = reasoningText.trim();
+        if (!content) return;
+        const id = ensureTrace();
+        update((prev) =>
+          prev.map((message) => {
+            if (message.id !== id) return message;
+            const steps = message.trace ?? [];
+            const last = steps[steps.length - 1];
+            if (last && last.kind === "thinking") {
+              const next = [...steps];
+              next[next.length - 1] = {
+                ...last,
+                detail: last.detail ? `${last.detail}\n\n${content}` : content,
+              };
+              return { ...message, trace: next };
+            }
+            return {
+              ...message,
+              trace: [
+                ...steps,
+                {
+                  id: `think_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  kind: "thinking",
+                  name: "thinking",
+                  detail: content,
+                  status: "done",
+                },
+              ],
+            };
+          }),
+        );
+      };
+
+      const finalizeMessages = () => {
+        update((prev) =>
+          prev.map((message) => {
+            if (!message.streaming) return message;
+            if (message.role === "trace") {
+              return {
+                ...message,
+                streaming: false,
+                trace: (message.trace ?? []).map((step) =>
+                  step.status === "running"
+                    ? { ...step, status: "done" as const }
+                    : step,
+                ),
+              };
+            }
+            return { ...message, streaming: false };
+          }),
+        );
+      };
+
       setInput("");
       setError(null);
-      setStreaming(true);
-      resetActiveAssistant();
-      traceIdRef.current = null;
-      pendingUiRef.current = {};
+      markBusy(sessionKey, true);
       setHeaderAuthor(useHarness ? "deepseek_harness" : (target ?? "counselor"));
       // 自己发消息时总要看得到，哪怕之前翻到了上面
       stickToBottomRef.current = true;
-      setMessages((prev) => [
+      update((prev) => [
         ...prev,
         { id: `u_${Date.now()}`, role: "user", author: "user", content: text },
       ]);
-
       setContinueWith(null);
 
       const controller = new AbortController();
-      abortRef.current = controller;
+      controllersRef.current.set(sessionKey, controller);
 
       try {
         await streamChat(
           {
             message: text,
             request_id: requestId,
-            session_id: activeSessionId,
+            session_id: existingSessionId,
             user_id: userId,
             ...(targetAttempt ? { attempt_id: targetAttempt } : {}),
             ...(target ? { continue_with: target } : {}),
-            ...(useHarness ? {
-              assistant_mode: "dsh", page,
-              material_id: materialId,
-              exam_id: examId,
-            } : {}),
+            page: page ?? "",
+            material_id: materialId ?? "",
+            exam_id: examId ?? "",
+            ...(useHarness ? { assistant_mode: "dsh" } : {}),
           },
           (event: StreamEvent) => {
             switch (event.type) {
               case "session": {
-                if (typeof event.session_id === "string") {
-                  setActiveSessionId(event.session_id);
+                if (typeof event.session_id === "string" && event.session_id !== sessionKey) {
+                  const oldKey = sessionKey;
+                  const nextKey = event.session_id;
+                  sessionKey = nextKey;
+                  moveThread(oldKey, nextKey);
+                  controllersRef.current.delete(oldKey);
+                  controllersRef.current.set(nextKey, controller);
+                  if (activeSessionIdRef.current === oldKey) setViewedSession(nextKey);
                 }
                 break;
               }
@@ -412,9 +499,9 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
                 const author = String(event.author ?? "counselor");
                 const chunk = String(event.text ?? "");
                 if (!chunk) break;
-                setHeaderAuthor(author);
+                if (viewing()) setHeaderAuthor(author);
                 const id = ensureAssistant(author);
-                setMessages((prev) =>
+                update((prev) =>
                   prev.map((message) =>
                     message.id === id
                       ? { ...message, content: message.content + chunk }
@@ -426,9 +513,9 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
               case "message": {
                 const author = String(event.author ?? "counselor");
                 const content = String(event.text ?? "");
-                setHeaderAuthor(author);
+                if (viewing()) setHeaderAuthor(author);
                 const id = ensureAssistant(author);
-                setMessages((prev) =>
+                update((prev) =>
                   prev.map((message) =>
                     message.id === id
                       ? { ...message, content, streaming: false }
@@ -446,7 +533,7 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
                 const to = String(event.to ?? "specialist");
                 const from = String(event.from ?? "counselor");
                 resetActiveAssistant();
-                setHeaderAuthor(to);
+                if (viewing()) setHeaderAuthor(to);
                 pushTrace({
                   id: `transfer_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                   kind: "transfer",
@@ -488,13 +575,13 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
                   ChatMessage["ui"]
                 >;
                 if (component) {
-                  setHeaderAuthor(author);
-                  pendingUiRef.current[author] = component;
+                  if (viewing()) setHeaderAuthor(author);
+                  pendingUi[author] = component;
                 }
                 break;
               }
               case "error": {
-                setError(String(event.message ?? "对话失败，请稍后重试。"));
+                reportError(String(event.message ?? "对话失败，请稍后重试。"));
                 resetActiveAssistant();
                 break;
               }
@@ -504,72 +591,33 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
           },
           controller.signal,
         );
-
-        setMessages((prev) =>
-          prev.map((message) => {
-            if (!message.streaming) return message;
-            if (message.role === "trace") {
-              return {
-                ...message,
-                streaming: false,
-                trace: (message.trace ?? []).map((step) =>
-                  step.status === "running"
-                    ? { ...step, status: "done" as const }
-                    : step,
-                ),
-              };
-            }
-            return { ...message, streaming: false };
-          }),
-        );
+        finalizeMessages();
         flushPendingUi();
         await refreshSessions();
       } catch (caught) {
         if ((caught as Error).name !== "AbortError") {
-          setError(
-            caught instanceof Error ? caught.message : "对话失败，请稍后重试。",
-          );
+          reportError(caught instanceof Error ? caught.message : "对话失败，请稍后重试。");
         }
-        setMessages((prev) =>
-          prev.map((message) => {
-            if (!message.streaming) return message;
-            if (message.role === "trace") {
-              return {
-                ...message,
-                streaming: false,
-                trace: (message.trace ?? []).map((step) =>
-                  step.status === "running"
-                    ? { ...step, status: "done" as const }
-                    : step,
-                ),
-              };
-            }
-            return { ...message, streaming: false };
-          }),
-        );
+        finalizeMessages();
       } finally {
-        setStreaming(false);
+        markBusy(sessionKey, false);
         resetActiveAssistant();
-        traceIdRef.current = null;
-        abortRef.current = null;
+        controllersRef.current.delete(sessionKey);
       }
     },
     [
-      activeSessionId,
       attemptId,
       continueWith,
-      ensureAssistant,
       examId,
-      finishTrace,
-      flushPendingUi,
       input,
+      markBusy,
       materialId,
+      moveThread,
       page,
       pageAttempt,
-      pushReasoning,
-      pushTrace,
       refreshSessions,
-      resetActiveAssistant,
+      setThread,
+      setViewedSession,
       streaming,
       userId,
     ],
@@ -590,14 +638,28 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
   }, [attemptId, compact, searchParams, send, streaming]);
 
   const stop = useCallback(() => {
-    abortRef.current?.abort();
-    setStreaming(false);
-    setMessages((prev) =>
-      prev.map((message) =>
-        message.streaming ? { ...message, streaming: false } : message,
-      ),
+    const key = activeSessionIdRef.current;
+    if (!key) return;
+    controllersRef.current.get(key)?.abort();
+    markBusy(key, false);
+    setThread(key, (prev) =>
+      prev.map((message) => {
+        if (!message.streaming) return message;
+        if (message.role === "trace") {
+          return {
+            ...message,
+            streaming: false,
+            trace: (message.trace ?? []).map((step) =>
+              step.status === "running"
+                ? { ...step, status: "done" as const }
+                : step,
+            ),
+          };
+        }
+        return { ...message, streaming: false };
+      }),
     );
-  }, []);
+  }, [markBusy, setThread]);
 
   const handleFile = useCallback(
     async (file: File) => {
@@ -607,54 +669,63 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
         void send(
           `我上传了资料《${material.title}》，请资料搜集老师帮我确认入库结果。`,
         );
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: `m_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-            role: "assistant",
-            author: "collector",
-            content: "",
-            ui: { type: "material_card", ...material },
-          },
-        ]);
+        const key = activeSessionIdRef.current;
+        if (key) {
+          setThread(key, (prev) => [
+            ...prev,
+            {
+              id: `m_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+              role: "assistant",
+              author: "collector",
+              content: "",
+              ui: { type: "material_card", ...material },
+            },
+          ]);
+        }
       } catch (caught) {
         setError(caught instanceof Error ? caught.message : "上传失败");
       }
     },
-    [send],
+    [send, setThread],
   );
 
   const selectSession = useCallback(
     async (id: string) => {
-      if (streaming) return;
       setSidebarOpen(false);
       setError(null);
-      setActiveSessionId(id);
-      pendingUiRef.current = {};
+      setViewedSession(id);
+      const cached = threadsRef.current[id] ?? EMPTY_MESSAGES;
+      if (busyRef.current[id]) {
+        const lastAssistant = [...cached]
+          .reverse()
+          .find((message) => message.role === "assistant");
+        setHeaderAuthor(lastAssistant?.author ?? "counselor");
+        return;
+      }
       try {
         const history = await fetchMessages(id, userId);
-        setMessages(history);
+        if (activeSessionIdRef.current !== id) return;
+        setThread(id, () => history);
         const lastAssistant = [...history]
           .reverse()
           .find((message) => message.role === "assistant");
         setHeaderAuthor(lastAssistant?.author ?? "counselor");
       } catch (caught) {
-        setError(caught instanceof Error ? caught.message : "加载会话失败");
+        if (activeSessionIdRef.current === id) {
+          setError(caught instanceof Error ? caught.message : "加载会话失败");
+        }
       }
     },
-    [streaming, userId],
+    [setThread, setViewedSession, userId],
   );
 
   const newChat = useCallback(() => {
-    if (streaming) return;
     setSidebarOpen(false);
-    setActiveSessionId(null);
-    setMessages([]);
+    setViewedSession(null);
     setError(null);
     setInput("");
     setHeaderAuthor("counselor");
-    pendingUiRef.current = {};
-  }, [streaming]);
+  }, [setViewedSession]);
 
   const handleQuote = useCallback((text: string) => {
     const quoted = text

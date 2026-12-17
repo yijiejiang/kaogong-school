@@ -1,15 +1,17 @@
 """Tools for the collector, organizer and knowledge agents."""
 
+import asyncio
 import json
 import logging
 import os
+import time
 
 import httpx
 from google.adk.tools import ToolContext
 from sqlalchemy import select
 
 from app.config import get_settings
-from app.db.models import KnowledgeUnit, Mastery, Material, Skill
+from app.db.models import Job, KnowledgeUnit, Mastery, Material, Skill
 from app.db.session import SessionLocal
 from app.rag.embeddings import get_embedding_service
 from app.rag.index import (
@@ -23,6 +25,7 @@ from app.rag.index import (
 )
 from app.rag.parsers import ParseError, UnsafeUrl, is_public_url
 from app.schemas.materials import ReindexRequest
+from app.services import dsh_tools
 from app.services.deepseek_tools import (
     DeepSeekError,
     fetch_page,
@@ -38,6 +41,7 @@ from app.services.ingestion import reindex_material as reindex_service
 from app.services.knowledge_deck import generate_unit_deck
 from app.services.settings_service import load_llm_settings
 from app.services.usage import record_service_usage
+from app.tools.business import resolve_material_id
 
 logger = logging.getLogger(__name__)
 
@@ -53,9 +57,15 @@ def _material_brief(material: Material) -> dict:
         "module": material.module,
         "chunk_count": material.chunk_count,
         "has_search_index": material.chunk_count > 0,
+        "pdf_pages": material.pdf_page_count,
+        "pdf_mode": material.pdf_mode,
+        "ocr_engine": material.ocr_engine,
         "pdf_index_status": material.pdf_index_status,
         "doc_kind": material.doc_kind,
         "paper_set_detection_status": material.detection_status,
+        "answer_status": material.answer_status,
+        "answer_filename": material.answer_filename,
+        "extract_questions": material.extract_questions,
         "error": material.error,
         "source_url": material.source_url,
     }
@@ -112,22 +122,31 @@ async def _run_search(
     }
 
 
-async def list_materials(tool_context: ToolContext) -> dict:
-    """List the most recent materials and their ingestion status.
+async def list_materials(
+    tool_context: ToolContext,
+    query: str = "",
+    status: str = "",
+    limit: int = 10,
+) -> dict:
+    """List materials and their ingestion/review status, optionally filtered.
 
-    Returns titles, status, subject, module, chunk counts and errors. Use it
-    before telling the student whether a file is ready.
+    Args:
+        query: Title keyword; spacing and punctuation differences are ignored. Leave empty for recent materials.
+        status: Optional material status filter, e.g. "ready", "processing", "failed".
+        limit: Maximum number of materials to return (1-20).
     """
     async with SessionLocal() as db:
-        result = await db.execute(
-            select(Material).order_by(Material.created_at.desc()).limit(10)
+        data = await dsh_tools.list_materials(
+            db, query=query, limit=limit, status=status
         )
-        materials = [_material_brief(material) for material in result.scalars()]
     return {
         "status": "success",
-        "materials": materials,
-        "count": len(materials),
-        "message": "下面是最近的资料与入库状态。",
+        **data,
+        "message": (
+            "下面是匹配的资料与入库状态。"
+            if data.get("materials")
+            else "没有找到匹配的资料。"
+        ),
     }
 
 
@@ -689,23 +708,127 @@ async def import_url(url: str, tool_context: ToolContext) -> dict:
     }
 
 
-async def reindex_material(material_id: str, tool_context: ToolContext) -> dict:
-    """Re-run parsing, chunking and embedding for one material.
+async def reindex_material(
+    tool_context: ToolContext,
+    material_id: str = "",
+    pdf_mode: str | None = None,
+    ocr_engine: str | None = None,
+    pages: list[int] | None = None,
+    retry_incomplete: bool = False,
+    index_paper: bool = False,
+    detect_paper: bool = False,
+    retry_answers: bool = False,
+    rematch_answers: bool = False,
+) -> dict:
+    """Re-run ingestion or repair a material: rebuild index, retry failed PDF pages, switch OCR/vision mode, detect paper sets, or rematch answers.
 
     Args:
-        material_id: The material id shown by list_materials or the library page.
+        material_id: Material id; leave empty to use the material selected in the UI.
+        pdf_mode: "auto", "ocr", or "vision". Omit to keep the current setting.
+        ocr_engine: "deepseek" or "local". Only meaningful for ocr mode.
+        pages: Optional specific PDF page numbers to re-recognize.
+        retry_incomplete: Retry only pages whose recognition is incomplete/failed.
+        index_paper: Build a search index for a paper book PDF.
+        detect_paper: Run paper-set detection on a PDF.
+        retry_answers: Retry parsing the uploaded answer PDF.
+        rematch_answers: Re-match already parsed answers to detected paper sets.
     """
+    resolved = resolve_material_id(tool_context, material_id)
+    if not resolved:
+        return {"status": "error", "message": "请提供 material_id，或先在资料库展开一份资料。"}
+    try:
+        request = ReindexRequest(
+            pdf_mode=pdf_mode or None,
+            ocr_engine=ocr_engine or None,
+            pages=pages,
+            retry_incomplete=retry_incomplete,
+            index_paper=index_paper,
+            detect_paper=detect_paper,
+            retry_answers=retry_answers,
+            rematch_answers=rematch_answers,
+        )
+    except Exception as exc:  # noqa: BLE001 - return validation failure to the model
+        return {"status": "error", "message": f"重新索引参数不合法：{str(exc)[:200]}"}
     async with SessionLocal() as db:
         try:
-            material = await reindex_service(db, material_id, ReindexRequest(index_paper=True))
+            material = await reindex_service(db, resolved, request)
         except ParseError as exc:
             return {"status": "error", "message": str(exc)}
         brief = _material_brief(material)
+    if detect_paper:
+        message = "已重新提交套卷识别任务，可用 get_material_overview 查看进度。"
+    elif retry_answers or rematch_answers:
+        message = "已重新提交答案解析/匹配任务，可用 get_material_overview 查看进度。"
+    elif pages:
+        message = f"已重新提交第 {', '.join(str(page) for page in pages)} 页的识别任务。"
+    elif retry_incomplete:
+        message = "已重新提交未完成页面的重试任务。"
+    else:
+        message = "已重新提交入库/索引任务，可用 get_material_overview 或 wait_for_material_ingest 查看进度。"
     return {
         "status": "success",
         "material": brief,
-        "message": "已重新提交索引，稍后查看状态。",
+        "message": message,
     }
+
+
+async def wait_for_material_ingest(
+    tool_context: ToolContext,
+    material_id: str = "",
+    timeout_seconds: int = 30,
+) -> dict:
+    """Wait for the latest ingestion/reindex job of a material to finish (default up to 30s).
+
+    Args:
+        material_id: Material id; leave empty to use the selected material.
+        timeout_seconds: Maximum seconds to wait, 1-60.
+    """
+    resolved = resolve_material_id(tool_context, material_id)
+    if not resolved:
+        return {"status": "error", "message": "请提供 material_id，或先在资料库展开一份资料。"}
+    try:
+        timeout = max(1, min(int(timeout_seconds or 30), 60))
+    except (TypeError, ValueError):
+        timeout = 30
+    deadline = time.monotonic() + timeout
+    while True:
+        async with SessionLocal() as db:
+            job = await db.scalar(
+                select(Job)
+                .where(Job.type == "ingest", Job.payload_json.contains(resolved))
+                .order_by(Job.created_at.desc())
+                .limit(1)
+            )
+            if job is None:
+                return {"status": "success", "message": "没有找到入库任务。", "job": None}
+            payload = {
+                "job_id": job.id,
+                "status": job.status,
+                "progress": job.progress,
+                "message": job.message,
+                "error": job.error,
+            }
+            if job.status in {"done", "failed"}:
+                succeeded = job.status == "done"
+                return {
+                    "status": "success" if succeeded else "error",
+                    "job": payload,
+                    "message": (
+                        f"入库任务完成：{job.message}"
+                        if succeeded
+                        else f"入库任务失败：{job.error or job.message}"
+                    ),
+                }
+        if time.monotonic() >= deadline:
+            return {
+                "status": "success",
+                "job": payload,
+                "message": (
+                    f"任务仍在处理中（{payload['status']} "
+                    f"{round((payload['progress'] or 0) * 100)}%）：{payload['message']}"
+                ),
+            }
+        await asyncio.sleep(1)
 
 
 async def _deepseek_config():

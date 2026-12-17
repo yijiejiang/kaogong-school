@@ -31,7 +31,7 @@ from app.services.deepseek_tools import resolve_config as resolve_deepseek
 from app.services.harness_context import build_harness_context
 from app.services.llm import resolve_role_model, role_model_config
 from app.services.settings_service import llm_configured, load_chat_settings, load_llm_settings
-from app.services.usage import record_usage
+from app.services.usage import record_harness_usage, record_usage
 
 logger = logging.getLogger(__name__)
 
@@ -94,8 +94,26 @@ _TOOL_ARG_KEYS: dict[str, tuple[str, ...]] = {
     "save_knowledge": ("title",),
     "save_skill": ("name",),
     "generate_exam": ("subject", "module", "question_count"),
-    "reindex_material": ("material_id",),
-    "list_materials": (),
+    "reindex_material": ("material_id", "pages", "pdf_mode"),
+    "list_materials": ("query", "status"),
+    "get_material_overview": ("material_id",),
+    "read_material_pages": ("material_id", "pages"),
+    "get_paper_set_detail": ("set_id",),
+    "locate_answer_book_pages": ("set_title", "material_id"),
+    "read_answer_book_pages": ("material_id", "pages"),
+    "read_answer_book_for_set": ("set_title", "material_id"),
+    "save_paper_set_answers": ("set_id",),
+    "reverify_paper_set": ("set_id",),
+    "wait_for_material_ingest": ("material_id",),
+    "list_review_questions": ("material_id", "reason", "limit"),
+    "get_question_detail": ("question_id",),
+    "lookup_question_answers": ("question_ids",),
+    "review_question": ("question_id", "answer"),
+    "review_questions_batch": ("dry_run",),
+    "repair_question_context": ("question_id",),
+    "save_question_context": ("question_id",),
+    "recrop_question": ("question_id",),
+    "inspect_question_image": ("question_id",),
 }
 
 
@@ -130,6 +148,19 @@ def _tool_summary(response: object) -> tuple[str, str]:
     message = _short_text(response.get("message"), 160)
     if message:
         return status, message
+    if isinstance(response.get("total_matched"), int):
+        pending = response.get("total_pending")
+        return status, f"匹配 {response['total_matched']} 道待复核题" + (
+            f"（共 {pending} 道）" if isinstance(pending, int) else ""
+        )
+    if isinstance(response.get("succeeded"), int) and isinstance(
+        response.get("failed"), int
+    ):
+        return status, f"成功 {response['succeeded']}，失败 {response['failed']}"
+    if isinstance(response.get("found_count"), int):
+        return status, f"找到 {response['found_count']} 条答案"
+    if isinstance(response.get("incomplete_page_count"), int):
+        return status, f"共 {response.get('pdf_pages', 0)} 页，{response['incomplete_page_count']} 页待处理"
     for key, label in (
         ("results", "条结果"),
         ("materials", "份资料"),
@@ -433,6 +464,7 @@ async def _stream_harness(
     session_args = {"app_name": APP_NAME, "user_id": user_id, "session_id": session_id}
     invocation_id = uuid.uuid4().hex
     task = None
+    usage_payload: dict[str, int] = {}
     try:
         session = await service.get_session(
             **session_args, config=GetSessionConfig(num_recent_events=32),
@@ -551,6 +583,33 @@ async def _stream_harness(
                 "status": str(tool.get("status") or "done"),
                 "summary": str(tool.get("summary") or ""),
             })
+        try:
+            usage = reply.usage if isinstance(reply, HarnessReply) else {}
+            prompt_tokens = (
+                int(usage.get("input_tokens") or 0)
+                + int(usage.get("cache_read_tokens") or 0)
+                + int(usage.get("cache_write_tokens") or 0)
+            )
+            completion_tokens = int(usage.get("output_tokens") or 0)
+            if prompt_tokens or completion_tokens:
+                async with SessionLocal() as db:
+                    await record_harness_usage(
+                        db,
+                        user_id=user_id,
+                        session_id=session_id,
+                        llm=llm,
+                        api_base=endpoint.api_base,
+                        model=settings.study_report_dsh_model,
+                        usage=usage,
+                    )
+                    await db.commit()
+                usage_payload = {
+                    "prompt_tokens": prompt_tokens,
+                    "completion_tokens": completion_tokens,
+                    "total_tokens": prompt_tokens + completion_tokens,
+                }
+        except Exception:
+            logger.exception("failed to persist DeepSeek Harness usage")
         session = await service.get_session(
             **session_args, config=GetSessionConfig(num_recent_events=1),
         )
@@ -561,8 +620,12 @@ async def _stream_harness(
             content=types.Content(role="model", parts=[types.Part.from_text(text=answer)]),
         ))
         yield _sse({"type": "message", "author": HARNESS_AUTHOR, "text": answer})
-    except TimeoutError:
-        yield _sse({"type": "error", "message": "DeepSeek Harness 回复超时，可重新 @ 它试一次。"})
+    except TimeoutError as exc:
+        detail = str(exc).strip()
+        yield _sse({
+            "type": "error",
+            "message": detail or "DeepSeek Harness 运行超过 30 分钟，已停止；请拆分任务后重新发起。",
+        })
     except HarnessReportError as exc:
         yield _sse({"type": "error", "message": str(exc)})
     except Exception:
@@ -572,7 +635,7 @@ async def _stream_harness(
         if task is not None and not task.done():
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-    yield _sse({"type": "done", "usage": {}, "session_id": session_id})
+    yield _sse({"type": "done", "usage": usage_payload, "session_id": session_id})
 
 
 @router.post("/stream")
@@ -618,6 +681,7 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
             root_agent = create_study_assistant(
                 llm, attempt_id=req.attempt_id or "", session_id=session_id,
                 write_key=(req.request_id or uuid.uuid4().hex) if cfg.assistant_exam_writes else "",
+                page=req.page, material_id=req.material_id, exam_id=req.exam_id,
             )
         else:
             root_agent = create_root_agent(
@@ -625,6 +689,9 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
                 attempt_id=req.attempt_id or "",
                 continue_with=req.continue_with or "",
                 session_hint=session_id,
+                page=req.page,
+                material_id=req.material_id,
+                exam_id=req.exam_id,
             )
         runner = RootFirstRunner(
             agent=root_agent, app_name=APP_NAME, session_service=session_service

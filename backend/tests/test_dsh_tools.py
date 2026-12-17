@@ -583,26 +583,58 @@ def test_chat_harness_streams_reasoning_and_tool_events_live(monkeypatch) -> Non
         return HarnessReply("处理完成。", [{
             "call_id": "c1", "name": "list_review_questions",
             "detail": "{}", "status": "done", "summary": "2 道",
-        }])
+        }], usage={
+            "input_tokens": 120, "output_tokens": 30,
+            "cache_read_tokens": 80, "cache_write_tokens": 0,
+            "total_tokens": 230,
+        })
 
     monkeypatch.setattr(chat, "run_harness_chat", run_harness)
     monkeypatch.setattr(
         chat, "resolve_deepseek",
         lambda llm: DeepSeekConfig(
-            api_base="https://deepseek.invalid", api_key="test-key",
+            api_base="https://api.deepseek.com", api_key="test-key",
         ),
     )
+
+    async def collect_usage():
+        from sqlalchemy import delete, select
+
+        from app.db.models import LlmUsage
+        from app.db.session import SessionLocal
+
+        async with SessionLocal() as db:
+            rows = list((await db.scalars(select(LlmUsage).where(
+                LlmUsage.user_id == "pytest-harness-stream",
+                LlmUsage.role == "deepseek_harness",
+            ))).all())
+            result = [
+                (row.prompt_tokens, row.completion_tokens, row.total_tokens, row.provider)
+                for row in rows
+            ]
+            await db.execute(delete(LlmUsage).where(
+                LlmUsage.user_id == "pytest-harness-stream",
+            ))
+            await db.commit()
+            return result
+
     with TestClient(app) as client:
         response = client.post("/api/chat/stream", json={
             "message": "看看待复核题", "assistant_mode": "dsh",
             "user_id": "pytest-harness-stream",
         })
+        recorded_usage = client.portal.call(collect_usage)
     assert response.status_code == 200
     events = [
         json.loads(line[6:])
         for line in response.text.splitlines()
         if line.startswith("data: ")
     ]
+    done = next(event for event in events if event["type"] == "done")
+    assert done["usage"] == {
+        "prompt_tokens": 200, "completion_tokens": 30, "total_tokens": 230,
+    }
+    assert recorded_usage == [(200, 30, 230, "deepseek")]
     types = [event["type"] for event in events]
     assert types.count("reasoning") == 2
     assert types.index("reasoning") < types.index("tool_call")
@@ -617,3 +649,26 @@ def test_chat_harness_streams_reasoning_and_tool_events_live(monkeypatch) -> Non
         event.get("type") == "message" and event.get("text") == "处理完成。"
         for event in events
     )
+
+
+def test_harness_usage_totals_from_assistant_messages() -> None:
+    from app.services.deepseek_harness_runner import _usage_totals
+
+    events = [
+        {"type": "assistant/message", "data": {"usage": {
+            "inputTokens": 253, "outputTokens": 77,
+            "cacheReadTokens": 384, "cacheWriteTokens": 0, "totalTokens": 714,
+        }}},
+        {"type": "tool/result"},
+        {"type": "assistant/message", "data": {"usage": {
+            "inputTokens": 220, "outputTokens": 53,
+            "cacheReadTokens": 512, "cacheWriteTokens": 0, "totalTokens": 785,
+        }}},
+    ]
+    assert _usage_totals(events) == {
+        "input_tokens": 473,
+        "output_tokens": 130,
+        "cache_read_tokens": 896,
+        "cache_write_tokens": 0,
+        "total_tokens": 1499,
+    }

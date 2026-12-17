@@ -30,6 +30,7 @@ ROLE_LABELS = {
     "deck": "知识演示",
     "paper": "纸卷批改",
     "vision": "图片识题",
+    "deepseek_harness": "DeepSeek Harness",
 }
 
 

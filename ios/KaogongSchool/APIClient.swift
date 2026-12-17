@@ -235,6 +235,9 @@ actor APIClient {
         attemptId: String? = nil,
         continueWith: String? = nil,
         useHarness: Bool = false,
+        page: String? = nil,
+        materialId: String? = nil,
+        examId: String? = nil,
         requestId: String = UUID().uuidString
     ) -> AsyncThrowingStream<ChatEvent, Error> {
         AsyncThrowingStream { continuation in
@@ -255,6 +258,9 @@ actor APIClient {
                     if let continueWith, !continueWith.isEmpty {
                         payload["continue_with"] = continueWith
                     }
+                    if let page { payload["page"] = page }
+                    if let materialId { payload["material_id"] = materialId }
+                    if let examId { payload["exam_id"] = examId }
                     if useHarness { payload["assistant_mode"] = "dsh" }
                     request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 

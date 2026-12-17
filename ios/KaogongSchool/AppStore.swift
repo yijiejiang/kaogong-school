@@ -2,6 +2,17 @@ import Foundation
 import SwiftUI
 
 @MainActor
+private final class StreamContext {
+    var key: String
+    var pendingUI: [String: UIComponent] = [:]
+    var traceMessageId: String?
+
+    init(key: String) {
+        self.key = key
+    }
+}
+
+@MainActor
 final class AppStore: ObservableObject {
     @Published var settings: SettingsBundle?
     @Published var sessions: [SessionSummary] = []
@@ -16,9 +27,10 @@ final class AppStore: ObservableObject {
     @Published var requestedTab = 0
     @Published var pendingQuestion: String?
 
-    private var streamTask: Task<Void, Never>?
-    private var pendingUI: [String: UIComponent] = [:]
-    private var traceMessageId: String?
+    private var threads: [String: [ChatMessage]] = [:]
+    private var busySessions: Set<String> = []
+    private var streamTasks: [String: Task<Void, Never>] = [:]
+    private var threadAuthors: [String: String] = [:]
 
     func bootstrap() async {
         await loadSettings()
@@ -42,13 +54,10 @@ final class AppStore: ObservableObject {
     }
 
     func newChat() {
-        streamTask?.cancel()
-        isStreaming = false
         activeSessionId = nil
         messages = []
         activeAuthor = "counselor"
-        pendingUI = [:]
-        traceMessageId = nil
+        isStreaming = false
         errorMessage = nil
     }
 
@@ -70,21 +79,38 @@ final class AppStore: ObservableObject {
     }
 
     func open(session: SessionSummary) async {
-        guard !isStreaming else { return }
         activeSessionId = session.id
+        errorMessage = nil
+        if busySessions.contains(session.id) {
+            publishActive()
+            activeAuthor = threadAuthors[session.id]
+                ?? messages.last(where: { $0.role == .assistant })?.author
+                ?? "counselor"
+            return
+        }
+        publishActive()
         do {
-            messages = try await APIClient.shared.messages(sessionId: session.id)
-            activeAuthor = messages.last(where: { $0.role == .assistant })?.author ?? "counselor"
+            let history = try await APIClient.shared.messages(sessionId: session.id)
+            guard activeSessionId == session.id else { return }
+            threads[session.id] = history
+            messages = history
+            isStreaming = false
+            activeAuthor = history.last(where: { $0.role == .assistant })?.author ?? "counselor"
+            threadAuthors[session.id] = activeAuthor
         } catch {
-            errorMessage = Self.friendlyError(error)
+            if activeSessionId == session.id {
+                errorMessage = Self.friendlyError(error)
+            }
         }
     }
 
     func stop() {
-        streamTask?.cancel()
-        streamTask = nil
-        isStreaming = false
-        finishStreamingMessages()
+        guard let key = activeSessionId else { return }
+        streamTasks[key]?.cancel()
+        streamTasks.removeValue(forKey: key)
+        busySessions.remove(key)
+        finishStreamingMessages(key)
+        publishActive()
     }
 
     func send(_ text: String) {
@@ -104,73 +130,149 @@ final class AppStore: ObservableObject {
     }
 
     func send(
-        _ text: String, attemptId: String?, continueWith: String? = nil, useHarness: Bool = false
+        _ text: String,
+        attemptId: String?,
+        continueWith: String? = nil,
+        useHarness: Bool = false,
+        page: String? = nil,
+        materialId: String? = nil,
+        examId: String? = nil
     ) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isStreaming else { return }
+        guard !trimmed.isEmpty else { return }
+        if let active = activeSessionId, busySessions.contains(active) { return }
         if let attemptId, !attemptId.isEmpty {
             activeAttemptId = attemptId
         }
+        let existingSessionId = activeSessionId.flatMap {
+            $0.hasPrefix("draft-") ? nil : $0
+        }
+        let sessionKey = activeSessionId ?? "draft-\(UUID().uuidString)"
+        if activeSessionId == nil {
+            activeSessionId = sessionKey
+        }
         errorMessage = nil
-        pendingUI = [:]
-        traceMessageId = nil
-        messages.append(ChatMessage(role: .user, author: "user", content: trimmed))
+        let context = StreamContext(key: sessionKey)
+        busySessions.insert(sessionKey)
+        mutateThread(sessionKey) { thread in
+            thread.append(ChatMessage(role: .user, author: "user", content: trimmed))
+        }
         isStreaming = true
-        activeAuthor = useHarness ? "deepseek_harness" : "counselor"
+        let initialAuthor = useHarness ? "deepseek_harness" : "counselor"
+        activeAuthor = initialAuthor
+        threadAuthors[sessionKey] = initialAuthor
+        let requestAttempt = attemptId ?? activeAttemptId
 
-        streamTask = Task {
+        let task = Task { [weak self] in
+            guard let self else { return }
             do {
                 let stream = await APIClient.shared.streamChat(
                     message: trimmed,
-                    sessionId: activeSessionId,
-                    attemptId: attemptId ?? activeAttemptId,
+                    sessionId: existingSessionId,
+                    attemptId: requestAttempt,
                     continueWith: continueWith,
-                    useHarness: useHarness
+                    useHarness: useHarness,
+                    page: page,
+                    materialId: materialId,
+                    examId: examId
                 )
                 for try await event in stream {
-                    handle(event)
+                    self.handle(event, context: context)
                 }
             } catch {
                 if !Task.isCancelled {
-                    errorMessage = Self.friendlyError(error)
+                    self.reportError(Self.friendlyError(error), context: context)
                 }
             }
+            self.busySessions.remove(context.key)
+            self.finishStreamingMessages(context.key)
+            self.streamTasks.removeValue(forKey: context.key)
+            if self.activeSessionId == context.key {
+                self.publishActive()
+            }
+            await self.loadSessions()
+        }
+        streamTasks[sessionKey] = task
+    }
+
+    private func publishActive() {
+        guard let key = activeSessionId else {
+            messages = []
             isStreaming = false
-            finishStreamingMessages()
-            await loadSessions()
+            return
+        }
+        messages = threads[key] ?? []
+        isStreaming = busySessions.contains(key)
+    }
+
+    private func mutateThread(_ key: String, _ body: (inout [ChatMessage]) -> Void) {
+        var thread = threads[key] ?? []
+        body(&thread)
+        threads[key] = thread
+        if activeSessionId == key {
+            messages = thread
+            isStreaming = busySessions.contains(key)
         }
     }
 
-    private func handle(_ event: ChatEvent) {
+    private func reportError(_ message: String, context: StreamContext) {
+        if activeSessionId == context.key {
+            errorMessage = message
+        } else {
+            mutateThread(context.key) { thread in
+                thread.append(
+                    ChatMessage(role: .system, author: "system", content: message)
+                )
+            }
+        }
+    }
+
+    private func handle(_ event: ChatEvent, context: StreamContext) {
         switch event.type {
         case "session":
-            if let id = event.sessionId { activeSessionId = id }
+            moveThread(from: context.key, to: event.sessionId ?? "", context: context)
         case "delta":
             let author = event.author ?? "counselor"
-            activeAuthor = author
+            if activeSessionId == context.key {
+                activeAuthor = author
+                threadAuthors[context.key] = author
+            }
             let chunk = event.text ?? ""
             guard !chunk.isEmpty else { return }
-            let index = ensureAssistant(author: author)
-            messages[index].content += chunk
+            let index = ensureAssistant(author: author, context: context)
+            mutateThread(context.key) { thread in
+                if index < thread.count {
+                    thread[index].content += chunk
+                }
+            }
         case "message":
             let author = event.author ?? "counselor"
-            activeAuthor = author
-            let index = ensureAssistant(author: author)
-            messages[index].content = event.text ?? messages[index].content
-            messages[index].streaming = false
-            if let ui = pendingUI.removeValue(forKey: author) {
-                messages[index].ui = ui
+            if activeSessionId == context.key {
+                activeAuthor = author
+                threadAuthors[context.key] = author
+            }
+            let index = ensureAssistant(author: author, context: context)
+            mutateThread(context.key) { thread in
+                guard index < thread.count else { return }
+                thread[index].content = event.text ?? thread[index].content
+                thread[index].streaming = false
+                if let ui = context.pendingUI.removeValue(forKey: author) {
+                    thread[index].ui = ui
+                }
             }
         case "reasoning":
-            pushReasoning(event.text ?? "")
+            pushReasoning(event.text ?? "", context: context)
         case "transfer":
             if let to = event.to {
-                activeAuthor = to
+                if activeSessionId == context.key {
+                    activeAuthor = to
+                    threadAuthors[context.key] = to
+                }
                 var step = TraceStep(id: UUID().uuidString, kind: .transfer)
                 step.from = event.from ?? "counselor"
                 step.to = to
                 step.status = .done
-                pushTrace(step)
+                pushTrace(step, context: context)
             }
         case "tool_call":
             guard let name = event.name, !name.isEmpty else { return }
@@ -181,76 +283,130 @@ final class AppStore: ObservableObject {
             )
             step.name = name
             step.detail = event.detail ?? ""
-            pushTrace(step)
+            pushTrace(step, context: context)
         case "tool_result":
             guard let name = event.name, !name.isEmpty else { return }
             finishTrace(
                 callId: event.callId ?? "",
                 name: name,
                 status: event.status ?? "done",
-                summary: event.summary ?? ""
+                summary: event.summary ?? "",
+                context: context
             )
         case "ui":
             if let component = event.component {
                 let author = event.author ?? "counselor"
-                if let index = messages.lastIndex(where: { $0.role == .assistant && $0.author == author }) {
-                    messages[index].ui = component
-                } else {
-                    pendingUI[author] = component
+                if activeSessionId == context.key {
+                    activeAuthor = author
+                }
+                var pending = false
+                mutateThread(context.key) { thread in
+                    if let index = thread.lastIndex(where: {
+                        $0.role == .assistant && $0.author == author
+                    }) {
+                        thread[index].ui = component
+                    } else {
+                        pending = true
+                    }
+                }
+                if pending {
+                    context.pendingUI[author] = component
                 }
             }
         case "error":
-            errorMessage = event.message ?? "对话失败"
+            reportError(event.message ?? "对话失败", context: context)
         default:
             break
         }
     }
 
-    private func ensureAssistant(author: String) -> Int {
-        if let index = messages.lastIndex(where: { $0.role == .assistant && $0.author == author && $0.streaming }) {
-            return index
+    private func moveThread(from oldKey: String, to newKey: String, context: StreamContext) {
+        guard !newKey.isEmpty, oldKey != newKey else { return }
+        context.key = newKey
+        if let thread = threads.removeValue(forKey: oldKey) {
+            threads[newKey] = thread
         }
-        var message = ChatMessage(role: .assistant, author: author, content: "", streaming: true)
-        message.ui = pendingUI.removeValue(forKey: author)
-        messages.append(message)
-        return messages.count - 1
-    }
-
-    private func ensureTraceMessage() -> Int {
-        if let id = traceMessageId,
-           let index = messages.lastIndex(where: { $0.id == id }) {
-            return index
+        if busySessions.remove(oldKey) != nil {
+            busySessions.insert(newKey)
         }
-        let message = ChatMessage(
-            role: .trace,
-            author: "system",
-            content: "",
-            streaming: true
-        )
-        traceMessageId = message.id
-        messages.append(message)
-        return messages.count - 1
+        if let task = streamTasks.removeValue(forKey: oldKey) {
+            streamTasks[newKey] = task
+        }
+        if let author = threadAuthors.removeValue(forKey: oldKey) {
+            threadAuthors[newKey] = author
+        }
+        if activeSessionId == oldKey {
+            activeSessionId = newKey
+            publishActive()
+        }
     }
 
-    private func pushTrace(_ step: TraceStep) {
-        let index = ensureTraceMessage()
-        messages[index].trace.append(step)
+    private func ensureAssistant(author: String, context: StreamContext) -> Int {
+        var found: Int?
+        mutateThread(context.key) { thread in
+            if let index = thread.lastIndex(where: {
+                $0.role == .assistant && $0.author == author && $0.streaming
+            }) {
+                found = index
+                return
+            }
+            var message = ChatMessage(
+                role: .assistant, author: author, content: "", streaming: true
+            )
+            message.ui = context.pendingUI.removeValue(forKey: author)
+            thread.append(message)
+            found = thread.count - 1
+        }
+        return found ?? 0
     }
 
-    private func pushReasoning(_ text: String) {
+    private func ensureTraceMessage(context: StreamContext) -> Int {
+        var found: Int?
+        mutateThread(context.key) { thread in
+            if let id = context.traceMessageId,
+               let index = thread.lastIndex(where: { $0.id == id }) {
+                found = index
+                return
+            }
+            let message = ChatMessage(
+                role: .trace,
+                author: "system",
+                content: "",
+                streaming: true
+            )
+            context.traceMessageId = message.id
+            thread.append(message)
+            found = thread.count - 1
+        }
+        return found ?? 0
+    }
+
+    private func pushTrace(_ step: TraceStep, context: StreamContext) {
+        let index = ensureTraceMessage(context: context)
+        mutateThread(context.key) { thread in
+            if index < thread.count {
+                thread[index].trace.append(step)
+            }
+        }
+    }
+
+    private func pushReasoning(_ text: String, context: StreamContext) {
         let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !content.isEmpty else { return }
-        let index = ensureTraceMessage()
-        if let last = messages[index].trace.indices.last,
-           messages[index].trace[last].kind == .thinking {
-            let existing = messages[index].trace[last].detail
-            messages[index].trace[last].detail = existing.isEmpty
-                ? content : existing + "\n\n" + content
-        } else {
-            var step = TraceStep(id: UUID().uuidString, kind: .thinking)
-            step.detail = content
-            step.status = .done
-            messages[index].trace.append(step)
+        let index = ensureTraceMessage(context: context)
+        mutateThread(context.key) { thread in
+            guard index < thread.count else { return }
+            if let last = thread[index].trace.indices.last,
+               thread[index].trace[last].kind == .thinking {
+                let existing = thread[index].trace[last].detail
+                thread[index].trace[last].detail = existing.isEmpty
+                    ? content : existing + "\n\n" + content
+            } else {
+                var step = TraceStep(id: UUID().uuidString, kind: .thinking)
+                step.detail = content
+                step.status = .done
+                thread[index].trace.append(step)
+            }
         }
     }
 
@@ -258,37 +414,43 @@ final class AppStore: ObservableObject {
         callId: String,
         name: String,
         status: String,
-        summary: String
+        summary: String,
+        context: StreamContext
     ) {
-        let index = ensureTraceMessage()
+        let index = ensureTraceMessage(context: context)
         let stepStatus: TraceStep.Status = status == "error" ? .error : .done
-        if let stepIndex = messages[index].trace.firstIndex(where: { step in
-            step.kind == .tool && step.status == .running &&
-                (callId.isEmpty ? step.name == name : step.id == callId)
-        }) {
-            messages[index].trace[stepIndex].status = stepStatus
-            messages[index].trace[stepIndex].summary = summary
-        } else {
-            var step = TraceStep(
-                id: callId.isEmpty ? UUID().uuidString : callId,
-                kind: .tool
-            )
-            step.name = name
-            step.summary = summary
-            step.status = stepStatus
-            messages[index].trace.append(step)
+        mutateThread(context.key) { thread in
+            guard index < thread.count else { return }
+            if let stepIndex = thread[index].trace.firstIndex(where: { step in
+                step.kind == .tool && step.status == .running &&
+                    (callId.isEmpty ? step.name == name : step.id == callId)
+            }) {
+                thread[index].trace[stepIndex].status = stepStatus
+                thread[index].trace[stepIndex].summary = summary
+            } else {
+                var step = TraceStep(
+                    id: callId.isEmpty ? UUID().uuidString : callId,
+                    kind: .tool
+                )
+                step.name = name
+                step.summary = summary
+                step.status = stepStatus
+                thread[index].trace.append(step)
+            }
         }
     }
 
-    private func finishStreamingMessages() {
-        for index in messages.indices {
-            if messages[index].streaming {
-                messages[index].streaming = false
-            }
-            if messages[index].role == .trace {
-                for stepIndex in messages[index].trace.indices
-                where messages[index].trace[stepIndex].status == .running {
-                    messages[index].trace[stepIndex].status = .done
+    private func finishStreamingMessages(_ key: String) {
+        mutateThread(key) { thread in
+            for index in thread.indices {
+                if thread[index].streaming {
+                    thread[index].streaming = false
+                }
+                if thread[index].role == .trace {
+                    for stepIndex in thread[index].trace.indices
+                    where thread[index].trace[stepIndex].status == .running {
+                        thread[index].trace[stepIndex].status = .done
+                    }
                 }
             }
         }

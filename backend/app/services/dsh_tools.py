@@ -21,7 +21,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import DATA_DIR, UPLOAD_DIR
-from app.db.models import Material, MaterialPdfPage, PaperSet, Question
+from app.db.models import Chunk, Job, Material, MaterialPdfPage, PaperSet, Question
 from app.rag.ocr import ocr_image
 from app.services.answer_key import (
     _numbered_practice_key,
@@ -281,7 +281,9 @@ async def _deepseek_config(db: AsyncSession):
     return config if config.ready else None
 
 
-async def list_materials(db: AsyncSession, query: str = "", limit: int = 10) -> dict:
+async def list_materials(
+    db: AsyncSession, query: str = "", limit: int = 10, status: str = ""
+) -> dict:
     try:
         limit = max(1, min(int(limit or 10), 20))
     except (TypeError, ValueError):
@@ -312,6 +314,8 @@ async def list_materials(db: AsyncSession, query: str = "", limit: int = 10) -> 
             matches = [row for _, _, row in scored]
     else:
         matches = rows
+    if status:
+        matches = [row for row in matches if row.status == status]
 
     selected = matches[:limit]
     materials = []
@@ -320,13 +324,22 @@ async def list_materials(db: AsyncSession, query: str = "", limit: int = 10) -> 
         materials.append({
             "material_id": row.id,
             "title": row.title,
+            "kind": row.kind,
             "status": row.status,
+            "subject": row.subject,
+            "module": row.module,
+            "chunk_count": row.chunk_count,
+            "has_search_index": row.chunk_count > 0,
             "doc_kind": row.doc_kind,
             "pdf_pages": row.pdf_page_count,
+            "pdf_mode": row.pdf_mode,
+            "ocr_engine": row.ocr_engine,
             "pdf_index_status": row.pdf_index_status,
             "detection_status": row.detection_status,
             "answer_status": row.answer_status,
             "answer_filename": row.answer_filename,
+            "error": row.error,
+            "source_url": row.source_url,
             **summary,
         })
     result: dict[str, Any] = {"materials": materials, "count": len(materials)}
@@ -373,6 +386,37 @@ async def get_material_overview(db: AsyncSession, material_id: str) -> dict:
             "answer_issues": issues,
             "answers": _answers_map(row),
         })
+    page_rows = list(
+        (
+            await db.scalars(
+                select(MaterialPdfPage)
+                .where(MaterialPdfPage.material_id == material.id)
+                .order_by(MaterialPdfPage.page)
+            )
+        ).all()
+    )
+    page_status_counts = Counter(row.status for row in page_rows)
+    incomplete_pages = [
+        {
+            "page": row.page,
+            "status": row.status,
+            "method": row.method,
+            "warning": row.warning,
+        }
+        for row in page_rows
+        if row.status not in {"ready", "blank"}
+    ]
+    indexed_pages = await db.scalar(
+        select(func.count(func.distinct(Chunk.page))).where(
+            Chunk.material_id == material.id
+        )
+    )
+    latest_job = await db.scalar(
+        select(Job)
+        .where(Job.type == "ingest", Job.payload_json.contains(material.id))
+        .order_by(Job.created_at.desc())
+        .limit(1)
+    )
     return {
         "material_id": material.id,
         "title": material.title,
@@ -386,6 +430,18 @@ async def get_material_overview(db: AsyncSession, material_id: str) -> dict:
         "answer_status": material.answer_status,
         "answer_filename": material.answer_filename,
         "answer_section_count": material.answer_section_count,
+        "extract_questions": material.extract_questions,
+        "page_status_counts": dict(page_status_counts),
+        "incomplete_pages": incomplete_pages[:30],
+        "incomplete_page_count": len(incomplete_pages),
+        "indexed_pages": int(indexed_pages or 0),
+        "latest_ingestion": {
+            "job_id": latest_job.id,
+            "status": latest_job.status,
+            "progress": latest_job.progress,
+            "message": latest_job.message,
+            "error": latest_job.error,
+        } if latest_job else None,
         "paper_set_count": len(paper_sets),
         "sets_with_answer_issues": sets_with_issues,
         "pending_answer_total": pending_total,

@@ -48,6 +48,8 @@ RESOURCE_TOOLS = {
 }
 EVENT_DETAIL_LIMIT = 8000
 EVENT_SUMMARY_LIMIT = 8000
+CHAT_TOTAL_TIMEOUT = 1800.0
+CHAT_IDLE_TIMEOUT = 900.0
 
 
 def _clip_event_text(text: str, limit: int) -> str:
@@ -60,10 +62,15 @@ class HarnessReportError(RuntimeError):
     pass
 
 
+class HarnessTimeoutError(TimeoutError):
+    pass
+
+
 @dataclass
 class HarnessReply:
     text: str
     tools: list[dict] = field(default_factory=list)
+    usage: dict[str, int] = field(default_factory=dict)
 
 
 def _database_url() -> str:
@@ -77,10 +84,15 @@ def _database_url() -> str:
 
 async def run_harness_report(
     snapshot: dict, *, python: str, model: str, api_key: str, api_base: str,
+    usage_out: dict[str, int] | None = None,
 ) -> str:
-    return await _run_harness(
+    result = await _run_harness(
         "report", snapshot, python=python, model=model, api_key=api_key, api_base=api_base,
     )
+    assert isinstance(result, HarnessReply)
+    if usage_out is not None:
+        usage_out.update(result.usage)
+    return result.text
 
 
 async def run_harness_chat(
@@ -109,7 +121,8 @@ async def run_harness_chat(
     reply = await _run_harness(
         "chat", {"近期对话": history, "应用上下文": context, "当前请求": message},
         python=python, model=model, api_key=api_key, api_base=api_base,
-        extra_env=extra_env, timeout=300, on_event=on_event,
+        extra_env=extra_env, timeout=CHAT_TOTAL_TIMEOUT,
+        idle_timeout=CHAT_IDLE_TIMEOUT, on_event=on_event,
     )
     assert isinstance(reply, HarnessReply)
     return reply
@@ -137,7 +150,7 @@ def _chat_patches() -> list[dict]:
                         "cwd": backend_dir,
                         "env": server_env,
                         "startupTimeoutMs": 30000,
-                        "toolCallTimeoutMs": 240000,
+                        "toolCallTimeoutMs": 600000,
                     }
                 }
             },
@@ -151,6 +164,7 @@ async def _run_harness(
     python: str, model: str, api_key: str, api_base: str,
     extra_env: dict[str, str] | None = None,
     timeout: float = 165,
+    idle_timeout: float = 0,
     on_event: Callable[[dict], None] | None = None,
 ) -> str | HarnessReply:
     if os.name != "posix":
@@ -189,7 +203,18 @@ async def _run_harness(
             worker.stdin.close()
             result_data: dict | None = None
             while True:
-                raw = await worker.stdout.readline()
+                if idle_timeout:
+                    try:
+                        raw = await asyncio.wait_for(
+                            worker.stdout.readline(), timeout=idle_timeout
+                        )
+                    except TimeoutError as exc:
+                        raise HarnessTimeoutError(
+                            f"DeepSeek Harness 已连续 {int(idle_timeout // 60)} 分钟没有响应，"
+                            "本次运行已停止；请重新发起或拆分任务。"
+                        ) from exc
+                else:
+                    raw = await worker.stdout.readline()
                 if not raw:
                     break
                 try:
@@ -225,10 +250,47 @@ async def _run_harness(
         text = data.get("text")
         if not isinstance(text, str) or not text.strip():
             raise HarnessReportError("DeepSeek Harness 未生成有效回复。")
-        if task == "chat":
-            tools = data.get("tools") if isinstance(data.get("tools"), list) else []
-            return HarnessReply(text=text.strip(), tools=tools)
-        return text.strip()
+        usage_data = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        usage = {
+            key: int(value)
+            for key, value in usage_data.items()
+            if isinstance(value, (int, float)) and not isinstance(value, bool)
+        }
+        tools = (
+            data.get("tools") if task == "chat" and isinstance(data.get("tools"), list) else []
+        )
+        return HarnessReply(text=text.strip(), tools=tools, usage=usage)
+
+
+def _usage_totals(events: list) -> dict[str, int]:
+    totals = {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "total_tokens": 0,
+    }
+    for event in events:
+        if not isinstance(event, dict) or event.get("type") != "assistant/message":
+            continue
+        data = event.get("data") if isinstance(event.get("data"), dict) else {}
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        for source, target in (
+            ("inputTokens", "input_tokens"),
+            ("outputTokens", "output_tokens"),
+            ("cacheReadTokens", "cache_read_tokens"),
+            ("cacheWriteTokens", "cache_write_tokens"),
+            ("totalTokens", "total_tokens"),
+        ):
+            value = usage.get(source)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                totals[target] += int(value)
+    if not totals["total_tokens"]:
+        totals["total_tokens"] = sum(
+            totals[key]
+            for key in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens")
+        )
+    return totals
 
 
 def _harness_stream_item(event: dict, call_names: dict[str, str]) -> dict | None:
@@ -380,7 +442,11 @@ def _worker() -> None:
         )
     if result.finish_reason in {"error", "aborted"}:
         raise RuntimeError("DeepSeek Harness 回复未完成")
-    output = {"type": "result", "text": result.final_response}
+    output = {
+        "type": "result",
+        "text": result.final_response,
+        "usage": _usage_totals(result.events),
+    }
     if chat:
         output["tools"] = _tool_activity(result.events)
     emit(output)
