@@ -46,6 +46,14 @@ MCP_ENV_KEYS = (
 RESOURCE_TOOLS = {
     "list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource",
 }
+EVENT_DETAIL_LIMIT = 8000
+EVENT_SUMMARY_LIMIT = 8000
+
+
+def _clip_event_text(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "\n…（已截断）"
 
 
 class HarnessReportError(RuntimeError):
@@ -249,7 +257,7 @@ def _harness_stream_item(event: dict, call_names: dict[str, str]) -> dict | None
             "type": "tool_call",
             "call_id": call_id,
             "name": name,
-            "detail": str(data.get("arguments") or "")[:600],
+            "detail": _clip_event_text(str(data.get("arguments") or ""), EVENT_DETAIL_LIMIT),
         }
     if etype == "tool/result":
         message = data.get("message") if isinstance(data.get("message"), dict) else {}
@@ -268,7 +276,7 @@ def _harness_stream_item(event: dict, call_names: dict[str, str]) -> dict | None
             "call_id": call_id,
             "name": call_names[call_id],
             "status": "error" if message.get("isError") else "done",
-            "summary": text[:500],
+            "summary": _clip_event_text(text, EVENT_SUMMARY_LIMIT),
         }
     return None
 
@@ -289,7 +297,7 @@ def _tool_activity(events: list) -> list[dict]:
             item = {
                 "call_id": call_id,
                 "name": name,
-                "detail": str(data.get("arguments") or "")[:600],
+                "detail": _clip_event_text(str(data.get("arguments") or ""), EVENT_DETAIL_LIMIT),
                 "status": "done",
                 "summary": "",
             }
@@ -309,7 +317,7 @@ def _tool_activity(events: list) -> list[dict]:
             )
             item = calls[call_id]
             item["status"] = "error" if message.get("isError") else "done"
-            item["summary"] = text[:500]
+            item["summary"] = _clip_event_text(text, EVENT_SUMMARY_LIMIT)
     return ordered
 
 

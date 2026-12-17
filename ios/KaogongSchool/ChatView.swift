@@ -677,6 +677,7 @@ private struct TraceCardView: View {
 
 private struct TraceStepRow: View {
     let step: TraceStep
+    @State private var expanded = false
 
     private static let labels: [String: String] = [
         "web_search": "联网搜索",
@@ -700,67 +701,190 @@ private struct TraceStepRow: View {
         "list_knowledge_tree": "查看知识树",
         "save_knowledge": "保存知识",
         "save_skill": "保存技能",
+        "get_material_overview": "查看资料状态",
+        "get_paper_set_detail": "查看套卷详情",
+        "read_material_pages": "读取题本页面",
+        "locate_answer_book_pages": "定位答案册页面",
+        "read_answer_book_pages": "读取答案册页面",
+        "read_answer_book_for_set": "读取套卷答案页",
+        "save_paper_set_answers": "保存套卷答案",
+        "list_review_questions": "查看待复核题",
+        "get_question_detail": "查看题目详情",
+        "lookup_question_answers": "查答案表",
+        "review_question": "复核题目",
+        "review_questions_batch": "批量复核题目",
+        "repair_question_context": "补读作答条件",
+        "save_question_context": "保存作答材料",
+        "recrop_question": "重裁题图",
+        "inspect_question_image": "检查题图",
+        "reverify_paper_set": "重新复核套卷",
     ]
 
     private static let webTools: Set<String> = [
         "web_search", "read_web_page", "import_url",
     ]
 
+    private static func pretty(_ text: String) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = trimmed.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data),
+              JSONSerialization.isValidJSONObject(object),
+              let pretty = try? JSONSerialization.data(
+                  withJSONObject: object, options: [.prettyPrinted, .sortedKeys]
+              ),
+              let string = String(data: pretty, encoding: .utf8) else {
+            return text
+        }
+        return string
+    }
+
     var body: some View {
         if step.kind == .thinking {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 4) {
-                    Image(systemName: "sparkles")
-                    Text("思考过程").font(.caption2.bold())
-                }
-                .foregroundStyle(Theme.muted)
-                Text(step.detail)
-                    .font(.caption2)
+            VStack(alignment: .leading, spacing: 0) {
+                Button {
+                    expanded.toggle()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "sparkles")
+                        Text("思考过程").font(.caption2.bold())
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .rotationEffect(.degrees(expanded ? 180 : 0))
+                    }
                     .foregroundStyle(Theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if expanded {
+                    Divider()
+                    Group {
+                        if step.detail.count > 500 {
+                            ScrollView(.vertical) {
+                                thinkingText
+                            }
+                            .frame(maxHeight: 200)
+                        } else {
+                            thinkingText
+                        }
+                    }
+                    .padding(8)
+                }
             }
-            .padding(8)
             .background(Theme.paper)
             .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line))
             .clipShape(RoundedRectangle(cornerRadius: 8))
-        } else {
+        } else if step.kind == .transfer {
             HStack(alignment: .top, spacing: 6) {
-                if step.kind == .transfer {
-                    Image(systemName: "arrow.right")
-                        .foregroundStyle(Theme.muted)
-                    Text("\(AppStore.agentName(step.from)) → \(AppStore.agentName(step.to))")
-                        .font(.caption2)
-                        .foregroundStyle(Theme.muted)
-                } else {
-                    Image(
-                        systemName: Self.webTools.contains(step.name)
-                            ? "globe" : "wrench.and.screwdriver"
-                    )
+                Image(systemName: "arrow.right")
                     .foregroundStyle(Theme.muted)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 4) {
-                            Text(Self.labels[step.name] ?? step.name)
-                                .font(.caption2.bold())
-                            if !step.detail.isEmpty {
-                                Text("· \(step.detail)")
-                                    .font(.caption2)
-                                    .foregroundStyle(Theme.muted)
-                                    .lineLimit(1)
-                            }
+                Text("\(AppStore.agentName(step.from)) → \(AppStore.agentName(step.to))")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+                Spacer(minLength: 4)
+                statusIcon
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 0) {
+                Button {
+                    expanded.toggle()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(
+                            systemName: Self.webTools.contains(step.name)
+                                ? "globe" : "wrench.and.screwdriver"
+                        )
+                        .foregroundStyle(Theme.muted)
+                        Text(step.name.isEmpty ? "tool" : step.name)
+                            .font(.system(.caption2, design: .monospaced).weight(.semibold))
+                            .lineLimit(1)
+                        if let label = Self.labels[step.name] {
+                            Text(label)
+                                .font(.caption2)
+                                .foregroundStyle(Theme.muted)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        statusIcon
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Theme.muted)
+                            .rotationEffect(.degrees(expanded ? 180 : 0))
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if expanded {
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        if !step.detail.isEmpty {
+                            payloadBlock(
+                                title: "参数", text: Self.pretty(step.detail), isError: false
+                            )
                         }
                         if !step.summary.isEmpty {
-                            Text(step.summary)
+                            payloadBlock(
+                                title: step.status == .error ? "错误" : "结果",
+                                text: Self.pretty(step.summary),
+                                isError: step.status == .error
+                            )
+                        } else if step.status == .running {
+                            Text("调用中…")
                                 .font(.caption2)
                                 .foregroundStyle(Theme.muted)
                         }
                     }
+                    .padding(8)
                 }
-                Spacer(minLength: 4)
-                statusIcon
+            }
+            .background(Theme.paper)
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Theme.line))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    private var thinkingText: some View {
+        Text(step.detail)
+            .font(.caption2)
+            .foregroundStyle(Theme.muted)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .textSelection(.enabled)
+    }
+
+    @ViewBuilder private func payloadBlock(
+        title: String, text: String, isError: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(isError ? Color.red : Theme.muted)
+            if text.count > 500 {
+                ScrollView(.vertical) {
+                    payloadText(text)
+                }
+                .frame(maxHeight: 160)
+            } else {
+                payloadText(text)
             }
         }
+        .padding(6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.background)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+
+    private func payloadText(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 10, design: .monospaced))
+            .foregroundStyle(Theme.ink.opacity(0.85))
+            .textSelection(.enabled)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder private var statusIcon: some View {

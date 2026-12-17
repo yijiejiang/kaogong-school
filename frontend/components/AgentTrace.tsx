@@ -38,6 +38,23 @@ const TOOL_LABELS: Record<string, string> = {
   list_knowledge_tree: "查看知识树",
   save_knowledge: "保存知识",
   save_skill: "保存技能",
+  get_material_overview: "查看资料状态",
+  get_paper_set_detail: "查看套卷详情",
+  read_material_pages: "读取题本页面",
+  locate_answer_book_pages: "定位答案册页面",
+  read_answer_book_pages: "读取答案册页面",
+  read_answer_book_for_set: "读取套卷答案页",
+  save_paper_set_answers: "保存套卷答案",
+  list_review_questions: "查看待复核题",
+  get_question_detail: "查看题目详情",
+  lookup_question_answers: "查答案表",
+  review_question: "复核题目",
+  review_questions_batch: "批量复核题目",
+  repair_question_context: "补读作答条件",
+  save_question_context: "保存作答材料",
+  recrop_question: "重裁题图",
+  inspect_question_image: "检查题图",
+  reverify_paper_set: "重新复核套卷",
 };
 
 const WEB_TOOLS = new Set(["web_search", "read_web_page", "import_url"]);
@@ -46,19 +63,133 @@ function agentName(key?: string): string {
   return key ? agentMeta(key).name : "系统";
 }
 
+function prettyPayload(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (typeof parsed === "string") return parsed;
+    return JSON.stringify(parsed, null, 2);
+  } catch {
+    return text;
+  }
+}
+
+function Chevron({ open }: { open: boolean }) {
+  return (
+    <ChevronDown
+      className={cn(
+        "h-3 w-3 shrink-0 text-muted transition",
+        open && "rotate-180",
+      )}
+    />
+  );
+}
+
+function StatusIcon({ status }: { status: TraceStep["status"] }) {
+  if (status === "running") {
+    return <Loader2 className="h-3 w-3 shrink-0 animate-spin text-accent" />;
+  }
+  if (status === "error") {
+    return <AlertCircle className="h-3 w-3 shrink-0 text-[#a33a2a]" />;
+  }
+  return <Check className="h-3 w-3 shrink-0 text-[#2f5d50]" />;
+}
+
+function ThinkingStep({ step }: { step: TraceStep }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="rounded-lg border border-dashed border-[#e1d6c5] bg-white/70">
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        aria-expanded={open}
+        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[10px] font-medium text-[#8a8475]"
+      >
+        <Sparkles className="h-3 w-3 shrink-0" />
+        <span>思考过程</span>
+        <span className="ml-auto flex items-center gap-1.5">
+          <Chevron open={open} />
+        </span>
+      </button>
+      {open && (
+        <div className="border-t border-[#f0ebe1] px-2.5 py-2 text-[11px] leading-5 text-[#6b6459]">
+          <div className="max-h-64 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">
+            {step.detail}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ToolStep({ step }: { step: TraceStep }) {
+  const [open, setOpen] = useState(false);
+  const Icon = WEB_TOOLS.has(step.name ?? "") ? Globe : Wrench;
+  const label = TOOL_LABELS[step.name ?? ""];
+  const args = prettyPayload(step.detail ?? "");
+  const result = prettyPayload(step.summary ?? "");
+  return (
+    <div className="rounded-lg border border-line bg-white/85">
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        aria-expanded={open}
+        title={label ? `${step.name} · ${label}` : step.name}
+        className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left"
+      >
+        <Icon className="h-3.5 w-3.5 shrink-0 text-[#8a8475]" />
+        <span className="min-w-0 truncate font-mono text-[11px] font-medium text-ink">
+          {step.name || "tool"}
+        </span>
+        {label && (
+          <span className="hidden shrink-0 text-[10px] text-muted sm:inline">
+            {label}
+          </span>
+        )}
+        <span className="ml-auto flex shrink-0 items-center gap-1.5">
+          <StatusIcon status={step.status} />
+          <Chevron open={open} />
+        </span>
+      </button>
+      {open && (
+        <div>
+          {args && (
+            <div className="border-t border-[#f0ebe1] px-2.5 py-1.5">
+              <div className="text-[10px] font-medium text-[#8a8475]">参数</div>
+              <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-md bg-[#f7f4ee] px-2 py-1.5 font-mono text-[10px] leading-4 text-[#4b463d]">
+                {args}
+              </pre>
+            </div>
+          )}
+          {result ? (
+            <div className="border-t border-[#f0ebe1] px-2.5 py-1.5">
+              <div
+                className={cn(
+                  "text-[10px] font-medium",
+                  step.status === "error" ? "text-[#a33a2a]" : "text-[#8a8475]",
+                )}
+              >
+                {step.status === "error" ? "错误" : "结果"}
+              </div>
+              <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-md bg-[#f7f4ee] px-2 py-1.5 font-mono text-[10px] leading-4 text-[#4b463d]">
+                {result}
+              </pre>
+            </div>
+          ) : step.status === "running" ? (
+            <div className="border-t border-[#f0ebe1] px-2.5 py-1.5 text-[10px] text-muted">
+              调用中…
+            </div>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Step({ step }: { step: TraceStep }) {
   if (step.kind === "thinking") {
-    return (
-      <div className="rounded-lg border border-dashed border-[#e1d6c5] bg-white/70 px-2.5 py-2 text-[11px] leading-5 text-[#6b6459]">
-        <div className="mb-1 flex items-center gap-1 text-[10px] font-medium text-[#8a8475]">
-          <Sparkles className="h-3 w-3" />
-          思考过程
-        </div>
-        <div className="max-h-64 overflow-y-auto whitespace-pre-wrap [overflow-wrap:anywhere]">
-          {step.detail}
-        </div>
-      </div>
-    );
+    return <ThinkingStep step={step} />;
   }
   if (step.kind === "transfer") {
     return (
@@ -70,35 +201,7 @@ function Step({ step }: { step: TraceStep }) {
       </div>
     );
   }
-
-  const Icon = WEB_TOOLS.has(step.name ?? "") ? Globe : Wrench;
-  return (
-    <div className="flex items-start gap-2 text-[11px]">
-      <Icon className="mt-0.5 h-3 w-3 shrink-0 text-[#8a8475]" />
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
-          <span className="font-medium text-ink">
-            {TOOL_LABELS[step.name ?? ""] ?? step.name}
-          </span>
-          {step.detail && (
-            <span className="truncate text-muted">· {step.detail}</span>
-          )}
-        </div>
-        {step.summary && (
-          <div className="mt-0.5 text-[10px] leading-4 text-[#a59d90]">
-            {step.summary}
-          </div>
-        )}
-      </div>
-      {step.status === "running" ? (
-        <Loader2 className="mt-0.5 h-3 w-3 shrink-0 animate-spin text-accent" />
-      ) : step.status === "error" ? (
-        <AlertCircle className="mt-0.5 h-3 w-3 shrink-0 text-[#a33a2a]" />
-      ) : (
-        <Check className="mt-0.5 h-3 w-3 shrink-0 text-[#2f5d50]" />
-      )}
-    </div>
-  );
+  return <ToolStep step={step} />;
 }
 
 export function AgentTrace({
@@ -144,7 +247,7 @@ export function AgentTrace({
         />
       </button>
       {open && (
-        <div className="space-y-2 border-t border-line px-3 py-2">
+        <div className="space-y-1.5 border-t border-line px-3 py-2">
           {steps.map((step) => (
             <Step key={step.id} step={step} />
           ))}
