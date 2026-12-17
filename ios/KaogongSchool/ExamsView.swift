@@ -358,8 +358,39 @@ private struct GenerateExamSheet: View {
     @State private var busy = false
     @State private var error: String?
     @State private var sets: [PaperSetModel] = []
+    @State private var selectedMaterialId = ""
     @State private var selectedSetId = ""
     @State private var sourcePreview: PaperSetModel?
+
+    private struct MaterialGroup: Identifiable {
+        let id: String
+        let title: String
+        let sets: [PaperSetModel]
+    }
+
+    private var materialGroups: [MaterialGroup] {
+        var order: [String] = []
+        var buckets: [String: [PaperSetModel]] = [:]
+        for item in sets {
+            if buckets[item.materialId] == nil {
+                order.append(item.materialId)
+                buckets[item.materialId] = []
+            }
+            buckets[item.materialId]?.append(item)
+        }
+        return order.map { id in
+            let items = buckets[id] ?? []
+            return MaterialGroup(
+                id: id,
+                title: items.first?.materialTitle ?? "未命名资料",
+                sets: items
+            )
+        }
+    }
+
+    private var selectedMaterialSets: [PaperSetModel] {
+        materialGroups.first { $0.id == selectedMaterialId }?.sets ?? []
+    }
 
     private let modules: [String: [String]] = [
         "行测": ["资料分析", "言语理解与表达", "数量关系", "判断推理", "常识判断"],
@@ -420,10 +451,22 @@ private struct GenerateExamSheet: View {
                                 .font(.caption)
                                 .foregroundStyle(Theme.muted)
                         } else {
+                            Picker("选择资料", selection: $selectedMaterialId) {
+                                ForEach(materialGroups) { group in
+                                    Text("\(group.title)（\(group.sets.count) 套）")
+                                        .tag(group.id)
+                                }
+                            }
+                            .onChange(of: selectedMaterialId) { _, newValue in
+                                let items = materialGroups.first { $0.id == newValue }?.sets ?? []
+                                if !items.contains(where: { $0.id == selectedSetId }) {
+                                    selectedSetId = items.first?.id ?? ""
+                                }
+                            }
                             Picker("选择套卷", selection: $selectedSetId) {
-                                ForEach(sets) { item in
+                                ForEach(selectedMaterialSets) { item in
                                     Text(
-                                        "\(item.materialTitle ?? "资料") · \(item.title)（\(item.questionCount)/\(item.expectedCount) 题）"
+                                        "\(item.title)（\(item.questionCount > 0 ? item.questionCount : item.expectedCount) 题）"
                                     )
                                     .tag(item.id)
                                 }
@@ -500,8 +543,13 @@ private struct GenerateExamSheet: View {
         guard sets.isEmpty else { return }
         do {
             sets = try await APIClient.shared.paperSets()
-            if selectedSetId.isEmpty {
-                selectedSetId = sets.first?.id ?? ""
+            let materialId = selectedMaterialId.isEmpty
+                ? (sets.first?.materialId ?? "")
+                : selectedMaterialId
+            selectedMaterialId = materialId
+            let items = sets.filter { $0.materialId == materialId }
+            if !items.contains(where: { $0.id == selectedSetId }) {
+                selectedSetId = items.first?.id ?? sets.first?.id ?? ""
             }
         } catch {
             self.error = error.localizedDescription

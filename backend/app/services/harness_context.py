@@ -2,8 +2,9 @@
 
 import json
 import re
+import unicodedata
 
-from sqlalchemy import func, literal, select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
@@ -14,6 +15,23 @@ from app.rag.embeddings import HashingEmbeddingService
 from app.rag.index import search_chunks
 from app.services.analytics import build_overview
 from app.services.ingestion import latest_job_for_material
+
+
+def _compact_title(text: str) -> str:
+    value = unicodedata.normalize("NFKC", text or "").casefold()
+    return re.sub(r"[\W_]+", "", value)
+
+
+def _title_in(text: str, title: str) -> bool:
+    key = _compact_title(title)
+    return len(key) >= 3 and key in _compact_title(text)
+
+
+def _match_material(rows: list[Material], text: str) -> Material | None:
+    matches = [row for row in rows if _title_in(text, row.title)]
+    if not matches:
+        return None
+    return max(matches, key=lambda row: len(_compact_title(row.title)))
 
 _LIBRARY = re.compile(r"资料库|讲义|入库|上传|索引|题本|套卷|套题|答案册|裁[切剪]|OCR", re.IGNORECASE)
 _LOOKUP = re.compile(r"检索|搜索|查找|原文|讲义.*(讲|说)|第\s*\d+\s*页")
@@ -55,13 +73,14 @@ async def _material_details(
     )
     statement = select(PaperSet).where(PaperSet.material_id == material.id)
     sets = (await db.scalars(statement.order_by(PaperSet.order_index).limit(35 if selected else 8))).all()
-    compact_query = re.sub(r"\s+", "", query)
-    named = [row for row in sets if row.title and re.sub(r"\s+", "", row.title) in compact_query]
+    compact_query = _compact_title(query)
+    named = [row for row in sets if row.title and _compact_title(row.title) in compact_query]
     if not named and "套" in query:
-        named = (await db.scalars(
-            statement.where(func.length(PaperSet.title) > 0, literal(query).contains(PaperSet.title))
-            .order_by(PaperSet.order_index).limit(4)
-        )).all()
+        all_sets = (await db.scalars(statement.order_by(PaperSet.order_index))).all()
+        named = [
+            row for row in all_sets
+            if row.title and _compact_title(row.title) in compact_query
+        ][:4]
     return {
         "title": material.title, "status": material.status, "type": material.doc_kind,
         "chunk_count": material.chunk_count, "pdf_pages": material.pdf_page_count,
@@ -101,15 +120,15 @@ async def build_harness_context(
     context = {"page": page} if page else {}
 
     source = await db.get(Material, material_id) if material_id else None
-    if source is None or source.title not in query:
-        matches = (await db.scalars(
-            select(Material)
-            .where(func.length(Material.title) >= 3, literal(references).contains(Material.title))
-            .order_by(func.length(Material.title).desc(), Material.updated_at.desc()).limit(5)
-        )).all()
-        source = next((row for row in matches if row.title in query), None) or source
+    if source is None or not _title_in(query, source.title):
+        rows = list(
+            (await db.scalars(
+                select(Material).order_by(Material.updated_at.desc()).limit(300)
+            )).all()
+        )
+        source = _match_material(rows, query) or source
         if source is None and page in {"", "library"} and not attempt_id:
-            source = next((row for row in matches if row.title in previous_user_message), None)
+            source = _match_material(rows, previous_user_message)
     if source:
         context["selected_material"] = await _material_details(
             db, source, query=references, selected=True,

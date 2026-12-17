@@ -113,13 +113,17 @@ def test_chat_harness_is_opt_in_and_persists_reply(monkeypatch) -> None:
     from app.api import chat
     from app.db.models import Attempt, Exam, Job, Material, MaterialPdfPage, PaperSet
     from app.db.session import SessionLocal
+    from app.services.deepseek_harness_runner import HarnessReply
     from app.services.deepseek_tools import DeepSeekConfig
 
     inputs = []
 
     async def run_harness(message, history, **kwargs):
-        inputs.append((message, history, kwargs["context"]))
-        return "先核对答案册页码。"
+        inputs.append((message, history, kwargs["context"], kwargs["selection"]))
+        return HarnessReply("先核对答案册页码。", [{
+            "call_id": "call-1", "name": "list_materials", "detail": "{}",
+            "status": "done", "summary": "ok",
+        }])
 
     async def seed_context():
         async with SessionLocal() as db:
@@ -182,8 +186,11 @@ def test_chat_harness_is_opt_in_and_persists_reply(monkeypatch) -> None:
             "attempt_id": "harness-foreign-attempt",
         })
         assert _answer_text(second.text) == "先核对答案册页码。"
+        assert '"type": "tool_call"' in second.text
+        assert '"name": "list_materials"' in second.text
         assert inputs[0][0] == message
         assert {"role": "user", "content": "我最近学情怎么样？"} in inputs[0][1]
+        assert inputs[0][3]["material_id"] == "harness-fixture"
         evidence = inputs[0][2]
         source = evidence["selected_material"]
         assert source["chunk_count"] == 28

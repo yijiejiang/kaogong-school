@@ -7,7 +7,13 @@ from difflib import SequenceMatcher
 from pathlib import Path
 
 from app.schemas.settings import LlmSettings
-from app.services.vision import VisionError, vision_json
+
+
+async def vision_json(*args, **kwargs):
+    from app.services.vision import vision_json as request
+
+    return await request(*args, **kwargs)
+
 
 VERIFICATION_VERSION = 2
 BATCH_SIZE = 4
@@ -168,7 +174,11 @@ async def verify_paper_crops(
                 max_tokens=6500,
                 session_hint=f"{session_hint}:{start}",
             )
-        except VisionError:
+        except Exception as exc:
+            from app.services.vision import VisionError
+
+            if not isinstance(exc, VisionError):
+                raise
             for candidate in batch:
                 errors[candidate["question"]["no"]] = "裁图复核服务未返回结果"
             continue

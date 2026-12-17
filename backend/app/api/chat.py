@@ -22,7 +22,11 @@ from app.db.models import ChatSessionFlag
 from app.db.session import SessionLocal
 from app.schemas.settings import ROLE_KEYS, LlmSettings
 from app.services.adk_runtime import RootFirstRunner, get_session_service
-from app.services.deepseek_harness_runner import HarnessReportError, run_harness_chat
+from app.services.deepseek_harness_runner import (
+    HarnessReply,
+    HarnessReportError,
+    run_harness_chat,
+)
 from app.services.deepseek_tools import resolve_config as resolve_deepseek
 from app.services.harness_context import build_harness_context
 from app.services.llm import resolve_role_model, role_model_config
@@ -448,7 +452,7 @@ async def _stream_harness(
         if not endpoint.ready:
             raise HarnessReportError("请先在设置的模型接入中配置 DeepSeek API Key。")
         settings = get_settings()
-        async def answer_with_context() -> str:
+        async def answer_with_context() -> HarnessReply:
             previous = next((item["content"] for item in reversed(history) if item["role"] == "user"), "")
             async with SessionLocal() as db:
                 context = await build_harness_context(
@@ -458,18 +462,39 @@ async def _stream_harness(
                         session.state.get("active_attempt_id", "") if not req.page else ""
                     ),
                 )
-            return await run_harness_chat(
+            reply = await run_harness_chat(
                 req.message, history[-8:], context=context, python=settings.study_report_dsh_python,
                 model=settings.study_report_dsh_model,
                 api_key=endpoint.api_key, api_base=endpoint.api_base,
+                user_id=user_id,
+                selection={
+                    "page": req.page, "material_id": req.material_id,
+                    "exam_id": req.exam_id, "attempt_id": req.attempt_id or "",
+                },
             )
+            if isinstance(reply, str):
+                return HarnessReply(text=reply)
+            return reply
 
         task = asyncio.create_task(answer_with_context())
         while not task.done():
             done, _ = await asyncio.wait({task}, timeout=10)
             if not done:
                 yield ": keep-alive\n\n"
-        answer = await task
+        reply = await task
+        answer = reply.text
+        for tool in reply.tools:
+            name = str(tool.get("name") or "tool")
+            call_id = str(tool.get("call_id") or "")
+            yield _sse({
+                "type": "tool_call", "name": name, "call_id": call_id,
+                "detail": str(tool.get("detail") or ""),
+            })
+            yield _sse({
+                "type": "tool_result", "name": name, "call_id": call_id,
+                "status": str(tool.get("status") or "done"),
+                "summary": str(tool.get("summary") or ""),
+            })
         session = await service.get_session(
             **session_args, config=GetSessionConfig(num_recent_events=1),
         )
