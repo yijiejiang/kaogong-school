@@ -14,6 +14,62 @@
 
 ---
 
+## 界面预览
+
+真实页面截图，点击图片可查看原图。
+
+### Web 端
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="docs/images/showcase/web-library.webp"><img src="docs/images/showcase/web-library.webp" alt="Web 资料库：上传题本并自动识别套卷" width="100%"></a>
+      <sub><strong>资料库</strong> · 上传题本套卷，自动识别套卷与原文答案</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="docs/images/showcase/web-chat.webp"><img src="docs/images/showcase/web-chat.webp" alt="Web 对话：辅导员引用真实作答数据看学情" width="100%"></a>
+      <sub><strong>对话</strong> · 辅导员引用真实作答数据看学情</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="docs/images/showcase/web-questions.webp"><img src="docs/images/showcase/web-questions.webp" alt="Web 题库：待复核、题图查看与标签筛选" width="100%"></a>
+      <sub><strong>题库</strong> · 待复核题目、原题图与标签筛选</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="docs/images/showcase/web-skills.webp"><img src="docs/images/showcase/web-skills.webp" alt="Web 技能地图：按模块查看掌握度与来源" width="100%"></a>
+      <sub><strong>技能地图</strong> · 按模块看熟练度、薄弱项与技能来源</sub>
+    </td>
+  </tr>
+</table>
+
+### iPad 端
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="docs/images/showcase/ipad-chat.jpg"><img src="docs/images/showcase/ipad-chat.jpg" alt="iPad 对话：原生 SwiftUI 对话与快捷提问" width="100%"></a>
+      <sub><strong>对话</strong> · 原生 SwiftUI 对话与快捷提问</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="docs/images/showcase/ipad-exam.jpg"><img src="docs/images/showcase/ipad-exam.jpg" alt="iPad 原卷作答：PDF 原卷标注与分题草稿纸" width="100%"></a>
+      <sub><strong>原卷作答</strong> · PDF 原卷标注与分题草稿纸</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="docs/images/showcase/ipad-study-period.jpg"><img src="docs/images/showcase/ipad-study-period.jpg" alt="iPad 阶段学情：周期对比、正确率与薄弱点" width="100%"></a>
+      <sub><strong>阶段学情</strong> · 周期对比、正确率与薄弱点</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="docs/images/showcase/ipad-report.jpg"><img src="docs/images/showcase/ipad-report.jpg" alt="iPad 批改报告：逐题对错、解析与原卷定位" width="100%"></a>
+      <sub><strong>批改报告</strong> · 逐题对错、解析与原卷定位</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## 为什么做这个
 
 备考的时候，资料散在 PDF、网课视频、公众号文章和几个网盘里。真正做题时想回头找一个公式，通常要翻很久。市面上的题库和 AI 助手大多不能吃我自己的资料，也没法按我的薄弱点出题。
