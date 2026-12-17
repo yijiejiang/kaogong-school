@@ -234,6 +234,7 @@ actor APIClient {
         sessionId: String?,
         attemptId: String? = nil,
         continueWith: String? = nil,
+        useHarness: Bool = false,
         requestId: String = UUID().uuidString
     ) -> AsyncThrowingStream<ChatEvent, Error> {
         AsyncThrowingStream { continuation in
@@ -254,6 +255,7 @@ actor APIClient {
                     if let continueWith, !continueWith.isEmpty {
                         payload["continue_with"] = continueWith
                     }
+                    if useHarness { payload["assistant_mode"] = "dsh" }
                     request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
                     let (bytes, response) = try await URLSession.shared.bytes(for: request)
@@ -289,7 +291,8 @@ actor APIClient {
         count: Int,
         minutes: Int,
         difficulty: String,
-        aiCount: Int
+        aiCount: Int,
+        tags: [String] = []
     ) async throws -> ExamSummary {
         try await send(
             "/api/exams/generate",
@@ -301,6 +304,7 @@ actor APIClient {
                 "duration_minutes": minutes,
                 "difficulty": difficulty,
                 "ai_count": aiCount,
+                "tags": tags,
                 "user_id": userId,
             ]
         )
@@ -380,8 +384,14 @@ actor APIClient {
         )
     }
 
-    func attempts() async throws -> [AttemptSummary] {
-        try await get("/api/attempts", query: ["user_id": userId])
+    func attempts(examId: String? = nil) async throws -> [AttemptSummary] {
+        var query = ["user_id": userId]
+        query["exam_id"] = examId
+        return try await get("/api/attempts", query: query)
+    }
+
+    func examAttemptState(attemptId: String) async throws -> ExamAttemptState {
+        try await get("/api/attempts/\(attemptId)", query: ["user_id": userId])
     }
 
     func attemptReport(attemptId: String) async throws -> AttemptReport {

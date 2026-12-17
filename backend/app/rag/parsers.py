@@ -4,6 +4,7 @@ import ipaddress
 import re
 import socket
 import tempfile
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urljoin, urlparse
@@ -373,6 +374,8 @@ async def fetch_url(
     url: str,
     max_bytes: int,
     deepseek: DeepSeekConfig | None = None,
+    *,
+    on_pdf: Callable[[bytes, str], Awaitable[ParsedDocument]] | None = None,
 ) -> ParsedDocument:
     deepseek_warning = ""
     if (
@@ -435,7 +438,12 @@ async def fetch_url(
                 payload_parts.append(chunk)
             payload = b"".join(payload_parts)
 
-            if "application/pdf" in content_type:
+            if "application/pdf" in content_type or payload.startswith(b"%PDF-"):
+                filename = sanitize_filename(Path(urlparse(current).path).name or "web.pdf")
+                if not filename.lower().endswith(".pdf"):
+                    filename += ".pdf"
+                if on_pdf is not None:
+                    return await on_pdf(payload, filename)
                 with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
                     tmp.write(payload)
                     tmp_path = Path(tmp.name)

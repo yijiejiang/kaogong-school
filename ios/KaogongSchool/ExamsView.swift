@@ -1,9 +1,16 @@
 import PDFKit
+import PencilKit
 import SwiftUI
 
 private enum ExamRoute: Hashable {
-    case take(String)
+    case take(String, attemptId: String? = nil)
     case report(String)
+
+    init(attempt: AttemptSummary) {
+        self = attempt.status == "in_progress"
+            ? .take(attempt.examId, attemptId: attempt.id)
+            : .report(attempt.id)
+    }
 }
 
 struct ExamsView: View {
@@ -15,6 +22,7 @@ struct ExamsView: View {
     @State private var path: [ExamRoute] = []
     @State private var examFilter = "all"
     @State private var pendingDeleteExam: ExamSummary?
+    @State private var openingExamId: String?
 
     private var visibleExams: [ExamSummary] {
         switch examFilter {
@@ -91,11 +99,7 @@ struct ExamsView: View {
                 if !attempts.isEmpty {
                     Section("继续考试与报告") {
                         ForEach(attempts.prefix(10)) { attempt in
-                            NavigationLink(
-                                value: attempt.status == "in_progress"
-                                    ? ExamRoute.take(attempt.examId)
-                                    : ExamRoute.report(attempt.id)
-                            ) {
+                            NavigationLink(value: ExamRoute(attempt: attempt)) {
                                 attemptRow(attempt)
                             }
                         }
@@ -117,8 +121,21 @@ struct ExamsView: View {
                             .foregroundStyle(Theme.muted)
                     } else {
                         ForEach(visibleExams) { exam in
-                            NavigationLink(value: ExamRoute.take(exam.id)) {
+                            Button {
+                                Task { await openExam(exam) }
+                            } label: {
                                 examRow(exam)
+                            }
+                            .foregroundStyle(Theme.ink)
+                            .disabled(openingExamId != nil)
+                            .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                Button {
+                                    path.append(.take(exam.id))
+                                } label: {
+                                    Label("重新作答", systemImage: "arrow.counterclockwise")
+                                }
+                                .tint(Theme.accent)
+                                .disabled(openingExamId != nil)
                             }
                             .swipeActions {
                                 Button(role: .destructive) {
@@ -140,14 +157,14 @@ struct ExamsView: View {
                     Button {
                         showGenerate = true
                     } label: {
-                        Image(systemName: "plus")
+                        Label("生成试卷", systemImage: "plus")
                     }
                 }
             }
             .navigationDestination(for: ExamRoute.self) { route in
                 switch route {
-                case .take(let id):
-                    ExamPlayerView(examId: id)
+                case let .take(id, attemptId):
+                    ExamPlayerView(examId: id, existingAttemptId: attemptId)
                 case .report(let id):
                     ReportView(attemptId: id)
                 }
@@ -175,23 +192,45 @@ struct ExamsView: View {
             } message: { _ in
                 Text("相关作答记录会一起删除，无法恢复。")
             }
-            .task { await load() }
+            .task(id: path.isEmpty) {
+                if path.isEmpty { await load() }
+            }
             .refreshable { await load() }
+        }
+    }
+
+    private func openExam(_ exam: ExamSummary) async {
+        guard openingExamId == nil else { return }
+        openingExamId = exam.id
+        defer { openingExamId = nil }
+        do {
+            let records = try await APIClient.shared.attempts(examId: exam.id)
+                .filter { $0.examId == exam.id }
+            if let record = records.first(where: { $0.status == "in_progress" }) ?? records.first {
+                path.append(ExamRoute(attempt: record))
+            } else {
+                path.append(.take(exam.id))
+            }
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 
     private func load() async {
         loading = true
+        defer { if !Task.isCancelled { loading = false } }
         do {
             async let examTask = APIClient.shared.exams()
             async let attemptTask = APIClient.shared.attempts()
-            exams = try await examTask.filter { $0.source != "paper" }
-            attempts = try await attemptTask
+            let (loadedExams, loadedAttempts) = try await (examTask, attemptTask)
+            guard !Task.isCancelled else { return }
+            exams = loadedExams.filter { $0.source != "paper" }
+            attempts = loadedAttempts
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            if !Task.isCancelled { self.error = error.localizedDescription }
         }
-        loading = false
     }
 
     private func examStat(
@@ -315,6 +354,7 @@ private struct GenerateExamSheet: View {
     @State private var minutes = 15
     @State private var difficulty = "medium"
     @State private var aiCount = 0
+    @State private var topic = ""
     @State private var busy = false
     @State private var error: String?
     @State private var sets: [PaperSetModel] = []
@@ -349,13 +389,17 @@ private struct GenerateExamSheet: View {
                         }
                         .onChange(of: subject) {
                             module = modules[subject]?.first ?? "资料分析"
+                            topic = ""
                         }
                         Picker("模块", selection: $module) {
                             ForEach(modules[subject] ?? [], id: \.self) { item in
                                 Text(item).tag(item)
                             }
                         }
+                        .onChange(of: module) { topic = "" }
+                        TextField("题型（可选，例如图形推理）", text: $topic)
                         Stepper("题量：\(count)", value: $count, in: 1...60)
+                            .onChange(of: count) { aiCount = min(aiCount, count) }
                         Stepper("限时：\(minutes) 分钟", value: $minutes, in: 5...180, step: 5)
                         Picker("难度", selection: $difficulty) {
                             Text("简单").tag("easy")
@@ -421,7 +465,10 @@ private struct GenerateExamSheet: View {
             .sheet(item: $sourcePreview) { set in
                 PaperSetSourcePreview(paperSet: set)
             }
-            .task { await loadSets() }
+            .task(id: mode) {
+                if mode == "set" { await loadSets() }
+            }
+            .onChange(of: mode) { error = nil }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { dismiss() }
@@ -437,7 +484,7 @@ private struct GenerateExamSheet: View {
                         if busy {
                             ProgressView()
                         } else {
-                            Text(mode == "set" ? "开始原卷作答" : "生成")
+                            Text(mode == "set" ? "开始原卷作答" : "生成并作答")
                         }
                     }
                     .disabled(
@@ -462,8 +509,11 @@ private struct GenerateExamSheet: View {
     }
 
     private func create() async {
+        guard !busy else { return }
         busy = true
         error = nil
+        defer { busy = false }
+        let tag = topic.trimmingCharacters(in: .whitespacesAndNewlines)
         do {
             let exam = try await APIClient.shared.generateExam(
                 subject: subject,
@@ -471,17 +521,13 @@ private struct GenerateExamSheet: View {
                 count: count,
                 minutes: minutes,
                 difficulty: difficulty,
-                aiCount: min(aiCount, count)
+                aiCount: min(aiCount, count),
+                tags: tag.isEmpty ? [] : [tag]
             )
-            if exam.warning?.isEmpty == false {
-                error = exam.warning
-            } else {
-                onCreate(exam)
-            }
+            onCreate(exam)
         } catch {
             self.error = error.localizedDescription
         }
-        busy = false
     }
 
     private func createSet() async {
@@ -501,30 +547,63 @@ private struct GenerateExamSheet: View {
 struct PaperSetSourcePreview: View {
     let paperSet: PaperSetModel
     let originalQuestionNo: Int?
+    let answerPDFPageCount: Int?
+    let hasAnswerPdf: Bool
+    @State private var viewingAnswers: Bool
+    @State private var answerPages = 0
+    @State private var manuallyNavigated = false
+    @State private var answerLoadError: String?
+
+    private struct AnswerPdfInfo: Decodable {
+        let page_count: Int
+        let suggested_page: Int?
+    }
     @Environment(\.dismiss) private var dismiss
     @State private var page: Int
     @State private var questionNo = 0
     @State private var reloadCount = 0
 
-    init(paperSet: PaperSetModel, originalQuestionNo: Int? = nil) {
+    init(
+        paperSet: PaperSetModel,
+        originalQuestionNo: Int? = nil,
+        answerPDFPageCount: Int? = nil,
+        hasAnswerPdf: Bool = false
+    ) {
         self.paperSet = paperSet
         self.originalQuestionNo = originalQuestionNo
-        let target = paperSet.reviewItems?.first { $0.questionNo == originalQuestionNo }
-        _page = State(initialValue: target?.suggestedPage ?? paperSet.startPage)
+        self.answerPDFPageCount = answerPDFPageCount
+        self.hasAnswerPdf = hasAnswerPdf
+        _viewingAnswers = State(initialValue: hasAnswerPdf)
+        let reviewItems = answerPDFPageCount == nil ? paperSet.reviewItems : paperSet.answerReviewItems
+        let target = reviewItems?.first { $0.questionNo == originalQuestionNo }
+        _page = State(initialValue: hasAnswerPdf ? 1 : target?.suggestedPage ?? paperSet.startPage)
         _questionNo = State(initialValue: target?.questionNo ?? 0)
     }
 
-    private var items: [PaperSetReviewItem] { paperSet.reviewItems ?? [] }
+    private var items: [PaperSetReviewItem] {
+        (answerPDFPageCount == nil ? paperSet.reviewItems : paperSet.answerReviewItems) ?? []
+    }
+    private var firstPage: Int { answerPDFPageCount == nil ? paperSet.startPage : 1 }
+    private var lastPage: Int { viewingAnswers ? answerPages : (answerPDFPageCount ?? paperSet.endPage) }
+    private var pageRoute: String { viewingAnswers ? "answer-page-images" : "page-images" }
 
     var body: some View {
         NavigationStack {
             VStack(spacing: 10) {
-                Text(originalQuestionNo.map { "请核对原卷第 \($0) 题" } ?? "原页仅供对照，补看不计分。")
+                Text(originalQuestionNo.map { "请核对原卷第 \($0) 题" }
+                     ?? (answerPDFPageCount == nil ? "原页仅供对照，补看不计分。" : "答案核对"))
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
-                if !items.isEmpty {
+                if hasAnswerPdf {
+                    Button(viewingAnswers ? "切换到题本" : "切换到答案册") {
+                        viewingAnswers.toggle()
+                        page = viewingAnswers ? 1 : (items.first { $0.questionNo == questionNo }?.suggestedPage ?? paperSet.startPage)
+                    }
+                    .buttonStyle(.bordered)
+                }
+                if !viewingAnswers && !items.isEmpty {
                     Picker("原题号", selection: $questionNo) {
-                        Text("浏览整套 PDF").tag(0)
+                        Text(answerPDFPageCount == nil ? "浏览整套 PDF" : "浏览原 PDF").tag(0)
                         ForEach(items) { item in
                             Text("原题第 \(item.questionNo) 题").tag(item.questionNo)
                         }
@@ -534,26 +613,36 @@ struct PaperSetSourcePreview: View {
                             ?? paperSet.startPage
                     }
                 }
-                if let item = items.first(where: { $0.questionNo == questionNo }) {
+                if !viewingAnswers, let item = items.first(where: { $0.questionNo == questionNo }) {
                     Text(item.reason + "。" + (item.suggestedPage.map {
                         "候选位置为 PDF 第 \($0) 页，请对照印刷题号。"
-                    } ?? "没有可靠页码，可以在套卷范围内翻页查找。"))
+                    } ?? "没有可靠页码，可以翻页查找。"))
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
                 }
                 HStack {
-                    Button("上一页") { page -= 1 }
-                        .disabled(page <= paperSet.startPage)
+                    Button("上一页") {
+                        manuallyNavigated = true
+                        page -= 1
+                    }
+                        .disabled(page <= firstPage)
                     Spacer()
-                    Text("PDF 第 \(page) 页").font(.subheadline)
+                    Text("\(viewingAnswers ? "答案册" : "题本")第 \(page) 页").font(.subheadline)
                     Spacer()
-                    Button("下一页") { page += 1 }
-                        .disabled(page >= paperSet.endPage)
+                    Button("下一页") {
+                        manuallyNavigated = true
+                        page += 1
+                    }
+                        .disabled(page >= lastPage)
                 }
                 .buttonStyle(.bordered)
                 ScrollView {
-                    if let url = APIClient.shared.frameURL(
-                        "/api/materials/\(paperSet.materialId)/page-images/\(page)"
+                    if viewingAnswers, let answerLoadError {
+                        Text(answerLoadError).foregroundStyle(Theme.muted)
+                    } else if viewingAnswers && answerPages == 0 {
+                        ProgressView("正在读取答案册").padding()
+                    } else if let url = APIClient.shared.frameURL(
+                        "/api/materials/\(paperSet.materialId)/\(pageRoute)/\(page)"
                     ) {
                         AsyncImage(url: url) { phase in
                             switch phase {
@@ -567,13 +656,35 @@ struct PaperSetSourcePreview: View {
                                 ProgressView().padding()
                             }
                         }
-                        .id("\(page)-\(reloadCount)")
+                        .id("\(pageRoute)-\(page)-\(reloadCount)")
                         .frame(maxWidth: .infinity)
                     }
                 }
                 .id(page)
             }
             .padding()
+            .task(id: viewingAnswers) {
+                guard viewingAnswers else { return }
+                answerPages = 0
+                answerLoadError = nil
+                manuallyNavigated = false
+                let path = "/api/materials/\(paperSet.materialId)/answer-pdf"
+                do {
+                    let info: AnswerPdfInfo = try await APIClient.shared.get(path)
+                    guard !Task.isCancelled else { return }
+                    answerPages = info.page_count
+                } catch {
+                    if !Task.isCancelled { answerLoadError = error.localizedDescription }
+                    return
+                }
+
+                var query = ["set_id": paperSet.id]
+                if let originalQuestionNo { query["question_no"] = String(originalQuestionNo) }
+                let location: AnswerPdfInfo? = try? await APIClient.shared.get(path, query: query)
+                if !Task.isCancelled, !manuallyNavigated, let suggestedPage = location?.suggested_page {
+                    page = suggestedPage
+                }
+            }
             .navigationTitle(paperSet.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -586,9 +697,19 @@ struct PaperSetSourcePreview: View {
 }
 
 private struct ExamPlayerView: View {
-    let examId: String
+    private struct ImagePreview: Identifiable {
+        let url: URL
+        var id: URL { url }
+    }
 
+    let examId: String
+    let existingAttemptId: String?
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var attempt: AttemptStart?
+    @State private var reportAttemptId: String?
+    @State private var opening = false
     @State private var answers: [String: String] = [:]
     @State private var multipleAnswers: [String: Set<String>] = [:]
     @State private var remaining = 0
@@ -609,32 +730,46 @@ private struct ExamPlayerView: View {
     @State private var pdfDocument: PDFDocument?
     @State private var loadedPdfPath: String?
     @State private var pdfLoadFailed = false
-    @State private var pdfFocusRequested = false
-    @State private var focusShowsScratch = true
+    @State private var focusRequested = false
+    @State private var focusShowsScratch = false
     @State private var showFocusQuestions = false
     @State private var pdfJumpID: UUID?
     @State private var pdfQuestionPages: [Int: Int] = [:]
     @State private var indexingPdf = false
-    @State private var pencilTargetsPdf = false
+    @State private var pencilTargetsQuestion = false
+    @State private var questionWriting = false
+    @State private var questionTool = ScratchToolState()
+    @State private var showAnswerTools = false
+    @State private var previousQuestionHeaderHeight: CGFloat = 0
+    @State private var imagePreview: ImagePreview?
+    @StateObject private var questionInk = ExamQuestionInkStore()
 
     /// 横屏时左右分屏，竖屏时上下分屏。
     /// iPad 竖屏的 sizeClass 同样是 regular，所以用实际宽高比判断。
     private var isLandscape: Bool {
         viewSize.width > viewSize.height
     }
-    private var canFocusPdf: Bool {
-        UIDevice.current.userInterfaceIdiom == .pad
-            && isLandscape && !submitted && attempt?.exam.sourcePdf?.pdfURL != nil
+    private var usesCompactAnswerBar: Bool { UIDevice.current.userInterfaceIdiom == .pad && attempt != nil }
+
+    private var hasExamPdf: Bool { attempt?.exam.sourcePdf?.pdfURL != nil }
+
+    private var canFocus: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && !submitted
+            && (!hasExamPdf || isLandscape)
     }
 
-    private var isPdfFocused: Bool { canFocusPdf && pdfFocusRequested }
+    private var isFocused: Bool { canFocus && focusRequested }
+
+    private var supportsQuestionInk: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && !hasExamPdf
+    }
 
     private var scratchVisible: Binding<Bool> {
-        isPdfFocused ? $focusShowsScratch : $showScratchPanel
+        isFocused ? $focusShowsScratch : $showScratchPanel
     }
 
     private var visibleScratchWidth: Binding<CGFloat> {
-        guard isPdfFocused else { return $scratchWidth }
+        guard isFocused else { return $scratchWidth }
         let maximum = max(260, viewSize.width * 0.48)
         return Binding(
             get: { min(scratchWidth, maximum) },
@@ -651,10 +786,12 @@ private struct ExamPlayerView: View {
 
     var body: some View {
         Group {
-            if let attempt {
+            if let reportAttemptId {
+                ReportView(attemptId: reportAttemptId)
+            } else if let attempt {
                 VStack(spacing: 0) {
-                    if isPdfFocused {
-                        pdfFocusBar(attempt)
+                    if usesCompactAnswerBar {
+                        compactAnswerBar(attempt)
                     } else {
                         header(attempt)
                         palette(attempt)
@@ -675,8 +812,8 @@ private struct ExamPlayerView: View {
                                 panelWidth: visibleScratchWidth,
                                 axis: isLandscape ? .horizontal : .vertical,
                                 onSelectQuestion: selectQuestion,
-                                acceptsPencilTap: !pencilTargetsPdf,
-                                onUseScratch: { pencilTargetsPdf = false },
+                                acceptsPencilTap: !pencilTargetsQuestion,
+                                onUseScratch: { pencilTargetsQuestion = false },
                                 onClose: { scratchVisible.wrappedValue = false }
                             )
                             .transition(.move(edge: isLandscape ? .trailing : .bottom))
@@ -702,9 +839,9 @@ private struct ExamPlayerView: View {
                     .onChange(of: geometry.size) { viewSize = geometry.size }
             }
         )
-        .navigationTitle(attempt?.exam.title ?? "考试")
+        .navigationTitle(reportAttemptId == nil ? (attempt?.exam.title ?? "考试") : "考试报告")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(isPdfFocused ? .hidden : .automatic, for: .navigationBar, .tabBar)
+        .toolbar(usesCompactAnswerBar && !submitted ? .hidden : .automatic, for: .navigationBar, .tabBar)
         .task { await start() }
         .task(id: attempt?.exam.sourcePdf?.pdfURL) {
             if let attempt, let path = attempt.exam.sourcePdf?.pdfURL {
@@ -714,19 +851,12 @@ private struct ExamPlayerView: View {
         .onDisappear {
             ticker?.cancel()
             saveTask?.cancel()
+            questionInk.flush()
         }
-        .confirmationDialog(
-            "确认交卷？",
-            isPresented: $showSubmitConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("交卷并判分", role: .destructive) {
-                Task { await submit() }
-            }
-            Button("继续作答", role: .cancel) {}
-        } message: {
-            Text("已作答 \(answeredCount) / \(attempt?.exam.questions.count ?? 0) 题")
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { questionInk.flush() }
         }
+        .fullScreenCover(item: $imagePreview) { ExamImagePreview(url: $0.url) }
     }
 
     private func loadExamPdf(path: String, questions: [ExamQuestion]) async {
@@ -786,6 +916,7 @@ private struct ExamPlayerView: View {
 
     private func selectQuestion(_ index: Int) {
         guard let attempt, attempt.exam.questions.indices.contains(index) else { return }
+        questionInk.flush()
         scratchIndex = index
         pdfJumpID = UUID()
     }
@@ -806,61 +937,63 @@ private struct ExamPlayerView: View {
     }
 
     private func questionPane(_ attempt: AttemptStart) -> some View {
-        VStack(spacing: 0) {
+        let panePadding: CGFloat = usesCompactAnswerBar ? 0 : 16
+        return VStack(spacing: 0) {
             GeometryReader { available in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        if !isPdfFocused {
-                            if let report {
-                                submittedCard(report)
-                            }
-                            if attempt.exam.sourcePdf?.pdfURL == nil,
-                               attempt.exam.questions.indices.contains(scratchIndex) {
-                                questionView(
-                                    index: scratchIndex + 1,
-                                    question: attempt.exam.questions[scratchIndex]
-                                )
-                                .disabled(submitted || busy)
-                            }
+                        if let report {
+                            submittedCard(report)
+                        }
+                        if !hasExamPdf, attempt.exam.questions.indices.contains(scratchIndex) {
+                            let question = attempt.exam.questions[scratchIndex]
+                            questionSurface(question, attempt: attempt, size: available.size)
+                            .disabled(submitted || busy)
                         }
                         if let source = attempt.exam.sourcePdf, source.pdfURL != nil {
                             ExamPdfReader(
                                 source: source, document: pdfDocument,
                                 failed: pdfLoadFailed, attemptId: attempt.attemptId,
-                                jump: pdfJump(attempt, source: source), indexing: indexingPdf,
-                                scratchOpen: scratchVisible.wrappedValue,
-                                pencilTargetsPdf: $pencilTargetsPdf
+                                jump: pdfJump(attempt, source: source),
+                                writing: questionWriting && !submitted && !busy,
+                                tool: questionTool,
+                                acceptsPencilTap: !scratchVisible.wrappedValue || pencilTargetsQuestion,
+                                onPencilTap: { questionTool.doubleTap($0) },
+                                onBeginDrawing: { pencilTargetsQuestion = true }
                             )
                             .id(attempt.attemptId)
-                            .frame(height: max(0, available.size.height - (isPdfFocused ? 0 : 32)))
+                            .frame(height: max(0, available.size.height - panePadding * 2))
                         }
                     }
-                    .padding(isPdfFocused ? 0 : 16)
+                    .padding(panePadding)
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .id(attempt.exam.sourcePdf?.pdfURL == nil ? scratchIndex : 0)
+                .id(hasExamPdf ? 0 : scratchIndex)
             }
 
-            if attempt.exam.sourcePdf?.pdfURL != nil, attempt.exam.questions.indices.contains(scratchIndex) {
+            if attempt.exam.questions.indices.contains(scratchIndex),
+               hasExamPdf || isFocused || (supportsQuestionInk && questionWriting && !submitted) {
                 let question = attempt.exam.questions[scratchIndex]
-                answerOptions(for: question, compact: true)
-                    .disabled(submitted || busy)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(Theme.paper)
+                if hasExamPdf || (question.type != "short" && !question.options.isEmpty) {
+                    answerOptions(for: question, compact: true)
+                        .disabled(submitted || busy)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Theme.paper)
+                }
             }
-            if !isPdfFocused {
+            if isFocused {
+                focusNavigation(attempt)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Theme.paper)
+            } else {
                 HStack {
                     Button("上一题") { selectQuestion(scratchIndex - 1) }
                         .disabled(scratchIndex == 0)
                     Spacer()
                     Button("下一题") { selectQuestion(scratchIndex + 1) }
                         .disabled(scratchIndex + 1 >= attempt.exam.questions.count)
-                    if !submitted {
-                        Button("交卷") { showSubmitConfirm = true }
-                            .buttonStyle(.borderedProminent)
-                        .disabled(busy || changingTimer)
-                    }
                 }
                 .buttonStyle(.bordered)
                 .padding(.horizontal)
@@ -881,107 +1014,204 @@ private struct ExamPlayerView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func pdfFocusBar(_ attempt: AttemptStart) -> some View {
-        HStack(spacing: 12) {
-            Button {
-                pdfFocusRequested = false
-            } label: {
-                Label("展开界面", systemImage: "arrow.down.right.and.arrow.up.left")
+    private func compactAnswerBar(_ attempt: AttemptStart) -> some View {
+        HStack(spacing: 8) {
+            Button { dismiss() } label: {
+                Image(systemName: "chevron.left")
+                    .frame(width: 40, height: 44)
+                    .contentShape(Rectangle())
             }
-            Spacer()
+            .accessibilityLabel("返回考试中心")
+
+            questionPicker(attempt)
+
+            if viewSize.width >= 650 && !isFocused {
+                Text(attempt.exam.title)
+                    .font(.subheadline)
+                    .lineLimit(1)
+                    .foregroundStyle(Theme.muted)
+            }
+
+            Spacer(minLength: 0)
+
+            Button {
+                showAnswerTools.toggle()
+            } label: {
+                Image(systemName: questionWriting ? (questionTool.eraser ? "eraser" : "pencil.tip") : "ellipsis.circle")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("答题工具")
+            .popover(isPresented: $showAnswerTools) {
+                answerTools
+                    .presentationCompactAdaptation(.popover)
+            }
+            countdownAndSubmit
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 8)
+        .background(Theme.paper)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Theme.line).frame(height: 1)
+        }
+    }
+
+    private var answerTools: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if canFocus {
+                Button {
+                    showAnswerTools = false
+                    focusRequested.toggle()
+                } label: {
+                    Label(isFocused ? "退出专注答题" : "专注答题", systemImage: "arrow.up.left.and.arrow.down.right")
+                }
+            }
+            Button {
+                scratchVisible.wrappedValue.toggle()
+                showAnswerTools = false
+            } label: {
+                Label(scratchVisible.wrappedValue ? "收起草稿" : "打开草稿", systemImage: "square.and.pencil")
+            }
+            if !submitted {
+                questionWritingButton(compact: false)
+                if questionWriting {
+                    questionInkToolbar
+                }
+            }
+        }
+        .buttonStyle(.bordered)
+        .padding(16)
+        .frame(width: 260)
+    }
+
+    @ViewBuilder
+    private func questionPicker(_ attempt: AttemptStart) -> some View {
+        if attempt.exam.questions.indices.contains(scratchIndex) {
+            let question = attempt.exam.questions[scratchIndex]
+            let number = originalNumber(question) ?? scratchIndex + 1
+            Button {
+                showFocusQuestions.toggle()
+            } label: {
+                Label("第 \(number) 题", systemImage: attempt.exam.warning?.isEmpty == false
+                      ? "exclamationmark.circle" : "chevron.down")
+                    .fontWeight(.semibold)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityHint("显示题号列表")
+            .popover(isPresented: $showFocusQuestions) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("已答 \(answeredCount) / \(attempt.exam.questions.count) 题 · 本题 \(Int(question.score)) 分")
+                        .font(.caption.bold())
+                    if let warning = attempt.exam.warning, !warning.isEmpty {
+                        Text(warning).font(.caption).foregroundStyle(Theme.muted)
+                    }
+                    if let source = attempt.exam.sourcePdf,
+                       let jump = pdfJump(attempt, source: source) {
+                        if jump.page == nil {
+                            Text(indexingPdf ? "正在查找原题页…" : "未定位到原题，可手动翻页。")
+                                .font(.caption).foregroundStyle(Theme.muted)
+                        } else if jump.isCandidate {
+                            Text("已跳到候选页，请核对印刷题号。")
+                                .font(.caption).foregroundStyle(Theme.muted)
+                        }
+                    }
+                    focusQuestionGrid(attempt)
+                }
+                .frame(width: 268)
+                .padding(10)
+                .presentationCompactAdaptation(.popover)
+            }
+        }
+    }
+
+    private func focusNavigation(_ attempt: AttemptStart) -> some View {
+        HStack(spacing: 10) {
             Button {
                 selectQuestion(scratchIndex - 1)
             } label: {
-                Image(systemName: "chevron.left")
-                    .frame(minWidth: 32, minHeight: 32)
+                Label("上一题", systemImage: "chevron.left")
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.bordered)
             .disabled(scratchIndex == 0)
             .accessibilityLabel("上一题")
 
-            if attempt.exam.questions.indices.contains(scratchIndex) {
-                let question = attempt.exam.questions[scratchIndex]
-                Button {
-                    showFocusQuestions.toggle()
-                } label: {
-                    Label("第 \(originalNumber(question) ?? scratchIndex + 1) 题", systemImage: "chevron.down")
-                        .fontWeight(.semibold)
-                        .monospacedDigit()
-                }
-                .accessibilityHint("显示题号列表")
-                .popover(isPresented: $showFocusQuestions) {
-                    focusQuestionGrid(attempt)
-                        .presentationCompactAdaptation(.popover)
-                }
-            }
             Button {
                 selectQuestion(scratchIndex + 1)
             } label: {
-                Image(systemName: "chevron.right")
-                    .frame(minWidth: 32, minHeight: 32)
+                HStack(spacing: 6) {
+                    Text("下一题")
+                    Image(systemName: "chevron.right")
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.borderedProminent)
+            .tint(Theme.accent)
             .disabled(scratchIndex + 1 >= attempt.exam.questions.count)
             .accessibilityLabel("下一题")
-            Spacer()
-            Button {
-                focusShowsScratch.toggle()
-            } label: {
-                Label(focusShowsScratch ? "收起草稿" : "打开草稿", systemImage: "square.and.pencil")
-            }
-            timerControl
-            Button("交卷") { showSubmitConfirm = true }
-                .disabled(busy || changingTimer)
         }
-        .font(.subheadline)
-        .padding(.horizontal)
-        .padding(.vertical, 6)
-        .background(Theme.paper)
     }
 
     private func header(_ attempt: AttemptStart) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(attempt.exam.title)
-                    .font(.subheadline.bold())
-                    .lineLimit(1)
-                Text("已答 \(answeredCount) / \(attempt.exam.questions.count) 题")
-                    .font(.caption2)
-                    .foregroundStyle(Theme.muted)
-                if attempt.exam.source == "paper_set", let warning = attempt.exam.warning,
-                   !warning.isEmpty {
-                    Text(warning)
+        VStack(spacing: 6) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(attempt.exam.title)
+                        .font(.subheadline.bold())
+                        .lineLimit(1)
+                    Text("已答 \(answeredCount) / \(attempt.exam.questions.count) 题")
                         .font(.caption2)
                         .foregroundStyle(Theme.muted)
+                    if let warning = attempt.exam.warning,
+                       !warning.isEmpty {
+                        Text(warning)
+                            .font(.caption2)
+                            .foregroundStyle(Theme.muted)
+                    }
+                    if remaining == 0 {
+                        Text("时间到，请手动交卷")
+                            .font(.caption2.bold())
+                            .foregroundStyle(.red)
+                    }
                 }
-                if remaining == 0 {
-                    Text("时间到，请手动交卷")
-                        .font(.caption2.bold())
-                        .foregroundStyle(.red)
+                Spacer()
+                if supportsQuestionInk && !submitted {
+                    questionWritingButton(compact: viewSize.width < 560)
                 }
-            }
-            Spacer()
-            if canFocusPdf {
-                Button {
-                    pdfFocusRequested = true
-                } label: {
-                    Label("专注答题", systemImage: "arrow.up.left.and.arrow.down.right")
+                if canFocus {
+                    Button {
+                        showSubmitConfirm = false
+                        focusRequested = true
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            if viewSize.width >= 480 { Text("专注答题") }
+                        }
                         .font(.subheadline)
+                    }
+                    .accessibilityLabel("专注答题")
                 }
-            }
-            Button {
-                withAnimation(.easeInOut(duration: 0.22)) {
-                    showScratchPanel.toggle()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        showScratchPanel.toggle()
+                    }
+                } label: {
+                    Image(
+                        systemName: showScratchPanel
+                            ? "scribble.variable"
+                            : "square.and.pencil"
+                    )
+                    .font(.subheadline)
+                    .foregroundStyle(showScratchPanel ? Theme.accent : Theme.ink)
                 }
-            } label: {
-                Image(
-                    systemName: showScratchPanel
-                        ? "scribble.variable"
-                        : "square.and.pencil"
-                )
-                .font(.subheadline)
-                .foregroundStyle(showScratchPanel ? Theme.accent : Theme.ink)
+                .accessibilityLabel(showScratchPanel ? "收起草稿" : "打开草稿")
+                countdownAndSubmit
             }
-            .accessibilityLabel(showScratchPanel ? "收起草稿" : "打开草稿")
-            timerControl
         }
         .padding(.horizontal)
         .padding(.vertical, 8)
@@ -989,6 +1219,78 @@ private struct ExamPlayerView: View {
         .overlay(alignment: .bottom) {
             Rectangle().fill(Theme.line).frame(height: 1)
         }
+    }
+
+    private func questionWritingButton(compact: Bool) -> some View {
+        let title = questionWriting ? "结束涂写" : "题上涂写"
+        return Button {
+            questionWriting.toggle()
+            pencilTargetsQuestion = questionWriting
+            if !questionWriting { questionInk.flush() }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: questionWriting ? "checkmark" : "pencil.tip")
+                if !compact { Text(title) }
+            }
+        }
+        .accessibilityLabel(title)
+        .font(.subheadline)
+        .buttonStyle(.bordered)
+        .tint(questionWriting ? Theme.accent : Theme.ink)
+    }
+
+    private var countdownAndSubmit: some View {
+        HStack(spacing: 16) {
+            timerControl
+            if !submitted {
+                Button("交卷", role: .destructive) { showSubmitConfirm = true }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .disabled(busy || changingTimer)
+                    .confirmationDialog(
+                        "确认交卷？", isPresented: $showSubmitConfirm, titleVisibility: .visible
+                    ) {
+                        Button("交卷并判分", role: .destructive) {
+                            Task { await submit() }
+                        }
+                        Button("继续作答", role: .cancel) {}
+                    } message: {
+                        Text("已作答 \(answeredCount) / \(attempt?.exam.questions.count ?? 0) 题")
+                    }
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var questionInkToolbar: some View {
+        HStack(spacing: 12) {
+            Button {
+                pencilTargetsQuestion = true
+                questionTool.eraser.toggle()
+                questionTool.apply()
+            } label: {
+                Label(questionTool.eraser ? "橡皮擦" : "笔尖",
+                      systemImage: questionTool.eraser ? "eraser" : "pencil.tip")
+            }
+            .accessibilityLabel(questionTool.eraser ? "当前工具：橡皮擦" : "当前工具：笔尖")
+            ColorPicker("笔色", selection: Binding(
+                get: { Color(uiColor: questionTool.color) },
+                set: { questionTool.color = UIColor($0); selectQuestionPen() }
+            ), supportsOpacity: false)
+            .labelsHidden()
+            Slider(value: $questionTool.width, in: 1...10, step: 0.5)
+                .accessibilityLabel("笔画粗细")
+                .onChange(of: questionTool.width) { selectQuestionPen() }
+            Spacer(minLength: 0)
+        }
+        .font(.subheadline)
+        .buttonStyle(.bordered)
+    }
+
+    private func selectQuestionPen() {
+        pencilTargetsQuestion = true
+        questionTool.eraser = false
+        questionTool.apply()
     }
 
     private func palette(_ attempt: AttemptStart) -> some View {
@@ -1063,7 +1365,7 @@ private struct ExamPlayerView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(timeText)
                         .font(.subheadline.bold().monospacedDigit())
-                    if !submitted && (remaining > 0 || timerPaused) {
+                    if !usesCompactAnswerBar && !submitted && (remaining > 0 || timerPaused) {
                         Text(timerPaused ? "已暂停 · 继续" : "暂停")
                             .font(.caption2)
                     }
@@ -1116,8 +1418,24 @@ private struct ExamPlayerView: View {
     }
 
     private func start() async {
+        guard attempt == nil, reportAttemptId == nil, !opening else { return }
+        opening = true
+        defer { opening = false }
         do {
-            let started = try await APIClient.shared.startAttempt(examId: examId)
+            let started: AttemptStart
+            if let existingAttemptId {
+                switch try await APIClient.shared.examAttemptState(attemptId: existingAttemptId) {
+                case .inProgress(let active):
+                    started = active
+                case .submitted(let id):
+                    reportAttemptId = id
+                    return
+                }
+            } else {
+                started = try await APIClient.shared.startAttempt(examId: examId)
+            }
+            error = nil
+            focusShowsScratch = started.exam.sourcePdf?.pdfURL != nil
             attempt = started
             scratchStore.load(examId: examId)
             for question in started.exam.questions {
@@ -1137,65 +1455,33 @@ private struct ExamPlayerView: View {
         }
     }
 
+    @ViewBuilder
+    private func questionSurface(_ question: ExamQuestion, attempt: AttemptStart, size: CGSize) -> some View {
+        if supportsQuestionInk {
+            ExamQuestionPaper(
+                availableWidth: size.width, availableHeight: size.height,
+                drawingOriginY: -(previousQuestionHeaderHeight + 8),
+                file: questionInk.file(attemptId: attempt.attemptId, questionId: question.id, block: "paper"),
+                store: questionInk, writing: questionWriting && !submitted && !busy,
+                tool: questionTool.tool,
+                acceptsPencilTap: !scratchVisible.wrappedValue || pencilTargetsQuestion,
+                onPencilTap: { questionTool.doubleTap($0) },
+                onBeginDrawing: { pencilTargetsQuestion = true },
+                onOpenImage: { imagePreview = ImagePreview(url: $0) }
+            ) {
+                questionView(index: scratchIndex + 1, question: question)
+            }
+        } else {
+            questionView(index: scratchIndex + 1, question: question)
+        }
+    }
+
     private func questionView(index: Int, question: ExamQuestion) -> some View {
-        let hasDraft = !(scratchStore.drafts[question.id]?.drawing.isEmpty ?? true)
-        return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(originalNumber(question).map { "原题第 \($0) 题" } ?? "第 \(index) 题")
-                    .font(.caption.bold())
-                    .foregroundStyle(Theme.accent)
-                Text(question.knowledgePointName)
-                    .font(.caption2)
-                    .foregroundStyle(Theme.muted)
-                if originalNumber(question) != nil, let count = attempt?.exam.questions.count {
-                    Text("练习进度 \(index)/\(count)")
-                        .font(.caption2)
-                        .foregroundStyle(Theme.muted)
-                }
-                Spacer()
-                Button {
-                    selectQuestion(index - 1)
-                    if !showScratchPanel {
-                        withAnimation(.easeInOut(duration: 0.22)) {
-                            showScratchPanel = true
-                        }
-                    }
-                } label: {
-                    Label(
-                        hasDraft ? "草稿已写" : "草稿",
-                        systemImage: hasDraft
-                            ? "scribble.variable"
-                            : "square.and.pencil"
-                    )
-                    .font(.caption2)
-                    .foregroundStyle(hasDraft ? Theme.accent : Theme.muted)
-                }
-                .buttonStyle(.plain)
-                Text("\(Int(question.score)) 分")
-                    .font(.caption2)
-                    .foregroundStyle(Theme.muted)
+        VStack(alignment: .leading, spacing: 8) {
+            if !usesCompactAnswerBar {
+                questionHeading(index: index, question: question)
             }
-            QuestionContextPanel(
-                text: question.contextText, warning: question.contextReview,
-                pages: question.sourcePages, materialId: question.materialId
-            )
-            .id(question.id)
-            MathText(content: question.stem)
-                .font(.subheadline)
-                .fixedSize(horizontal: false, vertical: true)
-            if question.useOriginalPdf == true, let source = attempt?.exam.sourcePdf,
-               source.pdfURL == nil {
-                OriginalPdfQuestion(source: source, suggestedPage: question.suggestedPdfPage)
-                    .id(pdfJumpID)
-            } else {
-                let materialPaths = (question.materialImages ?? []).filter { !$0.isEmpty }
-                if !materialPaths.isEmpty {
-                    sourceImages("查看共用材料", paths: materialPaths)
-                }
-                if let path = question.imageURL, !path.isEmpty {
-                    sourceImages("查看原题图片", paths: [path])
-                }
-            }
+            questionContents(question)
 
             if question.type == "short" {
                 TextEditor(text: binding(for: question.id))
@@ -1208,14 +1494,122 @@ private struct ExamPlayerView: View {
                         RoundedRectangle(cornerRadius: 10).stroke(Theme.line)
                     )
                     .clipShape(RoundedRectangle(cornerRadius: 10))
-            } else {
-                answerOptions(for: question)
+            }
+        }
+        .background(alignment: .top) {
+            if usesCompactAnswerBar {
+                // Measure the retired heading so existing whole-page ink follows the content.
+                questionHeading(index: index, question: question)
+                    .hidden()
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) {
+                        previousQuestionHeaderHeight = $0
+                    }
             }
         }
         .padding(12)
         .background(Theme.paper)
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.line).allowsHitTesting(false))
         .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func questionHeading(index: Int, question: ExamQuestion) -> some View {
+        let hasDraft = !(scratchStore.drafts[question.id]?.drawing.isEmpty ?? true)
+        return HStack {
+            Text(originalNumber(question).map { "原题第 \($0) 题" } ?? "第 \(index) 题")
+                .font(.caption.bold())
+                .foregroundStyle(Theme.accent)
+            Text(question.knowledgePointName)
+                .font(.caption2)
+                .foregroundStyle(Theme.muted)
+            if originalNumber(question) != nil, let count = attempt?.exam.questions.count {
+                Text("练习进度 \(index)/\(count)")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+            }
+            Spacer()
+            if !isFocused {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        showScratchPanel = true
+                    }
+                } label: {
+                    Label(
+                        hasDraft ? "草稿已写" : "草稿",
+                        systemImage: hasDraft
+                            ? "scribble.variable"
+                            : "square.and.pencil"
+                    )
+                    .font(.caption2)
+                    .foregroundStyle(hasDraft ? Theme.accent : Theme.muted)
+                }
+                .buttonStyle(.plain)
+            }
+            Text("\(Int(question.score)) 分")
+                .font(.caption2)
+                .foregroundStyle(Theme.muted)
+        }
+    }
+
+    private func questionContents(_ question: ExamQuestion) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let text = question.contextText, !text.isEmpty {
+                questionInkBlock("material", question: question) {
+                    QuestionContextPanel(text: text, warning: nil, pages: nil, materialId: nil)
+                }
+            }
+            QuestionContextPanel(
+                text: nil, warning: question.contextReview,
+                pages: question.sourcePages, materialId: question.materialId
+            )
+            questionInkBlock("stem", question: question) {
+                MathText(content: question.stem)
+                    .font(.subheadline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.vertical, supportsQuestionInk ? 8 : 0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if question.useOriginalPdf == true, let source = attempt?.exam.sourcePdf,
+               source.pdfURL == nil {
+                OriginalPdfQuestion(source: source, suggestedPage: question.suggestedPdfPage) { page, image in
+                    AnyView(questionInkBlock("page-\(page)", question: question) {
+                        image.resizable().scaledToFit()
+                    })
+                }
+                .id(pdfJumpID)
+            } else {
+                let materialPaths = (question.materialImages ?? []).filter { !$0.isEmpty }
+                if !materialPaths.isEmpty {
+                    sourceImages("查看共用材料", paths: materialPaths, block: "material-image", question: question)
+                }
+                if let path = question.imageURL, !path.isEmpty {
+                    if supportsQuestionInk {
+                        questionImage(path, block: "original", question: question)
+                    } else {
+                        sourceImages("查看原题图片", paths: [path], block: "original", question: question)
+                    }
+                }
+            }
+            if question.type != "short" {
+                questionInkBlock("options", question: question) {
+                    answerOptions(for: question)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func questionInkBlock<Content: View>(
+        _ block: String, question: ExamQuestion,
+        @ViewBuilder content: @escaping () -> Content
+    ) -> some View {
+        if supportsQuestionInk, let attempt {
+            LegacyExamInk(
+                file: questionInk.file(attemptId: attempt.attemptId, questionId: question.id, block: block),
+                store: questionInk, content: content
+            )
+        } else {
+            content()
+        }
     }
 
     @ViewBuilder
@@ -1276,24 +1670,51 @@ private struct ExamPlayerView: View {
         }
     }
 
-    private func sourceImages(_ title: String, paths: [String]) -> some View {
+    private func sourceImages(_ title: String, paths: [String], block: String, question: ExamQuestion) -> some View {
         DisclosureGroup(title) {
-            ForEach(Array(paths.enumerated()), id: \.offset) { _, path in
-                if let url = APIClient.shared.frameURL(path) {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image.resizable().scaledToFit()
-                        case .failure:
-                            Text("图片加载失败").foregroundStyle(Theme.muted)
-                        default:
-                            ProgressView().frame(maxWidth: .infinity, minHeight: 72)
-                        }
-                    }
-                }
+            ForEach(Array(paths.enumerated()), id: \.offset) { index, path in
+                questionImage(path, block: "\(block)-\(index)", question: question)
             }
         }
         .font(.subheadline)
+    }
+
+    @ViewBuilder
+    private func questionImage(_ path: String, block: String, question: ExamQuestion) -> some View {
+        if let url = APIClient.shared.frameURL(path) {
+            AsyncImage(url: url) { phase in
+                switch phase {
+                case .success(let image):
+                    questionInkBlock(block, question: question) {
+                        Button {
+                            imagePreview = ImagePreview(url: url)
+                        } label: {
+                            image.resizable().scaledToFit()
+                                .overlay(alignment: .bottomTrailing) {
+                                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                        .frame(width: 44, height: 44)
+                                        .background(.regularMaterial, in: Circle())
+                                        .padding(8)
+                                }
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("放大题图")
+                        .background {
+                            GeometryReader { geometry in
+                                Color.clear.preference(key: ExamImageFrames.self, value: [
+                                    url: geometry.frame(in: .named("exam-question-paper"))
+                                ])
+                            }
+                        }
+                    }
+                case .failure:
+                    Text("图片加载失败").foregroundStyle(Theme.muted)
+                default:
+                    ProgressView().frame(maxWidth: .infinity, minHeight: 72)
+                }
+            }
+        }
     }
 
     private func binding(for id: String) -> Binding<String> {
@@ -1333,6 +1754,7 @@ private struct ExamPlayerView: View {
     private func submit() async {
         guard let attempt, !busy, !changingTimer else { return }
         guard !submitted else { return }
+        questionInk.flush()
         busy = true
         error = nil
         saveTask?.cancel()
@@ -1397,127 +1819,28 @@ private struct ExamPdfReader: View {
     let failed: Bool
     let attemptId: String
     let jump: ExamPdfJump?
-    let indexing: Bool
-    let scratchOpen: Bool
-    @Binding var pencilTargetsPdf: Bool
-
-    @State private var writing = false
-    @State private var erasing = false
-    @State private var penColor: Color = Color(uiColor: .systemBlue)
-    @State private var penWidth = 2.5
-    @State private var showPenWidth = false
+    let writing: Bool
+    let tool: ScratchToolState
+    let acceptsPencilTap: Bool
+    let onPencilTap: (UIPencilPreferredAction) -> Void
+    let onBeginDrawing: () -> Void
 
     var body: some View {
-        Group {
-            if let document {
-                VStack(spacing: 0) {
-                    if UIDevice.current.userInterfaceIdiom == .pad {
-                        inkToolbar
-                    }
-                    jumpStatus
-                    InlineExamPdf(
-                        document: document, attemptId: attemptId, sourceStartPage: source.startPage,
-                        jump: jump, writing: writing, erasing: erasing, color: UIColor(penColor),
-                        width: penWidth, acceptsPencilTap: writing && (!scratchOpen || pencilTargetsPdf),
-                        onPencilTap: handlePencilTap,
-                        onBeginDrawing: { pencilTargetsPdf = true }
-                    )
-                }
-            } else if failed {
-                ScrollView {
-                    Text("PDF 无法载入，可按页查看原图。")
-                    jumpStatus
-                    OriginalPdfQuestion(source: source, suggestedPage: jump?.page, jumpID: jump?.id)
-                }
-            } else {
-                ProgressView("正在打开原 PDF…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        if let document {
+            InlineExamPdf(
+                document: document, attemptId: attemptId, sourceStartPage: source.startPage,
+                jump: jump, writing: writing, erasing: tool.eraser, color: tool.color,
+                width: tool.width, acceptsPencilTap: writing && acceptsPencilTap,
+                onPencilTap: onPencilTap, onBeginDrawing: onBeginDrawing
+            )
+        } else if failed {
+            ScrollView {
+                Text("PDF 无法载入，可按页查看原图。")
+                OriginalPdfQuestion(source: source, suggestedPage: jump?.page, jumpID: jump?.id)
             }
-        }
-    }
-
-    @ViewBuilder
-    private var jumpStatus: some View {
-        if let jump {
-            Group {
-                if jump.page == nil {
-                    Text(indexing ? "正在查找原题第 \(jump.number) 题…" : "未定位到原题第 \(jump.number) 题，可手动翻页。")
-                } else if jump.isCandidate {
-                    Text("已跳到第 \(jump.number) 题的候选页，请核对印刷题号。")
-                }
-            }
-            .font(.caption)
-            .foregroundStyle(Theme.muted)
-            .padding(.vertical, 4)
-        }
-    }
-
-    private var inkToolbar: some View {
-        HStack(spacing: 10) {
-            Button {
-                writing.toggle()
-                pencilTargetsPdf = writing
-            } label: {
-                Label(
-                    writing ? "结束涂写" : "在 PDF 上写",
-                    systemImage: writing ? "checkmark" : "pencil.tip"
-                )
-            }
-            if writing {
-                Button {
-                    pencilTargetsPdf = true
-                    erasing.toggle()
-                } label: {
-                    Label(
-                        erasing ? "橡皮擦" : "笔尖",
-                        systemImage: erasing ? "eraser" : "pencil.tip"
-                    )
-                }
-                .accessibilityLabel(erasing ? "当前工具：橡皮擦" : "当前工具：笔尖")
-                .accessibilityHint(erasing ? "切换为笔尖" : "切换为橡皮擦")
-                ColorPicker("笔色", selection: $penColor, supportsOpacity: false)
-                    .labelsHidden()
-                    .onChange(of: penColor) { selectPen() }
-                Button {
-                    showPenWidth.toggle()
-                } label: {
-                    Image(systemName: "lineweight")
-                }
-                .accessibilityLabel("笔画粗细")
-                .popover(isPresented: $showPenWidth) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("笔画粗细 \(penWidth.formatted()) pt")
-                            .font(.subheadline)
-                        Slider(value: $penWidth, in: 1...10, step: 0.5)
-                            .accessibilityLabel("笔画粗细")
-                    }
-                    .padding(16)
-                    .frame(width: 220)
-                    .presentationCompactAdaptation(.popover)
-                }
-                .onChange(of: penWidth) { selectPen() }
-            }
-            Spacer(minLength: 0)
-        }
-        .font(.subheadline)
-        .buttonStyle(.bordered)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 4)
-        .background(Theme.paper)
-    }
-
-    private func selectPen() {
-        pencilTargetsPdf = true
-        erasing = false
-    }
-
-    private func handlePencilTap(_ action: UIPencilPreferredAction) {
-        guard writing && (!scratchOpen || pencilTargetsPdf) else { return }
-        switch action {
-        case .switchEraser, .switchPrevious:
-            erasing.toggle()
-        default:
-            break
+        } else {
+            ProgressView("正在打开原 PDF…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
@@ -1601,8 +1924,14 @@ private final class PositionPreservingPDFView: PDFView {
            let page = document.page(at: jump.index) {
             pendingJump = nil
             appliedJump = jump.id
-            go(to: page)
-        } else if let destination, let page = destination.page {
+            // The reader may have been scrolled manually since the last question.
+            if currentPage.map({ document.index(for: $0) }) != jump.index {
+                go(to: page)
+                return
+            }
+        }
+
+        if let destination, let page = destination.page {
             go(to: PDFDestination(page: page, at: destination.point))
         }
     }
@@ -1612,12 +1941,17 @@ private struct OriginalPdfQuestion: View {
     let source: ExamSourcePdf
     let suggestedPage: Int?
     let jumpID: UUID?
+    let annotateImage: ((Int, Image) -> AnyView)?
     @State private var page: Int
 
-    init(source: ExamSourcePdf, suggestedPage: Int?, jumpID: UUID? = nil) {
+    init(
+        source: ExamSourcePdf, suggestedPage: Int?, jumpID: UUID? = nil,
+        annotateImage: ((Int, Image) -> AnyView)? = nil
+    ) {
         self.source = source
         self.suggestedPage = suggestedPage
         self.jumpID = jumpID
+        self.annotateImage = annotateImage
         _page = State(initialValue: suggestedPage ?? source.startPage)
     }
 
@@ -1643,7 +1977,11 @@ private struct OriginalPdfQuestion: View {
                 AsyncImage(url: url) { phase in
                     switch phase {
                     case .success(let image):
-                        image.resizable().scaledToFit()
+                        if let annotateImage {
+                            annotateImage(page, image)
+                        } else {
+                            image.resizable().scaledToFit()
+                        }
                     case .failure:
                         Text("PDF 原页加载失败。").foregroundStyle(Theme.muted)
                     default:
@@ -1896,7 +2234,6 @@ struct ReportView: View {
         let correctKeys = feedback.correctAnswer?.keys ?? []
         let userKeys = feedback.userAnswer?.keys ?? []
         let review = reviews[feedback.id] ?? feedback.review
-        let variants = review?.variants ?? feedback.variants
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 8) {
                 Text("第 \(index + 1) 题")
@@ -2038,6 +2375,12 @@ struct ReportView: View {
                 MarkdownText(content: feedback.comment)
                     .font(.caption)
             }
+            if let source = feedback.originalAnswerSource,
+               let url = APIClient.shared.frameURL(source.url) {
+                let label = source.hasExplanation ? "查看资料自带解析" : "核对资料原文答案"
+                Link("\(label) · PDF 第 \(source.page) 页", destination: url)
+                    .font(.caption)
+            }
             if !feedback.explanation.isEmpty && review?.status != "ready" {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("解析")
@@ -2052,66 +2395,6 @@ struct ReportView: View {
                     .task {
                         if review.status == "running" { await loadReview(feedback.id, start: false) }
                     }
-            }
-            if let skills = feedback.useOriginalPDF == true ? review?.skills : feedback.skills, !skills.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("这题对应的技能")
-                        .font(.caption.bold())
-                        .foregroundStyle(Theme.accent)
-                    ForEach(skills.prefix(2)) { skill in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(skill.name).font(.caption.weight(.medium))
-                            if let evidence = skill.evidence {
-                                Text("本题依据：\(evidence)").font(.caption2).foregroundStyle(Theme.muted)
-                            }
-                            if let pattern = skill.examPatterns.first {
-                                Text("怎么考：\(pattern)")
-                                    .font(.caption2)
-                                    .foregroundStyle(Theme.muted)
-                            }
-                            if !skill.signals.isEmpty {
-                                Text("识别信号：\(skill.signals.prefix(3).joined(separator: "、"))")
-                                    .font(.caption2)
-                                    .foregroundStyle(Theme.muted)
-                            }
-                            if !skill.steps.isEmpty {
-                                MathText(content: "步骤：\(skill.steps.prefix(2).joined(separator: " → "))")
-                                    .font(.caption2)
-                                    .foregroundStyle(Theme.muted)
-                            }
-                        }
-                        .padding(8)
-                        .background(Theme.accentSoft)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                    }
-                }
-            }
-            if feedback.useOriginalPDF == true && (review?.skills?.isEmpty ?? true) {
-                Text(review?.status == "ready" && review?.skills != nil
-                    ? "技能地图中暂无能确认的对应技能。" : "本题技能待识别。")
-                    .font(.caption2)
-                    .foregroundStyle(Theme.muted)
-            }
-            if !variants.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("举一反三")
-                        .font(.caption.bold())
-                        .foregroundStyle(Theme.accent)
-                    ForEach(variants) { variant in
-                        VStack(alignment: .leading, spacing: 2) {
-                            MathText(content: variant.stem)
-                                .font(.caption)
-                            if let answer = variant.answer {
-                                Text("答案：\(answer)")
-                                    .font(.caption2)
-                                    .foregroundStyle(Theme.muted)
-                            }
-                        }
-                        .padding(7)
-                        .background(Theme.accentSoft)
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                    }
-                }
             }
         }
         .padding(14)

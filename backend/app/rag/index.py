@@ -2,11 +2,13 @@
 
 import hashlib
 import json
+import re
+import unicodedata
 import uuid
 from collections import Counter
 from dataclasses import dataclass, field
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import (
@@ -16,7 +18,7 @@ from app.db.models import (
     KnowledgeUnit,
     Material,
 )
-from app.rag.embeddings import EmbeddingService, cosine_similarity
+from app.rag.embeddings import EmbeddingError, EmbeddingService, cosine_similarity
 from app.rag.tagging import TagResult
 from app.rag.text import keyword_score, truncate
 
@@ -42,21 +44,36 @@ async def replace_chunks(
     embeddings: list[list[float]],
     embedding_name: str,
 ) -> int:
+    prior_ids = {
+        (page, content_hash): chunk_id for page, content_hash, chunk_id
+        in (await db.execute(select(Chunk.page, Chunk.content_hash, Chunk.id).where(
+            Chunk.material_id == material.id
+        ))).all()
+    }
+    units = (await db.scalars(select(KnowledgeUnit).where(
+        KnowledgeUnit.material_id == material.id, KnowledgeUnit.chunk_id.is_not(None)
+    ))).all()
+    unit_sources = [(unit, unit.chunk_id) for unit in units]
+    if units:
+        for unit in units:
+            unit.chunk_id = None
+        await db.flush()
     await db.execute(delete(Chunk).where(Chunk.material_id == material.id))
-    await db.execute(
-        delete(KnowledgeUnit).where(KnowledgeUnit.material_id == material.id)
-    )
 
-    seen_hashes: set[str] = set()
+    seen_hashes: set[tuple[int | None, str]] = set()
+    kept_ids: set[str] = set()
     inserted = 0
-    for chunk, vector in zip(chunks, embeddings, strict=False):
+    for chunk, vector in zip(chunks, embeddings, strict=True):
         content_hash = hashlib.sha256(chunk.content.encode("utf-8")).hexdigest()
-        if content_hash in seen_hashes:
+        key = (chunk.page, content_hash)
+        if key in seen_hashes:
             continue
-        seen_hashes.add(content_hash)
+        seen_hashes.add(key)
+        chunk_id = prior_ids.get(key) or uuid.uuid4().hex
+        kept_ids.add(chunk_id)
         db.add(
             Chunk(
-                id=uuid.uuid4().hex,
+                id=chunk_id,
                 material_id=material.id,
                 chunk_index=inserted,
                 content=chunk.content,
@@ -85,6 +102,11 @@ async def replace_chunks(
         )
         inserted += 1
 
+    await db.flush()
+    for unit, source in unit_sources:
+        if source in kept_ids:
+            unit.chunk_id = source
+
     subjects = Counter(chunk.tag.subject for chunk in chunks if chunk.tag.subject)
     modules = Counter(chunk.tag.module for chunk in chunks if chunk.tag.module)
     material.subject = subjects.most_common(1)[0][0] if subjects else ""
@@ -109,6 +131,10 @@ def _chunk_hit(chunk: Chunk, material: Material, score: float) -> dict:
         "material_id": chunk.material_id,
         "material_title": material.title,
         "page": chunk.page,
+        "page_url": (
+            f"/api/materials/{chunk.material_id}/page-images/{chunk.page}"
+            if chunk.page and material.filename.lower().endswith(".pdf") else ""
+        ),
         "time_start": chunk.time_start,
         "time_end": chunk.time_end,
         "frame_url": (
@@ -140,11 +166,18 @@ async def search_chunks(
     top_k: int = 8,
     material_id: str = "",
 ) -> list[dict]:
-    query_vector = (await embedder.embed([query]))[0]
+    try:
+        vectors = await embedder.embed([query])
+    except EmbeddingError:
+        vectors = []
+    query_vector = vectors[0] if vectors else []
+    literal = unicodedata.normalize("NFKC", query).casefold().strip()
+    number_pattern = r"[+−-]?\d[\d,]*(?:\.\d+)?%?"
+    numbers = set(re.findall(number_pattern, literal))
+    numeric_only = re.fullmatch(number_pattern, literal) is not None
     statement = (
         select(Chunk, Material)
         .join(Material, Chunk.material_id == Material.id)
-        .where(Material.status == "ready")
     )
     if subject:
         statement = statement.where(Chunk.subject == subject)
@@ -154,23 +187,57 @@ async def search_chunks(
         statement = statement.where(Chunk.material_id == material_id)
 
     rows = (await db.execute(statement)).all()
-    hits: list[dict] = []
+    hits: list[tuple[float, Chunk, Material]] = []
     for chunk, material in rows:
         try:
             vector = json.loads(chunk.embedding_json or "[]")
         except json.JSONDecodeError:
+            vector = []
+        cosine = cosine_similarity(query_vector, vector) if (
+            vector and len(query_vector) == len(vector) and chunk.embedding_model == embedder.name
+        ) else 0.0
+        content = unicodedata.normalize("NFKC", f"{chunk.heading}\n{chunk.content}").casefold()
+        keyword = keyword_score(literal, content)
+        matched_numbers = numbers.intersection(re.findall(number_pattern, content)) if numbers else set()
+        exact = bool(literal and literal in content and not numeric_only)
+        if numeric_only and not matched_numbers:
             continue
-        if not vector:
-            continue
-        cosine = cosine_similarity(query_vector, vector)
-        keyword = keyword_score(query, f"{chunk.heading}\n{chunk.content}")
         score = 0.65 * max(cosine, 0.0) + 0.35 * keyword
+        score += 0.6 * exact + (0.6 * len(matched_numbers) / len(numbers) if numbers else 0)
         if score <= 0:
             continue
-        hits.append(_chunk_hit(chunk, material, score))
+        hits.append((score, chunk, material))
 
-    hits.sort(key=lambda item: item["score"], reverse=True)
-    return hits[:top_k]
+    hits.sort(key=lambda item: item[0], reverse=True)
+    selected = hits[:top_k]
+    neighbors = {
+        (chunk.material_id, page)
+        for _, chunk, material in selected
+        if chunk.page and material.filename.lower().endswith(".pdf")
+        for page in (chunk.page - 1, chunk.page + 1)
+        if 1 <= page <= material.pdf_page_count
+    }
+    edges: dict[tuple[str, int], tuple[str, str]] = {}
+    if neighbors:
+        neighbor_chunks = (await db.scalars(select(Chunk).where(
+            tuple_(Chunk.material_id, Chunk.page).in_(neighbors)
+        ).order_by(Chunk.chunk_index))).all()
+        for neighbor in neighbor_chunks:
+            key = (neighbor.material_id, neighbor.page)
+            head = edges.get(key, (neighbor.content[:350], ""))[0]
+            edges[key] = (head, neighbor.content[-350:])
+
+    results = []
+    for score, chunk, material in selected:
+        hit = _chunk_hit(chunk, material, score)
+        hit["adjacent_pages"] = [
+            {"page": page, "content": edges[(chunk.material_id, page)][edge],
+             "page_url": f"/api/materials/{chunk.material_id}/page-images/{page}"}
+            for page, edge in ((chunk.page - 1, 1), (chunk.page + 1, 0))
+            if (chunk.material_id, page) in edges
+        ] if hit["page_url"] and chunk.page else []
+        results.append(hit)
+    return results
 
 
 async def search_knowledge(

@@ -113,14 +113,14 @@ class MockLlm(BaseLlm):
                 ):
                     yield response
                 return
-            name = "get_study_period"
+            name = ""
             dates = re.findall(r"\d{4}-\d{2}-\d{2}", user_text)
             args = {"days": 7 if re.search(r"\b7\s*天", user_text) else 30}
             if len(dates) == 2:
                 args = {"start": dates[0], "end": dates[1]}
             if "阶段报告" in user_text and "生成" in user_text:
                 name = "start_study_report"
-            elif "组卷" in user_text and "generate_exam" in llm_request.tools_dict:
+            elif "题库组卷" in user_text and "generate_exam" in llm_request.tools_dict:
                 name, args = "generate_exam", {
                     "subject": "行测", "module": "资料分析",
                     "question_count": 5, "minutes": 10, "difficulty": "medium",
@@ -131,8 +131,11 @@ class MockLlm(BaseLlm):
                 name, args = "get_skill_detail", {"skill_id_or_name": match.group(1)}
             elif "这个技能" in user_text or "刚才的技能" in user_text:
                 name, args = "get_skill_detail", {"skill_id_or_name": ""}
-            yield self._function_call(name, args)
-            return
+            elif "学情" in user_text and "计划" not in user_text:
+                name = "get_study_period"
+            if name:
+                yield self._function_call(name, args)
+                return
 
         if agent == "supervisor":
             if "辅导员" in user_text and has_transfer:

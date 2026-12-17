@@ -56,7 +56,7 @@ export function MessageBubble({
   if (message.role === "user") {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[88%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-ink px-4 py-3 text-sm leading-6 text-white shadow-[0_1px_0_rgba(31,35,40,0.04)]">
+        <div className="max-w-[88%] whitespace-pre-wrap rounded-2xl rounded-br-md bg-ink px-4 py-3 text-sm leading-6 text-white shadow-[0_1px_0_rgba(31,35,40,0.04)] [overflow-wrap:anywhere]">
           {message.content}
         </div>
       </div>
@@ -93,7 +93,7 @@ export function MessageBubble({
         {meta.short}
       </div>
       <div className="min-w-0 flex-1">
-        <div className="mb-1 flex items-center gap-2 text-[11px] text-muted">
+        <div className="mb-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-muted">
           <span className="font-medium text-ink">{meta.name}</span>
           {message.streaming && (
             <span className="text-accent">正在输入…</span>

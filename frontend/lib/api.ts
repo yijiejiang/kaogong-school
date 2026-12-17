@@ -23,6 +23,8 @@ import type {
   KnowledgePresentation,
   KnowledgeUnit,
   Material,
+  OcrEngine,
+  PdfMode,
   MaterialDetail,
   ModelListResult,
   MistakeReview,
@@ -123,6 +125,16 @@ export async function saveSettings(
   });
 }
 
+export async function saveChatSettings(
+  chat: SettingsBundle["chat"],
+  userId = getUserId(),
+): Promise<SettingsBundle["chat"]> {
+  return request(`/api/settings/chat?user_id=${encodeURIComponent(userId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(chat),
+  });
+}
+
 export type TestResult = {
   ok: boolean;
   model?: string;
@@ -182,7 +194,13 @@ export async function fetchMaterial(id: string): Promise<MaterialDetail> {
 
 export async function uploadMaterial(
   file: File,
-  options?: { extractQuestions?: boolean; answerFile?: File | null },
+  options?: {
+    extractQuestions?: boolean;
+    answerFile?: File | null;
+    paperBook?: boolean;
+    pdfMode?: PdfMode;
+    ocrEngine?: OcrEngine;
+  },
 ): Promise<Material> {
   const form = new FormData();
   form.append("file", file);
@@ -193,7 +211,14 @@ export async function uploadMaterial(
   if (options?.answerFile) {
     form.append("answer_file", options.answerFile);
   }
-  const response = await fetch(`${API_BASE}/api/materials/upload`, {
+  if (options?.paperBook) form.append("paper_book", "true");
+  if (options?.pdfMode) form.append("pdf_mode", options.pdfMode);
+  if (options?.ocrEngine) form.append("ocr_engine", options.ocrEngine);
+  return uploadMaterialForm("/api/materials/upload", form);
+}
+
+async function uploadMaterialForm(path: string, form: FormData): Promise<Material> {
+  const response = await fetch(`${API_BASE}${path}`, {
     method: "POST",
     body: form,
   });
@@ -212,13 +237,15 @@ export async function uploadMaterial(
 
 export async function importUrl(
   url: string,
-  options?: { extractQuestions?: boolean },
+  options?: { extractQuestions?: boolean; pdfMode?: PdfMode; ocrEngine?: OcrEngine },
 ): Promise<Material> {
   return request("/api/materials/import-url", {
     method: "POST",
     body: JSON.stringify({
       url,
       extract_questions: options?.extractQuestions !== false,
+      pdf_mode: options?.pdfMode,
+      ocr_engine: options?.ocrEngine,
     }),
   });
 }
@@ -227,9 +254,47 @@ export async function seedSampleMaterial(): Promise<Material> {
   return request("/api/materials/seed-sample", { method: "POST" });
 }
 
-export async function reindexMaterial(id: string): Promise<Material> {
+export type ReindexOptions = {
+  pdf_mode?: PdfMode;
+  ocr_engine?: OcrEngine;
+  pages?: number[];
+  retry_incomplete?: boolean;
+  index_paper?: boolean;
+  detect_paper?: boolean;
+  retry_answers?: boolean;
+  rematch_answers?: boolean;
+};
+
+export type MaterialCoverage = {
+  total: number;
+  indexed: number;
+  pages: { page: number; status: string; method: string; warning: string }[];
+  job: { status: string; progress: number; message: string; error: string } | null;
+};
+
+export async function fetchMaterialCoverage(id: string): Promise<MaterialCoverage> {
+  return request(`/api/materials/${encodeURIComponent(id)}/coverage`, { cache: "no-store" });
+}
+
+export async function fetchAnswerPdfInfo(
+  id: string, setId?: string, questionNo?: number, signal?: AbortSignal,
+): Promise<{ page_count: number; suggested_page?: number | null }> {
+  const params = new URLSearchParams();
+  if (setId) params.set("set_id", setId);
+  if (questionNo) params.set("question_no", String(questionNo));
+  return request(`/api/materials/${encodeURIComponent(id)}/answer-pdf?${params}`, { cache: "no-store", signal });
+}
+
+export async function attachMaterialAnswers(id: string, file: File): Promise<Material> {
+  const form = new FormData();
+  form.append("file", file);
+  return uploadMaterialForm(`/api/materials/${encodeURIComponent(id)}/answers`, form);
+}
+
+export async function reindexMaterial(id: string, options?: ReindexOptions): Promise<Material> {
   return request(`/api/materials/${encodeURIComponent(id)}/reindex`, {
     method: "POST",
+    body: options ? JSON.stringify(options) : undefined,
   });
 }
 
@@ -837,6 +902,10 @@ export async function streamChat(
     user_id?: string;
     attempt_id?: string | null;
     continue_with?: string | null;
+    assistant_mode?: "legacy" | "default" | "dsh";
+    page?: "library" | "exams" | "dashboard" | "settings";
+    material_id?: string;
+    exam_id?: string;
   },
   onEvent: (event: StreamEvent) => void,
   signal?: AbortSignal,

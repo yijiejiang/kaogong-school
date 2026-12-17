@@ -8,11 +8,12 @@ import { transcribeAudio } from "@/lib/api";
 type ComposerProps = {
   value: string;
   onChange: (value: string) => void;
-  onSend: () => void;
+  onSend: (useHarness: boolean) => void;
   onStop: () => void;
   onFile: (file: File) => void;
   streaming: boolean;
   disabled?: boolean;
+  compact?: boolean;
 };
 
 export function Composer({
@@ -23,6 +24,7 @@ export function Composer({
   onFile,
   streaming,
   disabled = false,
+  compact = false,
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -33,6 +35,14 @@ export function Composer({
   const [recording, setRecording] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [micError, setMicError] = useState<string | null>(null);
+  const [useHarness, setUseHarness] = useState(false);
+  const modelUnavailable = disabled && !useHarness;
+
+  function sendDraft() {
+    if (modelUnavailable || !value.trim() || streaming) return;
+    onSend(useHarness);
+    setUseHarness(false);
+  }
 
   valueRef.current = value;
 
@@ -126,7 +136,9 @@ export function Composer({
   };
 
   return (
-    <div className="shrink-0 border-t border-line bg-[#f7f4ee]/90 px-3 pb-3 pt-3 backdrop-blur sm:px-6 sm:pb-5">
+    <div className={`shrink-0 border-t border-line bg-[#f7f4ee]/90 px-3 pb-3 pt-3 backdrop-blur ${
+      compact ? "" : "sm:px-6 sm:pb-5"
+    }`}>
       <div className="mx-auto w-full max-w-3xl">
         <div className="flex items-end gap-2 rounded-2xl border border-line bg-paper p-2 shadow-[0_2px_12px_rgba(31,35,40,0.04)] focus-within:border-[#cfc4b5]">
           <button
@@ -176,17 +188,19 @@ export function Composer({
             value={value}
             onChange={(event) => onChange(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && !event.shiftKey) {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
-                if (!disabled && value.trim() && !streaming) onSend();
+                sendDraft();
               }
             }}
             placeholder={
-              disabled
-                ? "请先在设置中配置 LLM 模型…"
-                : "问辅导员，或者说出你想做的事…"
+              useHarness
+                ? "交给 DeepSeek Harness 的问题…"
+                : disabled
+                  ? "请先在设置中配置 LLM 模型…"
+                  : "问辅导员，或者说出你想做的事…"
             }
-            className="max-h-[168px] min-h-[40px] flex-1 resize-none bg-transparent px-1 py-2 text-sm leading-6 text-ink outline-none placeholder:text-[#a59d90]"
+            className="max-h-[168px] min-h-[40px] min-w-0 flex-1 resize-none bg-transparent px-1 py-2 text-sm leading-6 text-ink outline-none placeholder:text-[#a59d90]"
           />
 
           {streaming ? (
@@ -201,8 +215,8 @@ export function Composer({
           ) : (
             <button
               type="button"
-              onClick={onSend}
-              disabled={disabled || !value.trim()}
+              onClick={sendDraft}
+              disabled={modelUnavailable || !value.trim()}
               title="发送"
               className="mb-1 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-accent text-white transition enabled:hover:opacity-90 disabled:cursor-not-allowed disabled:bg-[#d8d0c4] disabled:text-[#9f9688]"
             >
@@ -219,9 +233,25 @@ export function Composer({
                 ? "正在把语音转成文字…"
                 : recording
                   ? "正在录音，再点一次麦克风结束"
-                  : "上传 PDF / Word / Markdown / 图片 / 音频 · Enter 发送"}
+                  : compact ? "Enter 发送" : "上传 PDF / Word / Markdown / 图片 / 音频 · Enter 发送"}
           </span>
-          <span>辅导员会按问题转接给合适的老师</span>
+          <button
+            type="button"
+            aria-pressed={useHarness}
+            disabled={streaming}
+            onClick={() => {
+              setUseHarness(!useHarness);
+              textareaRef.current?.focus();
+            }}
+            title="将下一条消息和相关业务数据交给 DeepSeek Harness"
+            className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium transition disabled:opacity-50 ${
+              useHarness
+                ? "border-accent bg-accent text-white"
+                : "border-line text-muted hover:text-ink"
+            }`}
+          >
+            {useHarness ? "已选 @DeepSeek Harness" : "@DeepSeek Harness"}
+          </button>
         </div>
       </div>
     </div>

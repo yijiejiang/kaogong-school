@@ -45,6 +45,11 @@ def _set_out(row: PaperSet) -> PaperSetOut:
         str(number): letter
         for number, letter in load_set_answers(row.answer_json).items()
     }
+    data.embedded_answer_count = len(json.loads(row.answer_evidence_json or "{}"))
+    data.answer_review_items = [
+        PaperSetReviewItem(question_no=int(number), reason=item["reason"], suggested_page=item.get("page"))
+        for number, item in json.loads(row.answer_issues_json or "{}").items()
+    ]
     try:
         raw = json.loads(row.raw_json or "{}")
     except json.JSONDecodeError:
@@ -164,6 +169,15 @@ async def update_paper_set_answers(
         {str(number): letter for number, letter in sorted(cleaned.items())},
         ensure_ascii=False,
     )
+    evidence = json.loads(row.answer_evidence_json or "{}")
+    row.answer_evidence_json = json.dumps({
+        number: item for number, item in evidence.items()
+        if cleaned.get(int(number)) == item["value"]
+    }, ensure_ascii=False)
+    issues = json.loads(row.answer_issues_json or "{}")
+    row.answer_issues_json = json.dumps({
+        number: item for number, item in issues.items() if int(number) not in cleaned
+    }, ensure_ascii=False)
     row.answer_count = len(cleaned)
     row.expected_count = max(
         row.expected_count, row.question_count, len(cleaned)

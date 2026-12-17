@@ -47,7 +47,7 @@ def _heading(line: str) -> tuple[int, str] | None:
     return None
 
 
-def _segments(text: str) -> list[tuple[str, str, str]]:
+def _segments(text: str, preserve_headings: bool) -> list[tuple[str, str, str]]:
     segments: list[tuple[str, str, str]] = []
     stack: list[tuple[int, str]] = []
     heading = ""
@@ -69,6 +69,8 @@ def _segments(text: str) -> list[tuple[str, str, str]]:
         stack.append((level, title))
         heading = title
         heading_path = " > ".join(item[1] for item in stack)
+        if preserve_headings:
+            buffer.append(raw)
 
     if buffer:
         segments.append(("\n".join(buffer), heading, heading_path))
@@ -79,13 +81,15 @@ def chunk_text(
     text: str,
     max_chars: int = 800,
     overlap: int = 100,
+    *,
+    preserve_headings: bool = False,
 ) -> list[TextChunk]:
     text = normalize_text(text)
     if not text:
         return []
 
     chunks: list[TextChunk] = []
-    for segment, heading, heading_path in _segments(text):
+    for segment, heading, heading_path in _segments(text, preserve_headings):
         blocks = [
             block.strip()
             for block in re.split(r"\n\s*\n", segment)

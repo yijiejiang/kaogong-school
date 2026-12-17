@@ -1,0 +1,205 @@
+"""Collect read-only app evidence for an explicitly requested Harness turn."""
+
+import json
+import re
+
+from sqlalchemy import func, literal, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import get_settings
+from app.db.models import Attempt, Exam, Material, MaterialPdfPage, PaperSet, utcnow
+from app.exams.clock import timer_state
+from app.exams.service import list_attempts
+from app.rag.embeddings import HashingEmbeddingService
+from app.rag.index import search_chunks
+from app.services.analytics import build_overview
+from app.services.ingestion import latest_job_for_material
+
+_LIBRARY = re.compile(r"资料库|讲义|入库|上传|索引|题本|套卷|套题|答案册|裁[切剪]|OCR", re.IGNORECASE)
+_LOOKUP = re.compile(r"检索|搜索|查找|原文|讲义.*(讲|说)|第\s*\d+\s*页")
+_STUDY = re.compile(r"学情|学习进度|掌握度|薄弱|正确率|备考计划")
+_EXAM = re.compile(r"成绩|答卷|作答|批改|错题|得分")
+_ERROR_TYPES = {
+    "请求过大": ("64 mib", "payload too large", "request bodies", "413"),
+    "处理超时": ("timeout", "timed out", "超时"),
+    "接口限流": ("rate limit", "429", "限流"),
+    "模型认证失败": ("authentication", "unauthorized", "401", "鉴权"),
+    "PDF读取失败": ("cannot open", "empty pdf", "pdf 无法", "加密", "损坏"),
+}
+
+
+def _error_type(*errors: str) -> str:
+    text = " ".join(errors).casefold()
+    for label, markers in _ERROR_TYPES.items():
+        if any(marker in text for marker in markers):
+            return label
+    return "有失败记录" if text.strip() else ""
+
+
+def _object(text: str) -> dict:
+    try:
+        value = json.loads(text)
+    except (ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+async def _material_details(
+    db: AsyncSession, material: Material, *, query: str, selected: bool,
+) -> dict:
+    job = await latest_job_for_material(db, material.id)
+    pages = await db.execute(
+        select(MaterialPdfPage.status, MaterialPdfPage.method, func.count())
+        .where(MaterialPdfPage.material_id == material.id)
+        .group_by(MaterialPdfPage.status, MaterialPdfPage.method)
+    )
+    statement = select(PaperSet).where(PaperSet.material_id == material.id)
+    sets = (await db.scalars(statement.order_by(PaperSet.order_index).limit(35 if selected else 8))).all()
+    compact_query = re.sub(r"\s+", "", query)
+    named = [row for row in sets if row.title and re.sub(r"\s+", "", row.title) in compact_query]
+    if not named and "套" in query:
+        named = (await db.scalars(
+            statement.where(func.length(PaperSet.title) > 0, literal(query).contains(PaperSet.title))
+            .order_by(PaperSet.order_index).limit(4)
+        )).all()
+    return {
+        "title": material.title, "status": material.status, "type": material.doc_kind,
+        "chunk_count": material.chunk_count, "pdf_pages": material.pdf_page_count,
+        "pdf_mode": material.pdf_mode, "ocr_engine": material.ocr_engine,
+        "pdf_index_status": material.pdf_index_status,
+        "extract_questions": material.extract_questions,
+        "detection_status": material.detection_status,
+        "answer_status": material.answer_status, "answer_sections": material.answer_section_count,
+        "latest_ingestion": {
+            "status": job.status, "progress": job.progress,
+            "error_category": _error_type(job.error, material.error, material.detection_error),
+        } if job else {"error_category": _error_type(material.error, material.detection_error)},
+        "page_results": [
+            {"status": status, "method": method, "pages": count}
+            for status, method, count in pages
+        ],
+        "paper_sets": [{
+            "title": row.title, "status": row.status,
+            "pdf_page_range": [row.start_page, row.end_page],
+            "expected_questions": row.expected_count, "recognized_questions": row.question_count,
+            "recognized_answers": row.answer_count,
+            "answers_to_review": sorted(
+                int(number) for number in _object(row.answer_issues_json) if number.isdecimal()
+            )[:35],
+            "error_category": _error_type(row.error),
+        } for row in named or sets],
+    }
+
+
+async def build_harness_context(
+    db: AsyncSession, *, user_id: str, message: str, previous_user_message: str,
+    page: str, material_id: str, exam_id: str, attempt_id: str,
+) -> dict:
+    cfg = get_settings()
+    query = message[:2000]
+    references = query + "\n" + previous_user_message[:1200]
+    context = {"page": page} if page else {}
+
+    source = await db.get(Material, material_id) if material_id else None
+    if source is None or source.title not in query:
+        matches = (await db.scalars(
+            select(Material)
+            .where(func.length(Material.title) >= 3, literal(references).contains(Material.title))
+            .order_by(func.length(Material.title).desc(), Material.updated_at.desc()).limit(5)
+        )).all()
+        source = next((row for row in matches if row.title in query), None) or source
+        if source is None and page in {"", "library"} and not attempt_id:
+            source = next((row for row in matches if row.title in previous_user_message), None)
+    if source:
+        context["selected_material"] = await _material_details(
+            db, source, query=references, selected=True,
+        )
+    elif page == "library" or _LIBRARY.search(references):
+        recent = (await db.scalars(
+            select(Material).order_by(Material.created_at.desc()).limit(4)
+        )).all()
+        context["recent_materials"] = [
+            await _material_details(db, row, query=references, selected=False) for row in recent
+        ]
+
+    if source or page in {"library", "settings"} or _LIBRARY.search(query):
+        context["ingestion_settings"] = {
+            "max_upload_bytes": cfg.max_upload_bytes, "chunk_size": cfg.chunk_size,
+            "chunk_overlap": cfg.chunk_overlap,
+            "auto_extract_knowledge": cfg.enable_knowledge_extraction,
+        }
+    pdf_page = re.search(r"第\s*(\d{1,5})\s*页", query)
+    if source and pdf_page:
+        number = int(pdf_page[1])
+        row = await db.get(MaterialPdfPage, (source.id, number))
+        context["requested_pdf_page"] = {
+            "material_title": source.title, "page": number,
+            "status": row.status if row else "not_indexed",
+            "text": (row.index_text or row.recognized_text or row.native_text)[:3200] if row else "",
+        }
+    elif (source or page == "library" or _LIBRARY.search(query)) and _LOOKUP.search(query):
+        hits = await search_chunks(
+            db, query, HashingEmbeddingService(cfg.hash_embedding_dim),
+            top_k=4, material_id=source.id if source else "",
+        )
+        context["indexed_excerpts"] = [
+            {key: hit[key] for key in ("material_title", "page", "heading", "content")}
+            for hit in hits
+        ]
+
+    if attempt_id:
+        row = (await db.execute(
+            select(Attempt, Exam).join(Exam, Attempt.exam_id == Exam.id)
+            .where(Attempt.id == attempt_id, Attempt.user_id == user_id)
+        )).one_or_none()
+        context["selected_attempt"] = {"status": "unavailable"}
+        if row:
+            attempt, exam = row
+            context["selected_attempt"] = {
+                "title": exam.title, "status": attempt.status, "module": exam.module,
+                "question_count": exam.question_count, "duration_minutes": exam.duration_minutes,
+                "score": attempt.score if attempt.status == "graded" else None,
+                "total_score": attempt.total_score if attempt.status == "graded" else None,
+            }
+            if attempt.status == "in_progress":
+                context["selected_attempt"].update(timer_state(attempt, exam.duration_minutes, utcnow()))
+            elif attempt.status == "graded":
+                questions = _object(attempt.report_json).get("questions")
+                if isinstance(questions, list):
+                    context["selected_attempt"]["question_scores"] = [
+                        {key: question.get(key) for key in ("question_no", "score", "max_score", "is_correct", "gradable")}
+                        for question in questions[:160] if isinstance(question, dict)
+                    ]
+                    if number_match := re.search(r"第\s*(\d{1,4})\s*题", query):
+                        number = int(number_match[1])
+                        for index, question in enumerate(questions, start=1):
+                            if not isinstance(question, dict) or str(question.get("question_no") or index) != str(number):
+                                continue
+                            context["selected_attempt"]["requested_question"] = {
+                                "number": number,
+                                "stem": str(question.get("stem") or "")[:2500],
+                                "options": [
+                                    str(option)[:350] for option in (question.get("options") or [])[:8]
+                                ],
+                                "correct_answer": question.get("correct_answer"),
+                                "user_answer": str(question.get("user_answer") or "")[:800],
+                            }
+                            break
+    elif exam_id or page == "exams" or _EXAM.search(references):
+        context["recent_attempts"] = await list_attempts(db, user_id, limit=5, exam_id=exam_id or None)
+
+    if page == "dashboard" or _STUDY.search(references):
+        overview = await build_overview(db, user_id)
+        stats = overview["stats"]
+        context["study_overview"] = {
+            "target_exam": overview["profile"]["target_exam"],
+            "daily_minutes": overview["profile"]["daily_minutes"],
+            "exam_countdown_days": overview["exam_countdown_days"],
+            "stats": {
+                "score_rate": stats["accuracy"],
+                **{key: value for key, value in stats.items() if key != "accuracy"},
+            },
+            "weak_points": overview["weak_points"],
+            "modules": overview["modules"][:12],
+        }
+    return context

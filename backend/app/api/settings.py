@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import get_settings
 from app.db.session import get_db
 from app.schemas.settings import (
+    ChatSettings,
     LlmSettings,
     ServerStatus,
     SettingsBundle,
@@ -24,8 +25,10 @@ from app.services.llm import role_model_config
 from app.services.opencode import catalog_url, extra_headers, fetch_catalog, is_opencode_base
 from app.services.settings_service import (
     llm_configured,
+    load_chat_settings,
     load_llm_settings,
     load_profile_settings,
+    save_chat_settings,
     save_llm_settings,
     save_profile_settings,
     to_public,
@@ -109,6 +112,7 @@ async def get_settings_bundle(
     return SettingsBundle(
         llm=to_public(llm),
         profile=profile,
+        chat=await load_chat_settings(db, user_id),
         server=ServerStatus(
             llm_configured=llm_configured(llm),
             database=_database_kind(),
@@ -128,12 +132,23 @@ async def update_settings(
     return SettingsBundle(
         llm=to_public(llm),
         profile=profile,
+        chat=await load_chat_settings(db, user_id),
         server=ServerStatus(
             llm_configured=llm_configured(llm),
             database=_database_kind(),
             mock_mode=get_settings().mock_llm,
         ),
     )
+
+
+@router.patch("/chat", response_model=ChatSettings)
+async def update_chat_settings(
+    payload: ChatSettings,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user_id: str = Query("local-user"),
+) -> ChatSettings:
+    await save_chat_settings(db, user_id, payload)
+    return payload
 
 
 def _model_urls(api_base: str) -> list[str]:

@@ -8,6 +8,14 @@ export type AgentMeta = {
 };
 
 export const AGENTS: Record<string, AgentMeta> = {
+  deepseek_harness: {
+    name: "DeepSeek Harness",
+    short: "D",
+    description: "按需协助处理复杂问题",
+    avatarClass: "bg-[#e5e8f7] text-[#3f4c8a]",
+    dotClass: "bg-[#5262a4]",
+    available: true,
+  },
   counselor: {
     name: "辅导员",
     short: "辅",

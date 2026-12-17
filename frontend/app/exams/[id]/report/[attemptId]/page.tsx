@@ -6,7 +6,6 @@ import {
   ArrowLeft,
   BookOpen,
   CheckCircle2,
-  Lightbulb,
   Loader2,
   TrendingDown,
   TrendingUp,
@@ -22,8 +21,6 @@ import { API_BASE, fetchAttemptReport, fetchQuestionReview } from "@/lib/api";
 import type {
   AttemptReport,
   ExamOption,
-  FeedbackSkill,
-  FeedbackVariant,
   MistakeReview,
   QuestionFeedback,
 } from "@/lib/types";
@@ -366,8 +363,6 @@ function FeedbackCard({
   const isShort = feedback.type === "short";
   const [review, setReview] = useState(feedback.review);
   const [starting, setStarting] = useState(false);
-  const variants = review?.variants ?? feedback.variants;
-  const skills = feedback.use_original_pdf ? (review?.skills ?? []) : feedback.skills;
 
   useEffect(() => {
     if (review?.status !== "running") return;
@@ -502,6 +497,19 @@ function FeedbackCard({
         <p className="mt-3 text-xs leading-5 text-muted">{feedback.comment}</p>
       )}
 
+      {feedback.original_answer_source && (
+        <a
+          href={`${API_BASE}${feedback.original_answer_source.url}`}
+          target="_blank"
+          rel="noreferrer"
+          className="mt-3 inline-flex items-center gap-1.5 text-sm text-muted underline"
+        >
+          <BookOpen className="h-3.5 w-3.5" />
+          {feedback.original_answer_source.has_explanation ? "查看资料自带解析" : "核对资料原文答案"}
+          · PDF 第 {feedback.original_answer_source.page} 页
+        </a>
+      )}
+
       {feedback.explanation && review?.status !== "ready" && (
         <div className="mt-3 rounded-xl bg-[#faf7f1] p-3 text-xs leading-6 text-[#5f5a4d]">
           <span className="inline-flex items-center gap-1 font-medium text-ink">
@@ -585,24 +593,6 @@ function FeedbackCard({
       {isShort && feedback.rubric.length > 0 && (
         <RubricBlock feedback={feedback} />
       )}
-
-      {skills?.length > 0 ? (
-        <SkillInsight skills={skills} />
-      ) : feedback.use_original_pdf && (
-        <p className="mt-3 text-xs text-muted">
-          {review?.status === "ready" && review.skills !== undefined
-            ? "技能地图中暂无能确认的对应技能。"
-            : "本题技能待识别。"}
-        </p>
-      )}
-
-      {feedback.skill_usage && (
-        <SkillUsage text={feedback.skill_usage} />
-      )}
-
-      {variants.length > 0 && (
-        <Variants variants={variants} />
-      )}
     </article>
   );
 }
@@ -669,88 +659,6 @@ function RubricBlock({ feedback }: { feedback: QuestionFeedback }) {
             </div>
           );
         })}
-      </div>
-    </div>
-  );
-}
-
-function SkillInsight({ skills }: { skills: FeedbackSkill[] }) {
-  return (
-    <div className="mt-3 rounded-xl border border-[#d9e4e0] bg-[#eef5f2] p-3 text-xs leading-6 text-[#2f5d50]">
-      <div className="flex items-center gap-1 font-medium">
-        <Lightbulb className="h-3.5 w-3.5" />
-        这题对应的技能
-      </div>
-      <div className="mt-2 space-y-2">
-        {skills.map((skill) => (
-          <div key={skill.id} className="rounded-lg bg-white/70 px-2.5 py-2">
-            <div className="font-medium text-ink">{skill.name}</div>
-            {skill.evidence && <MathText className="mt-0.5">{`本题依据：${skill.evidence}`}</MathText>}
-            {skill.summary && (
-              <MathText className="mt-0.5 text-[#4a5561]">{skill.summary}</MathText>
-            )}
-            {skill.exam_patterns.length > 0 && (
-              <div className="mt-0.5">怎么考：{skill.exam_patterns.join("；")}</div>
-            )}
-            {skill.signals.length > 0 && (
-              <div className="mt-0.5">
-                识别信号：{skill.signals.join("、")}
-              </div>
-            )}
-            {skill.steps.length > 0 && (
-              <div className="mt-0.5">
-                <MathText>{`步骤：${skill.steps.join(" → ")}`}</MathText>
-              </div>
-            )}
-            {!skill.summary &&
-              skill.exam_patterns.length === 0 &&
-              skill.signals.length === 0 &&
-              skill.steps.length === 0 && (
-                <div className="mt-0.5 text-[#8a8475]">
-                  这条技能只有名称，点「打开技能地图」可以补充内容。
-                </div>
-              )}
-          </div>
-        ))}
-      </div>
-      <Link
-        href="/skills"
-        className="mt-2 inline-flex items-center gap-1 text-[10px] font-medium text-[#2f5d50] underline-offset-2 hover:underline"
-      >
-        打开技能地图
-      </Link>
-    </div>
-  );
-}
-
-function SkillUsage({ text }: { text: string }) {
-  return (
-    <div className="mt-3 rounded-xl border border-[#d9e3ec] bg-[#f4f8fb] px-4 py-3">
-      <div className="text-[11px] font-semibold text-[#3f5f7a]">
-        这道题怎么用这个技能
-      </div>
-      <MathText className="mt-1.5 whitespace-pre-wrap text-xs leading-6 text-[#4a5561]">{text}</MathText>
-    </div>
-  );
-}
-
-function Variants({ variants }: { variants: FeedbackVariant[] }) {
-  return (
-    <div className="mt-3 rounded-xl border border-[#f0d9a8] bg-[#fffaf0] p-3">
-      <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#8a6a24]">
-        <Lightbulb className="h-3.5 w-3.5" />
-        举一反三
-      </div>
-      <div className="mt-2 space-y-2">
-        {variants.map((variant, index) => (
-          <div key={`${variant.stem}-${index}`} className="text-[11px] leading-5">
-            <div className="font-medium text-ink">
-              <MathText>{`${index + 1}. ${variant.stem}`}</MathText>
-            </div>
-            <MathText className="text-[#8a6a24]">{`答案：${variant.answer}`}</MathText>
-            <MathText className="text-muted">{variant.explanation}</MathText>
-          </div>
-        ))}
       </div>
     </div>
   );

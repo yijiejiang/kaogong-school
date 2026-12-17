@@ -50,6 +50,7 @@ export type RoleModelConfig = {
 };
 
 export type SettingsBundle = {
+  chat: { single_assistant: boolean };
   llm: {
     api_base: string;
     api_key: string;
@@ -118,6 +119,9 @@ export type SettingsPayload = {
 
 export type MaterialStatus = "pending" | "processing" | "ready" | "failed";
 
+export type PdfMode = "auto" | "ocr" | "vision";
+export type OcrEngine = "deepseek" | "local";
+
 export type Material = {
   id: string;
   title: string;
@@ -137,6 +141,9 @@ export type Material = {
   answer_section_count?: number;
   detection_status?: string;
   pdf_page_count?: number;
+  pdf_mode?: PdfMode;
+  ocr_engine?: OcrEngine;
+  pdf_index_status?: "" | "complete" | "partial";
   created_at: string;
   updated_at: string;
 };
@@ -161,6 +168,8 @@ export type PaperSet = {
   question_count: number;
   answer_count: number;
   verified_question_count?: number;
+  embedded_answer_count?: number;
+  answer_review_items?: { question_no: number; reason: string; suggested_page?: number | null }[];
   needs_revalidation?: boolean;
   review_items?: { question_no: number; reason: string; suggested_page?: number | null }[];
   status: PaperSetStatus;
@@ -209,6 +218,8 @@ export type MaterialDetail = {
 };
 
 export type SearchHit = {
+  page_url?: string;
+  adjacent_pages?: { page: number; content: string; page_url: string }[];
   chunk_id: string;
   material_id: string;
   material_title: string;
@@ -620,6 +631,7 @@ export type FeedbackSkill = {
 };
 
 export type QuestionFeedback = QuestionContextFields & {
+  original_answer_source?: { page: number; url: string; has_explanation: boolean };
   question_id: string;
   order_index: number;
   type: ExamQuestionType;

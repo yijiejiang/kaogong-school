@@ -95,7 +95,11 @@ def test_chat_transfers_to_supervisor() -> None:
         with client.stream(
             "POST",
             "/api/chat/stream",
-            json={"message": "我最近学情怎么样？", "user_id": "pytest-user"},
+            json={
+                "message": "我最近学情怎么样？",
+                "user_id": "pytest-user",
+                "assistant_mode": "legacy",
+            },
         ) as response:
             body = "\n".join(response.iter_lines())
 
@@ -103,6 +107,110 @@ def test_chat_transfers_to_supervisor() -> None:
         assert '"type": "transfer"' in body
         assert '"to": "supervisor"' in body
         assert '"type": "done"' in body
+
+
+def test_chat_harness_is_opt_in_and_persists_reply(monkeypatch) -> None:
+    from app.api import chat
+    from app.db.models import Attempt, Exam, Job, Material, MaterialPdfPage, PaperSet
+    from app.db.session import SessionLocal
+    from app.services.deepseek_tools import DeepSeekConfig
+
+    inputs = []
+
+    async def run_harness(message, history, **kwargs):
+        inputs.append((message, history, kwargs["context"]))
+        return "先核对答案册页码。"
+
+    async def seed_context():
+        async with SessionLocal() as db:
+            db.add(Material(
+                id="harness-fixture", title="测试用图表题本", status="ready", chunk_count=28,
+                pdf_mode="vision", ocr_engine="deepseek", file_path="/private/fixture.pdf",
+            ))
+            db.add(Exam(id="harness-exam", title="应隔离的答卷"))
+            await db.flush()
+            db.add_all([
+                Job(type="ingest", id="harness-job", status="failed", progress=0.5,
+                    payload_json='{"material_id":"harness-fixture"}',
+                    error="Request bodies must be at most 64 MiB. key=fixtures-secret"),
+                PaperSet(id="harness-paper", material_id="harness-fixture",
+                         title="练习题 24 套", expected_count=20, question_count=20,
+                         answer_count=2, answer_json='{"3":"A"}',
+                         answer_issues_json='{"1":{"reason":"missing"},"2":{"reason":"missing"}}'),
+                Attempt(id="harness-foreign-attempt", exam_id="harness-exam", user_id="other-user"),
+                MaterialPdfPage(material_id="harness-fixture", page=3, status="ready",
+                                index_text="第三页的合成资料。"),
+            ])
+            await db.commit()
+
+    async def remove_context():
+        from sqlalchemy import delete
+
+        async with SessionLocal() as db:
+            for model, key in (
+                (Job, "harness-job"), (PaperSet, "harness-paper"),
+                (Attempt, "harness-foreign-attempt"), (Exam, "harness-exam"),
+            ):
+                await db.execute(delete(model).where(model.id == key))
+            await db.execute(delete(MaterialPdfPage).where(
+                MaterialPdfPage.material_id == "harness-fixture",
+            ))
+            await db.execute(delete(Material).where(Material.id == "harness-fixture"))
+            await db.commit()
+
+    monkeypatch.setattr(chat, "run_harness_chat", run_harness)
+    monkeypatch.setattr(chat, "resolve_deepseek", lambda llm: DeepSeekConfig(
+        api_base="https://deepseek.invalid", api_key="test-key",
+    ))
+
+    with TestClient(app) as client, contextlib.ExitStack() as cleanup:
+        client.portal.call(seed_context)
+        cleanup.callback(client.portal.call, remove_context)
+        url = "/api/chat/stream"
+        user_id = "pytest-harness-chat"
+        first = client.post(url, json={
+            "message": "我最近学情怎么样？", "assistant_mode": "legacy", "user_id": user_id,
+        })
+        assert first.status_code == 200
+        session_event = next(line for line in first.text.splitlines() if line.startswith("data: "))
+        session_id = json.loads(session_event[6:])["session_id"]
+        message = "请看第 3 页，上面的问题还有什么排查办法？"
+        second = client.post(url, json={
+            "assistant_mode": "dsh", "user_id": user_id,
+            "session_id": session_id, "message": message,
+            "page": "library", "material_id": "harness-fixture",
+            "attempt_id": "harness-foreign-attempt",
+        })
+        assert _answer_text(second.text) == "先核对答案册页码。"
+        assert inputs[0][0] == message
+        assert {"role": "user", "content": "我最近学情怎么样？"} in inputs[0][1]
+        evidence = inputs[0][2]
+        source = evidence["selected_material"]
+        assert source["chunk_count"] == 28
+        assert source["pdf_mode"] == "vision"
+        assert source["ocr_engine"] == "deepseek"
+        assert evidence["requested_pdf_page"]["text"] == "第三页的合成资料。"
+        assert source["latest_ingestion"]["error_category"] == "请求过大"
+        assert source["paper_sets"][0]["answers_to_review"] == [1, 2]
+        assert evidence["selected_attempt"] == {"status": "unavailable"}
+        assert "fixture.pdf" not in str(evidence)
+        assert "fixtures-secret" not in str(evidence)
+        assert "'3': 'A'" not in str(evidence)
+
+        messages = client.get(f"/api/chat/sessions/{session_id}/messages", params={
+            "user_id": user_id,
+        }).json()["messages"]
+        assert messages[-2]["content"] == message
+        assert messages[-1]["author"] == "deepseek_harness"
+        assert messages[-1]["content"] == "先核对答案册页码。"
+
+        third = client.post(url, json={
+            "user_id": user_id, "session_id": session_id,
+            "message": "我最近学情怎么样？",
+        })
+        assert _answer_text(third.text)
+        assert '"type": "error"' not in third.text
+        assert len(inputs) == 1
 
 
 def test_session_pin_and_archive() -> None:
@@ -3226,6 +3334,19 @@ def test_answer_key_parser_and_title_matching() -> None:
     }
 
 
+def test_numbered_practice_answer_sections_rejoin_without_mixing_suites():
+    from app.services.answer_key import match_answer_sections, missing_answer_numbers
+
+    matched = match_answer_sections({
+        "练习题２９": {1: "A", 2: "B"},
+        "练习题29套": {2: "C", 3: "D"},
+        "练习题290": {1: "D"},
+        "模拟题30": {1: "C"},
+    }, ["练习题 29 套", "练习题 30 套"])
+    assert matched == {"练习题 29 套": {1: "A", 3: "D"}}
+    assert missing_answer_numbers(matched["练习题 29 套"]) == {2}
+
+
 def test_paper_set_page_ranges() -> None:
     from app.services.paper_sets import DetectedSection, _build_ranges
 
@@ -4145,3 +4266,489 @@ def test_question_context_recheck_preserves_old_exam_reference(monkeypatch, tmp_
         assert revision["source_pages"] == [7, 8]
         assert revision["context_review"] == ""
         asyncio.run(verify(revision["id"]))
+
+
+def test_exam_history_reads_existing_attempt_without_starting_another() -> None:
+    user = {"user_id": "pytest-read-exam-history"}
+    with TestClient(app) as client:
+        other_exam, _ = _generate_and_submit(client, user["user_id"], 5)
+        exam, report = _generate_and_submit(client, user["user_id"], 5)
+        attempt_id = report["attempt_id"]
+        lookup = {**user, "exam_id": exam["id"]}
+        assert other_exam["id"] != exam["id"]
+        for _ in range(2):
+            rows = client.get("/api/attempts", params=lookup).json()
+            assert [(row["id"], row["status"]) for row in rows] == [(attempt_id, "graded")]
+            state = client.get(f"/api/attempts/{attempt_id}", params=user)
+            assert state.json()["status"] == "graded"
+            assert state.json()["report"]["score"] == report["score"]
+        assert client.get(f"/api/attempts/{attempt_id}", params={"user_id": "someone-else"}).status_code == 404
+        restarted = client.post(f"/api/exams/{exam['id']}/start", params=user).json()
+        assert restarted["attempt_id"] != attempt_id
+        assert client.get(f"/api/attempts/{restarted['attempt_id']}", params=user).json()["status"] == "in_progress"
+
+
+def test_question_skills_stay_in_question_module_and_old_reports_recover(monkeypatch) -> None:
+    import asyncio
+    from uuid import uuid4
+
+    from sqlalchemy import select
+
+    from app.db.models import Answer, Attempt, Exam, ExamQuestion, Question, Skill
+    from app.db.session import SessionLocal
+    from app.exams import reviews
+    from app.exams.teaching import TeachingResult
+
+    exam_id, question_id, wrong_id, right_id = (uuid4().hex for _ in range(4))
+    user = {"user_id": "pytest-scoped-explanation"}
+    wrong_skill = {"id": wrong_id, "name": "同比增速"}
+    seen_skills: list[str] = []
+
+    async def teaching(_question, skills, *_args, **_kwargs):
+        seen_skills.extend(skill["id"] for skill in skills)
+        return TeachingResult(explanation="先核对题干是否缺少必要前提。")
+
+    monkeypatch.setattr(reviews, "generate_teaching", teaching)
+
+    async def seed() -> None:
+        async with SessionLocal() as db:
+            db.add(Exam(id=exam_id, title="判断推理验收", module="判断推理", question_count=1))
+            db.add(Question(
+                id=question_id, module="判断推理", knowledge_point_id="xingce-ziliao-bizhong",
+                stem="小组指出同比增速上升，要成立还缺少哪项必要前提？",
+                skill_id=wrong_id, skill_name="同比增速",
+                options_json='[{"key":"A","text":"无关条件"},{"key":"B","text":"必要前提"}]',
+                answer_json='{"value":"B"}',
+            ))
+            db.add_all([
+                Skill(id=wrong_id, subject="行测", module="资料分析", name="同比增速", normalized_name=wrong_id,
+                      knowledge_point_id="xingce-ziliao-bizhong", status="approved"),
+                Skill(id=right_id, subject="行测", module="判断推理", name="必要前提", normalized_name=right_id,
+                      knowledge_point_id="xingce-panduan", status="approved", steps_json='["核对必要前提"]'),
+            ])
+            await db.flush()
+            db.add(ExamQuestion(id=uuid4().hex, exam_id=exam_id, question_id=question_id))
+            await db.commit()
+
+    async def write_legacy_skill(attempt_id: str) -> None:
+        async with SessionLocal() as db:
+            attempt = await db.get(Attempt, attempt_id)
+            payload = json.loads(attempt.report_json)
+            payload["questions"][0]["skills"] = [wrong_skill]
+            payload["questions"][0]["skill_usage"] = "计算同比增速"
+            payload["skill_changes"] = [{"skill_id": wrong_id, "skill_name": "同比增速"}]
+            attempt.report_json = json.dumps(payload)
+            answer = await db.scalar(select(Answer).where(Answer.attempt_id == attempt_id))
+            feedback = json.loads(answer.feedback_json)
+            feedback["skills"] = [wrong_skill]
+            feedback["review"] = {"status": "ready", "explanation": "用同比增速公式。"}
+            answer.feedback_json = json.dumps(feedback)
+            await db.commit()
+
+    with TestClient(app) as client:
+        asyncio.run(seed())
+        started = client.post(f"/api/exams/{exam_id}/start", params=user)
+        assert started.status_code == 200, started.text
+        attempt_id = started.json()["attempt_id"]
+        report_url = f"/api/attempts/{attempt_id}/report"
+        review_url = f"/api/attempts/{attempt_id}/questions/{question_id}/review"
+        client.post(f"/api/attempts/{attempt_id}/submit", json={
+            "answers": [{"question_id": question_id, "response": "A"}],
+        }).raise_for_status()
+        for _ in range(100):
+            graded = client.get(report_url).json()
+            if graded.get("status") == "graded":
+                break
+            time.sleep(0.05)
+        assert graded["status"] == "graded"
+        assert right_id in {skill["id"] for skill in graded["questions"][0]["skills"]}
+        assert {skill["module"] for skill in graded["questions"][0]["skills"]} == {"判断推理"}
+        asyncio.run(write_legacy_skill(attempt_id))
+        report = client.get(report_url).json()
+        question = report["questions"][0]
+        assert "skill_usage" not in question and not report["skill_changes"]
+        assert right_id in {skill["id"] for skill in question["skills"]}
+        assert wrong_id not in {skill["id"] for skill in question["skills"]}
+        assert question["review"]["status"] == "needs_review"
+        assert "同比增速" not in client.get("/api/exam-mistakes", params=user).json()[0]["skill_names"]
+        assert client.post(review_url, params=user).json()["status"] == "running"
+        for _ in range(100):
+            review = client.get(review_url, params=user).json()
+            if review["status"] != "running":
+                break
+            time.sleep(0.05)
+        assert review["status"] == "ready"
+        assert right_id in seen_skills and wrong_id not in seen_skills
+        assert client.get(report_url).json()["questions"][0]["review"] == review
+
+
+def test_pdf_ingestion_searches_beyond_a_thousand_chunks() -> None:
+    import pymupdf
+
+    with pymupdf.open() as document:
+        for number in range(1, 1003):
+            page = document.new_page()
+            phrase = "Closing ledger 773891.25%" if number == 1002 else "Repeated study material"
+            page.insert_text((72, 72), phrase)
+        content = document.tobytes()
+
+    with TestClient(app) as client:
+        uploaded = client.post(
+            "/api/materials/upload",
+            files={"file": ("long.pdf", content, "application/pdf")},
+            data={"extract_questions": "false"},
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        material_id = uploaded.json()["id"]
+        material = _wait_until_ready(client, material_id)
+        assert material["pdf_index_status"] == "complete", material
+        assert material["chunk_count"] == 1002
+        result = client.post("/api/search", json={"query": "773891.25%"})
+        assert result.status_code == 200, result.text
+        hit = result.json()["results"][0]
+        assert hit["page"] == 1002
+        assert hit["page_url"] == f"/api/materials/{material_id}/page-images/1002"
+        assert hit["adjacent_pages"][0]["page"] == 1001
+
+
+def test_pdf_retries_failed_page_and_keeps_published_index(monkeypatch) -> None:
+    import pymupdf
+
+    from app.services import pdf_ingestion
+    from app.services.vision import VisionResult
+
+    with pymupdf.open() as document:
+        document.new_page().insert_text((72, 72), "Native source 930.12%")
+        scan = document.new_page()
+        for index in range(15):
+            scan.draw_line((100, 100 + index * 14), (350, 100 + index * 14))
+        document.new_page()
+        content = document.tobytes()
+
+    calls = []
+    retry_working = False
+
+    async def recognize(_llm, *, prompt, image_paths, **_kwargs):
+        assert image_paths[0].is_file()
+        calls.append(prompt)
+        if "第 2 页" in prompt and not retry_working:
+            raise RuntimeError("test simulated timeout")
+        return VisionResult({"text": "Verified table value 824.99%"}, "mock-vision")
+
+    monkeypatch.setattr(pdf_ingestion, "vision_json", recognize)
+    with TestClient(app) as client:
+        uploaded = client.post(
+            "/api/materials/upload",
+            files={"file": ("mixed.pdf", content, "application/pdf")},
+            data={"pdf_mode": "vision", "extract_questions": "false"},
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        material_id = uploaded.json()["id"]
+        coverage_url = f"/api/materials/{material_id}/coverage"
+        reindex_url = f"/api/materials/{material_id}/reindex"
+        assert _wait_until_ready(client, material_id)["pdf_index_status"] == "partial"
+        coverage = client.get(coverage_url).json()
+        assert [page["status"] for page in coverage["pages"]] == ["ready", "failed", "blank"]
+
+        retry_working = True
+        calls.clear()
+        assert client.post(reindex_url, json={"pages": [2]}).status_code == 200
+        assert _wait_until_ready(client, material_id)["pdf_index_status"] == "complete"
+        assert len(calls) == 1 and "第 2 页" in calls[0]
+
+        retry_working = False
+        assert client.post(reindex_url, json={"pages": [2]}).status_code == 200
+        material = _wait_until_ready(client, material_id)
+        assert material["pdf_index_status"] == "complete"
+        assert client.get(coverage_url).json()["job"]["status"] == "failed"
+        result = client.post("/api/search", json={"query": "824.99%"}).json()
+        assert any(hit["page"] == 2 and hit["material_id"] == material_id for hit in result["results"])
+
+
+def test_paper_book_accepts_answers_later_without_reuploading_the_original(monkeypatch) -> None:
+    import pymupdf
+
+    from app.services import paper_sets
+
+    async def detect_toc(*_args):
+        return [paper_sets.DetectedSection("Practice 1", 1)], 0, "test"
+
+    async def detect_offset(*_args):
+        return 0
+
+    monkeypatch.setattr(paper_sets, "_toc_sections", detect_toc)
+    monkeypatch.setattr(paper_sets, "_detect_offset", detect_offset)
+
+    def pdf(text):
+        with pymupdf.open() as document:
+            document.new_page().insert_text((72, 72), text)
+            return document.tobytes()
+
+    with TestClient(app) as client:
+        uploaded = client.post(
+            "/api/materials/upload",
+            files={"file": ("paper.pdf", pdf("Practice 1"), "application/pdf")},
+            data={"paper_book": "true"},
+        )
+        assert uploaded.status_code == 200, uploaded.text
+        material_id = uploaded.json()["id"]
+        assert _wait_until_ready(client, material_id)["detection_status"] == "ready"
+        endpoint = f"/api/materials/{material_id}/paper-sets"
+        material_url = f"/api/materials/{material_id}"
+        assert client.get(material_url + "/answer-pdf").status_code == 404
+        first = client.get(endpoint).json()[0]
+        assert first["answer_count"] == 0
+
+        response = client.post(
+            f"/api/materials/{material_id}/answers",
+            files={"file": ("answers.pdf", pdf("1. B"), "application/pdf")},
+        )
+        assert response.status_code == 200, response.text
+        assert _wait_until_ready(client, material_id)["answer_status"] == "parsed"
+        updated = client.get(endpoint).json()[0]
+        assert updated["id"] == first["id"]
+        assert updated["answers"] == {"1": "B"}
+        assert client.get(material_url + "/answer-pdf").json() == {"page_count": 1}
+        answer_page = client.get(material_url + "/answer-page-images/1")
+        assert answer_page.status_code == 200
+        assert answer_page.headers["content-type"] == "image/png"
+        assert answer_page.content != client.get(material_url + "/page-images/1").content
+        assert client.get(material_url + "/answer-page-images/2").status_code == 404
+
+        response = client.post(
+            f"/api/materials/{material_id}/reindex", json={"rematch_answers": True},
+        )
+        assert response.status_code == 200, response.text
+        assert _wait_until_ready(client, material_id)["answer_status"] == "parsed"
+        assert client.get(endpoint).json()[0]["answers"] == {"1": "B"}
+
+
+
+def test_isolated_ocr_answer_does_not_expand_original_paper():
+    from app.db.models import PaperSet
+    from app.services.embedded_answers import EmbeddedAnswers
+    from app.services.paper_sets import _apply_embedded_reading
+
+    answers = dict.fromkeys(range(1, 11), "A")
+    row = PaperSet()
+    _apply_embedded_reading(row, EmbeddedAnswers(), {**answers, 18: "C"})
+    assert row.answer_count == row.expected_count == 10
+    assert json.loads(row.answer_issues_json) == {}
+    _apply_embedded_reading(row, EmbeddedAnswers(expected_count=18), {**answers, 18: "C"})
+    assert row.answer_count == 11
+    assert sorted(map(int, json.loads(row.answer_issues_json))) == list(range(11, 18))
+
+
+
+def test_isolated_annotation_number_does_not_expand_a_suite_with_an_answer_gap():
+    from app.services.answer_key import exclude_unconfirmed_trailing_answer, missing_answer_numbers
+
+    answer_key = dict.fromkeys((set(range(1, 20)) - {12}) | {38}, "D")
+    filtered = exclude_unconfirmed_trailing_answer(answer_key)
+    assert 38 not in filtered
+    assert missing_answer_numbers(filtered) == {12}
+    assert 38 in exclude_unconfirmed_trailing_answer(answer_key, {38})
+
+
+def test_answer_page_location_uses_answer_book_page_numbers(tmp_path):
+    import pymupdf
+
+    from app.services.answer_key import find_answer_pdf_page
+
+    path = tmp_path / "answers.pdf"
+    with pymupdf.open() as pdf:
+        pdf.new_page().insert_text((60, 60), "Suite 1\n1. A")
+        pdf.new_page().insert_text((60, 60), "Suite 2\n1. B")
+        pdf.new_page().insert_text((60, 60), "5. D\n7. B")
+        pdf.save(path)
+    titles = ["Suite 1", "Suite 2"]
+    assert find_answer_pdf_page(path, "Suite 2", titles, 6) == 3
+    assert find_answer_pdf_page(path, "Suite 2", titles, None) == 2
+    assert find_answer_pdf_page(path, "Suite 3", titles, 1) is None
+
+
+def test_pdf_auto_sends_only_visual_pages_to_layout_ocr(monkeypatch) -> None:
+    import pymupdf
+
+    from app.services import pdf_ingestion
+    from app.services.deepseek_tools import DeepSeekConfig, OcrPage
+
+    with pymupdf.open() as document:
+        document.new_page().insert_text((72, 72), "Text layer 642.88%")
+        visual = document.new_page()
+        visual.insert_text((72, 72), "Table with a native text layer")
+        for index in range(15):
+            visual.draw_line((72, 100 + index * 14), (350, 100 + index * 14))
+        document.new_page()
+        content = document.tobytes()
+
+    monkeypatch.setattr(pdf_ingestion, "resolve_config", lambda _: DeepSeekConfig("mock", "https://example.com"))
+    calls = []
+
+    async def ocr(_config, image, *, purpose):
+        calls.append(purpose)
+        assert image.is_file()
+        return [OcrPage(1, "<table><tr><th>Growth</th><td>-263.48%</td></tr></table>")]
+
+    monkeypatch.setattr(pdf_ingestion, "ocr_file", ocr)
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/materials/upload",
+            files={"file": ("auto.pdf", content, "application/pdf")},
+            data={"extract_questions": "false"},
+        )
+        assert response.status_code == 200, response.text
+        material_id = response.json()["id"]
+        assert _wait_until_ready(client, material_id)["pdf_index_status"] == "complete"
+        assert calls == ["rich_layout_recognition"]
+        coverage = client.get(f"/api/materials/{material_id}/coverage").json()
+        assert coverage["indexed"] == 2
+        assert [page["method"] for page in coverage["pages"]] == ["native", "deepseek", "native"]
+        hit = client.post("/api/search", json={"query": "-263.48%"}).json()["results"][0]
+        assert hit["page"] == 2 and "| Growth | -263.48% |" in hit["content"]
+
+
+def test_embedded_answer_pdf_reuses_source_and_preserves_explanation_pages(monkeypatch):
+    import pymupdf
+
+    from app.services import paper_sets
+
+    async def detect_toc(*_args):
+        return [paper_sets.DetectedSection("Practice 1", 1)], 0, "test"
+
+    async def detect_offset(*_args):
+        return 0
+
+    monkeypatch.setattr(paper_sets, "_toc_sections", detect_toc)
+    monkeypatch.setattr(paper_sets, "_detect_offset", detect_offset)
+    with pymupdf.open() as document:
+        for body in [
+            (
+                "1. Example first question\nA. red B. green C. blue D. yellow\n"
+                "2. Example second question\nA. up B. down C. left D. right"
+            ),
+            "参考答案\n1.【答案】B\n【解析】原文推导。\n2.【答案】A\n【解析】核对第二题。",
+        ]:
+            document.new_page().insert_text((60, 60), body, fontname="china-s")
+        content = document.tobytes()
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/materials/upload",
+            files={"file": ("combined.pdf", content, "application/pdf")},
+            data={"extract_questions": "false"},
+        )
+        assert response.status_code == 200
+        material_id = response.json()["id"]
+        assert _wait_until_ready(client, material_id)["pdf_index_status"] == "complete"
+        assert client.post(f"/api/materials/{material_id}/reindex", json={"detect_paper": True}).status_code == 200
+        assert _wait_until_ready(client, material_id)["detection_status"] == "ready"
+        paper = client.get(f"/api/materials/{material_id}/paper-sets").json()[0]
+        assert paper["answers"] == {"1": "B", "2": "A"}, paper
+        assert paper["embedded_answer_count"] == 2
+        assert paper["end_page"] == 1
+
+        created = client.post("/api/exams/from-set", json={"set_id": paper["id"]})
+        assert created.status_code == 200, created.text
+        exam_id = created.json()["id"]
+        attempt = client.post(f"/api/exams/{exam_id}/start", params={"user_id": material_id}).json()
+        attempt_id = attempt["attempt_id"]
+        questions = attempt["exam"]["questions"]
+        assert all("original_answer_source" not in item for item in questions)
+        assert client.post(f"/api/attempts/{attempt_id}/submit", json={
+            "answers": [{"question_id": questions[0]["id"], "response": "B"}],
+        }).status_code == 200
+        for _ in range(100):
+            report = client.get(f"/api/attempts/{attempt_id}/report").json()
+            if report.get("status") == "graded":
+                break
+            time.sleep(0.1)
+        assert report["score"] == 3
+        source = report["questions"][0]["original_answer_source"]
+        assert source == {
+            "page": 2, "has_explanation": True,
+            "url": f"/api/materials/{material_id}/page-images/2",
+        }
+        assert client.get(source["url"]).status_code == 200
+
+
+async def test_scanned_answer_book_batches_split_oversized_requests(tmp_path, monkeypatch):
+    import pymupdf
+
+    from app.schemas.settings import LlmSettings
+    from app.services import vision
+    from app.services.answer_key import parse_answer_pdf_vision
+
+    source = tmp_path / "answer-book.pdf"
+    with pymupdf.open() as document:
+        for _ in range(7):
+            document.new_page()
+        document.save(source)
+
+    calls = []
+
+    async def recognize(_llm, *, image_labels, image_paths, **_kwargs):
+        calls.append(len(image_paths))
+        assert all(path.suffix == ".jpg" for path in image_paths)
+        if len(image_paths) > 1:
+            raise vision.VisionPayloadTooLarge("test gateway limit")
+        number = int(image_labels[0].split()[3])
+        return vision.VisionResult(
+            {"sections": [{"title": "Practice 1" if number == 1 else "", "answers": {str(number): "C"}}]},
+            "test",
+        )
+
+    monkeypatch.setattr(vision, "vision_json", recognize)
+    answers = await parse_answer_pdf_vision(source, LlmSettings(), tmp_path / "pages")
+    assert answers == {"Practice 1": {number: "C" for number in range(1, 8)}}
+    assert max(calls) == 3
+
+
+def test_embedded_answer_conflicts_and_numbered_annexes_are_isolated():
+    from app.db.models import PaperSet
+    from app.services.embedded_answers import parse_embedded_pages
+    from app.services.paper_sets import (
+        DetectedSection,
+        _apply_embedded_reading,
+        _split_answer_annexes,
+    )
+
+    sections = [
+        (DetectedSection("套题训练 1", 1), 1, 2),
+        (DetectedSection("套题训练 2", 3), 3, 4),
+        (DetectedSection("套题训练 1 答案与解析", 5), 5, 5),
+        (DetectedSection("套题训练 2 答案与解析", 6), 6, 6),
+    ]
+    active, annexes = _split_answer_annexes(sections, {}, {})
+    assert active == sections[:2]
+    assert annexes == {"套题训练1": [5], "套题训练2": [6]}
+
+    row = PaperSet()
+    reading = parse_embedded_pages([
+        (1, "共3题\n1.【答案】B\n2. C【解析】第二题原文"),
+        (5, "参考答案\n1. A"),
+    ])
+    _apply_embedded_reading(row, reading, {})
+    assert json.loads(row.answer_json) == {"2": "C"}
+    assert set(json.loads(row.answer_issues_json)) == {"1", "3"}
+    assert json.loads(row.answer_evidence_json)["2"]["explanation_page"] == 1
+
+
+async def test_vision_gateway_request_limit_bypasses_same_payload_retries(monkeypatch, tmp_path):
+    from app.schemas.settings import LlmSettings
+    from app.services import vision
+
+    calls = 0
+
+    async def reject(*_args):
+        nonlocal calls
+        calls += 1
+        raise RuntimeError("Request bodies must be at most 64 MiB. Please reduce the length.")
+
+    monkeypatch.setattr(vision, "_call_once", reject)
+    with pytest.raises(vision.VisionPayloadTooLarge):
+        await vision.vision_json(
+            LlmSettings(vision_model="test-vision"), system="Read text", prompt="Read page 1",
+            image_paths=[tmp_path / "page.jpg"],
+        )
+    assert calls == 1

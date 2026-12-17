@@ -18,12 +18,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import DATA_DIR, UPLOAD_DIR
 from app.db.models import Material, PaperSet
 from app.rag.ocr import ocr_image
-from app.rag.page_images import render_pages
+from app.rag.page_images import is_sparse_page, render_pages
 from app.schemas.settings import LlmSettings
 from app.services.answer_key import (
+    exclude_unconfirmed_trailing_answer,
     load_answer_map,
+    load_set_answers,
     match_answer_sections,
+    missing_answer_numbers,
     normalize_title,
+)
+from app.services.embedded_answers import (
+    ANSWER_SECTION,
+    EmbeddedAnswers,
+    answer_page_texts,
+    combine_answer_readings,
+    parse_embedded_pages,
+    reread_embedded_pages,
 )
 from app.services.settings_service import load_llm_settings
 from app.services.vision import vision_json
@@ -220,7 +231,8 @@ def _header_title(
             for keyword in ("套", "卷", "考点", "训练", "模拟", "刷题")
             if keyword in line
         )
-        candidates.append((score, len(line), line))
+        if score:
+            candidates.append((score, len(line), line))
     if candidates:
         return max(candidates)[2], current_index
     return current, current_index
@@ -284,6 +296,178 @@ def _build_ranges(
     return ranges
 
 
+def _answer_section_title(title: str) -> bool:
+    return bool(ANSWER_SECTION.fullmatch(re.sub(r"\s+", "", title)))
+
+
+def _embedded_reading(
+    native: dict[int, str], recognized: dict[int, str], numbers: list[int], *,
+    answer_section: bool = False,
+) -> EmbeddedAnswers:
+    result = parse_embedded_pages(
+        [(number, native.get(number, "")) for number in numbers],
+        answer_section=answer_section,
+    )
+    combine_answer_readings(result, parse_embedded_pages(
+        [(number, recognized.get(number) or native.get(number, "")) for number in numbers],
+        answer_section=answer_section,
+    ))
+    return result
+
+
+_ANNEX_SUFFIX = re.compile(r"(?:参考|标准)?答案(?:(?:与|及)解析|解析)?$|解析$")
+
+
+def _annex_owner(title: str) -> str:
+    compact = re.sub(r"[\s（）()】\[\]【:：]+", "", title)
+    return normalize_title(_ANNEX_SUFFIX.sub("", compact)) if _ANNEX_SUFFIX.search(compact) else ""
+
+
+def _split_answer_annexes(ranges, native, recognized):
+    titles = {
+        normalize_title(section.title) for section, _, _ in ranges
+        if not _answer_section_title(section.title) and not _annex_owner(section.title)
+    }
+    main = []
+    annex = {}
+    generic = []
+    for section, start, end in ranges:
+        numbers = range(start, end + 1)
+        owner = _annex_owner(section.title)
+        if owner in titles:
+            annex.setdefault(owner, []).extend(numbers)
+        elif _answer_section_title(section.title):
+            generic.extend(numbers)
+        else:
+            main.append((section, start, end))
+    if len(main) == 1:
+        annex.setdefault(normalize_title(main[0][0].title), []).extend(generic)
+    elif generic:
+        # Shared answer appendices can restart numbering for every suite.
+        # Require a unique section heading before assigning anything.
+        names = [normalize_title(section.title) for section, _, _ in main]
+        current = ""
+        for page in generic:
+            lines = (recognized.get(page) or native.get(page, "")).splitlines()
+            matches = {
+                _annex_owner(line) or normalize_title(line) for line in lines
+                if (_annex_owner(line) or normalize_title(line)) in names
+            }
+            if len(matches) > 1:
+                current = ""
+                continue
+            if matches:
+                current = next(iter(matches))
+            if current and names.count(current) == 1:
+                annex.setdefault(current, []).append(page)
+    return main, annex
+
+
+async def _read_suite_answers(
+    pdf_path: Path, native: dict[int, str], recognized: dict[int, str],
+    start: int, end: int, appendix: list[int], external: dict[int, str],
+    material: Material, llm: LlmSettings,
+) -> tuple[EmbeddedAnswers, int]:
+    numbers = list(range(start, end + 1))
+
+    def collect() -> EmbeddedAnswers:
+        reading = _embedded_reading(native, recognized, numbers)
+        if appendix:
+            combine_answer_readings(reading, _embedded_reading(
+                native, recognized, appendix, answer_section=True,
+            ))
+        return reading
+
+    reading = collect()
+    missing = reading.known_numbers - reading.candidates.keys() - external.keys()
+    conflicts = {number for number, items in reading.candidates.items() if len(items) > 1}
+    pending = {
+        page for number in missing | conflicts for page in reading.question_pages.get(number, set())
+    }
+    pending.update(
+        item.page for number in conflicts for item in reading.candidates[number].values()
+    )
+    pending |= {page + 1 for page in pending if start <= page < end}
+    if exclude_unconfirmed_trailing_answer(external) != external:
+        pending.update(page for page in numbers if not recognized.get(page) and is_sparse_page(native.get(page, "")))
+    if not external and (missing or not reading.expected_count):
+        evidence_pages = {item.page for items in reading.candidates.values() for item in items.values()}
+        pending.update(
+            page for page in numbers + appendix
+            if page not in evidence_pages and not recognized.get(page)
+            and is_sparse_page(native.get(page, ""))
+        )
+    if pending:
+        reread = await reread_embedded_pages(
+            pdf_path, sorted(pending), llm,
+            pdf_mode=material.pdf_mode, ocr_engine=material.ocr_engine,
+        )
+        recognized.update({page: content for page, content in reread.items() if content.strip()})
+        combine_answer_readings(reading, collect())
+
+    # Omit a dedicated trailing answer section from the taking view.
+    for page in range(start + 1, end + 1):
+        heading = next((line.strip() for line in (
+            recognized.get(page) or native.get(page, "")
+        ).splitlines() if line.strip()), "")
+        if (
+            _answer_section_title(heading)
+            and any(page <= item.page <= end for values in reading.candidates.values() for item in values.values())
+            and all(max(locations) < page for locations in reading.question_pages.values())
+        ):
+            return reading, page - 1
+    return reading, end
+
+
+def _apply_embedded_reading(row: PaperSet, reading: EmbeddedAnswers, external: dict[int, str]) -> None:
+    previous = load_set_answers(row.answer_json or "")
+    previous_evidence = json.loads(row.answer_evidence_json or "{}")
+    # Existing manual and separately uploaded answers take precedence over OCR.
+    source_numbers = set(reading.question_pages)
+    if reading.expected_count:
+        source_numbers.add(reading.expected_count)
+    authoritative = {
+        **exclude_unconfirmed_trailing_answer(external, source_numbers),
+        **{number: value for number, value in previous.items()
+           if str(number) not in previous_evidence or previous_evidence[str(number)].get("authoritative")},
+    }
+    answers = dict(authoritative)
+    evidence: dict[str, dict] = {}
+    issues: dict[str, dict] = {}
+    for number, candidates in reading.candidates.items():
+        preferred = authoritative.get(number)
+        if preferred is None and len(candidates) == 1:
+            preferred = answers[number] = next(iter(candidates))
+        if preferred and preferred in candidates:
+            item = candidates[preferred]
+            evidence[str(number)] = {
+                "value": item.value, "page": item.page,
+                "explanation_page": item.explanation_page,
+                "authoritative": number in authoritative,
+            }
+        elif len(candidates) > 1 or preferred:
+            issues[str(number)] = {
+                "reason": "原 PDF 的答案存在冲突，请核对。",
+                "page": min(item.page for item in candidates.values()),
+            }
+    previous_embedded = {int(key) for key, item in previous_evidence.items() if not item.get("authoritative")}
+    for number in previous_embedded - set(reading.candidates):
+        if number in previous:
+            answers[number] = previous[number]
+            evidence[str(number)] = previous_evidence[str(number)]
+    unresolved = (reading.known_numbers - answers.keys()) | missing_answer_numbers(answers)
+    for number in sorted(unresolved):
+        pages = reading.question_pages.get(number, set())
+        issues.setdefault(str(number), {
+            "reason": "尚未核对到答案。", "page": min(pages) if pages else None,
+        })
+    row.answer_json = json.dumps(answers, ensure_ascii=False)
+    row.answer_count = len(answers)
+    row.expected_count = max(row.expected_count or 0, len(set(answers) | reading.known_numbers | unresolved))
+    row.answer_evidence_json = json.dumps(evidence, ensure_ascii=False)
+    row.answer_issues_json = json.dumps(issues, ensure_ascii=False)
+
+
 async def detect_paper_sets(
     db: AsyncSession,
     material: Material,
@@ -305,6 +489,7 @@ async def detect_paper_sets(
         await progress(1, 4)
     answer_map = load_answer_map(material.answer_map_json)
     answer_titles = list(answer_map.keys())
+    native, recognized = await answer_page_texts(db, material, pdf_path)
     try:
         sections, toc_last, model = await _toc_sections(
             llm, material, pdf_path
@@ -318,21 +503,26 @@ async def detect_paper_sets(
         logger.warning(
             "paper set toc detection failed, fallback to headers: %s", exc
         )
-        sections = await _detect_by_headers(
-            material, pdf_path, answer_titles, progress
-        )
+        try:
+            sections = await _detect_by_headers(material, pdf_path, answer_titles, progress)
+            model = "ocr-headers"
+        except PaperSetError:
+            reading = _embedded_reading(native, recognized, list(native))
+            if not reading.candidates:
+                raise
+            sections = [DetectedSection(material.title, 1)]
+            model = "original-pdf"
         offset = 0
-        model = "ocr-headers"
     if progress:
         await progress(3, 4)
     ranges = _build_ranges(sections, offset, material.pdf_page_count)
     if not ranges:
         raise PaperSetError("目录页范围换算失败。")
 
-    answers = match_answer_sections(
-        answer_map,
-        [section.title for section, _, _ in ranges],
-    )
+    ranges, annexes = _split_answer_annexes(ranges, native, recognized)
+    if not ranges:
+        raise PaperSetError("目录仅识别到答案页，尚未定位到题目所在的套卷。")
+    answers = match_answer_sections(answer_map, [section.title for section, _, _ in ranges])
     existing_rows = list(
         (
             await db.execute(
@@ -341,6 +531,14 @@ async def detect_paper_sets(
         ).scalars()
     )
     existing = {row.order_index: row for row in existing_rows}
+    for order_index, (section, _, _) in enumerate(ranges):
+        row = existing.get(order_index)
+        if row and normalize_title(row.title) != normalize_title(section.title) and (
+            row.answer_count or row.question_count or row.exam_id
+        ):
+            raise PaperSetError(
+                f"重新识别的第 {order_index + 1} 套卷与原记录不一致，请核对目录后重试。"
+            )
     kept_ids: set[str] = set()
     created = 0
     for order_index, (section, start, end) in enumerate(ranges):
@@ -353,7 +551,11 @@ async def detect_paper_sets(
             )
             db.add(row)
             created += 1
-        answer_map = answers.get(section.title, {})
+        external = answers.get(section.title, {})
+        reading, end = await _read_suite_answers(
+            pdf_path, native, recognized, start, end,
+            annexes.get(normalize_title(section.title), []), external, material, llm,
+        )
         changed = (
             row.title != section.title
             or row.start_page != start
@@ -366,12 +568,7 @@ async def detect_paper_sets(
         row.printed_start_page = section.printed_start_page
         row.start_page = start
         row.end_page = end
-        row.answer_count = len(answer_map)
-        row.expected_count = len(answer_map)
-        row.answer_json = json.dumps(
-            {str(number): letter for number, letter in sorted(answer_map.items())},
-            ensure_ascii=False,
-        )
+        _apply_embedded_reading(row, reading, external)
         row.model = model
         row.error = ""
         kept_ids.add(row.id)

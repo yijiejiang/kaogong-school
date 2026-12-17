@@ -28,7 +28,7 @@ from app.exams.ai_generator import AiGenerationError, generate_ai_questions
 from app.exams.clock import timer_state
 from app.exams.grading import grade_attempt
 from app.schemas.settings import LlmSettings
-from app.services.answer_key import load_set_answers
+from app.services.answer_key import load_set_answers, normalize_answer_letters
 from app.services.llm import role_model_config
 from app.services.paper_set_pdf import original_pdf_path
 from app.services.paper_set_verification import verified_question_ids
@@ -43,7 +43,7 @@ from app.services.question_identity import (
     text_fingerprint,
 )
 from app.services.question_validation import check_question
-from app.services.skill_matching import load_skill_index, match_skills
+from app.services.skill_matching import load_skill_index, match_question_skills
 from app.services.usage import record_service_usage, record_usage
 
 logger = logging.getLogger(__name__)
@@ -324,17 +324,13 @@ async def generate_exam(
 
     skill_index = await load_skill_index(db)
     for question in selected:
-        if question.skill_id:
-            continue
-        matches = match_skills(
-            f"{question.stem}\n{question.explanation}",
-            question.knowledge_point_id,
-            skill_index,
-            1,
-        )
+        matches = match_question_skills(question, skill_index, 1)
         if matches:
             question.skill_id = matches[0]["id"]
             question.skill_name = matches[0]["name"]
+        elif question.skill_id:
+            question.skill_id = ""
+            question.skill_name = ""
     await db.flush()
 
     exam = Exam(
@@ -438,6 +434,13 @@ async def generate_exam_from_set(
     verified_ids: set[str] = set()
     answers = load_set_answers(paper_set.answer_json)
     if original_only:
+        unresolved = sorted(
+            int(number) for number in json.loads(paper_set.answer_issues_json or "{}")
+            if int(number) not in answers
+        )
+        if unresolved:
+            preview = "、".join(str(number) for number in unresolved[:12])
+            raise ExamError(f"还有 {len(unresolved)} 道原题的答案待核对（题号 {preview}），请在资料库补齐后出卷。")
         if not any(
             number > 0 and answer and all(key in "ABCD" for key in answer)
             for number, answer in answers.items()
@@ -1019,9 +1022,11 @@ async def _notify_graded(db: AsyncSession, attempt: Attempt, exam: Exam) -> None
     return report
 
 
-async def get_attempt_state(db: AsyncSession, attempt_id: str) -> dict:
+async def get_attempt_state(
+    db: AsyncSession, attempt_id: str, *, user_id: str | None = None
+) -> dict:
     attempt = await db.get(Attempt, attempt_id)
-    if attempt is None:
+    if attempt is None or (user_id is not None and attempt.user_id != user_id):
         raise ExamError("作答记录不存在。")
     exam = await db.get(Exam, attempt.exam_id)
     if exam is None:
@@ -1031,7 +1036,7 @@ async def get_attempt_state(db: AsyncSession, attempt_id: str) -> dict:
         return {
             "attempt_id": attempt.id,
             "status": attempt.status,
-            "report": json.loads(attempt.report_json or "{}"),
+            "report": await get_report(db, attempt.id),
         }
 
     return {
@@ -1062,21 +1067,43 @@ async def get_report(db: AsyncSession, attempt_id: str) -> dict:
     from app.exams.reviews import attach_reviews
 
     await attach_reviews(db, attempt, report)
+    exam = await db.get(Exam, attempt.exam_id)
+    set_id = json.loads(exam.config_json or "{}").get("paper_set_id") if exam else None
+    paper_set = await db.get(PaperSet, set_id) if set_id else None
+    if paper_set and paper_set.answer_evidence_json:
+        evidence = json.loads(paper_set.answer_evidence_json)
+        for feedback in report.get("questions", []):
+            item = evidence.get(str(feedback.get("question_no")), {})
+            correct = feedback.get("correct_answer")
+            if isinstance(correct, list):
+                correct = "".join(correct)
+            if item.get("value") != normalize_answer_letters(correct):
+                continue
+            page = item.get("explanation_page") or item.get("page")
+            if type(page) is int and page > 0:
+                feedback["original_answer_source"] = {
+                    "page": page,
+                    "url": f"/api/materials/{paper_set.material_id}/page-images/{page}",
+                    "has_explanation": bool(item.get("explanation_page")),
+                }
     report["status"] = "graded"
     report["attempt_id"] = attempt_id
     return report
 
 
 async def list_attempts(
-    db: AsyncSession, user_id: str, limit: int = 20
+    db: AsyncSession, user_id: str, limit: int = 20, *, exam_id: str | None = None
 ) -> list[dict]:
+    statement = (
+        select(Attempt, Exam)
+        .join(Exam, Attempt.exam_id == Exam.id)
+        .where(Attempt.user_id == user_id)
+    )
+    if exam_id is not None:
+        statement = statement.where(Attempt.exam_id == exam_id)
     rows = (
         await db.execute(
-            select(Attempt, Exam)
-            .join(Exam, Attempt.exam_id == Exam.id)
-            .where(Attempt.user_id == user_id)
-            .order_by(Attempt.created_at.desc())
-            .limit(limit)
+            statement.order_by(Attempt.created_at.desc()).limit(limit)
         )
     ).all()
     return [
@@ -1119,7 +1146,7 @@ async def get_latest_attempt_report(
             return {
                 "status": "success",
                 "attempt_id": row.id,
-                "report": json.loads(row.report_json or "{}"),
+                "report": await get_report(db, row.id),
             }
 
         return {"status": "empty", "report": None, "message": "找不到指定的已批改答卷。"}
@@ -1139,5 +1166,5 @@ async def get_latest_attempt_report(
     return {
         "status": "success",
         "attempt_id": attempt.id,
-        "report": json.loads(attempt.report_json or "{}"),
+        "report": await get_report(db, attempt.id),
     }

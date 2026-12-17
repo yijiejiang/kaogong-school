@@ -1,5 +1,6 @@
 "use client";
 
+import { useChatRecord } from "@/components/ChatWorkspace";
 import { MathText } from "@/components/Markdown";
 import {
   AlertTriangle,
@@ -28,6 +29,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   API_BASE,
+  attachMaterialAnswers,
+  fetchAnswerPdfInfo,
+  extractQuestions,
+  fetchExtractJob,
+  fetchMaterialCoverage,
+  type MaterialCoverage,
+  type ReindexOptions,
   deleteMaterial,
   fetchKnowledgeTree,
   fetchMaterial,
@@ -45,6 +53,8 @@ import type {
   Material,
   MaterialChunk,
   MaterialDetail,
+  OcrEngine,
+  PdfMode,
   PaperSet,
   SearchResponse,
 } from "@/lib/types";
@@ -82,7 +92,10 @@ export default function LibraryPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   // 解析篇、纯讲义这类资料不需要抽题，避免污染题库
-  const [extractQuestions, setExtractQuestions] = useState(true);
+  const [uploadIntent, setUploadIntent] = useState<"library" | "questions" | "paper">("library");
+  const [pdfMode, setPdfMode] = useState<PdfMode>("auto");
+  const [ocrEngine, setOcrEngine] = useState<OcrEngine>("deepseek");
+  const [uploads, setUploads] = useState<UploadItem[]>([]);
   const [url, setUrl] = useState("");
   const [notice, setNotice] = useState<{
     kind: "success" | "error";
@@ -99,6 +112,7 @@ export default function LibraryPage() {
   const [bookBusy, setBookBusy] = useState(false);
   const bookInputRef = useRef<HTMLInputElement | null>(null);
   const answerInputRef = useRef<HTMLInputElement | null>(null);
+  useChatRecord("material", expandedId);
 
   const refresh = useCallback(async () => {
     try {
@@ -132,28 +146,38 @@ export default function LibraryPage() {
     return () => clearInterval(timer);
   }, [materials, refresh]);
 
-  const handleFiles = async (files: FileList | null) => {
-    if (!files?.length) return;
+  const processUploads = async (items: UploadItem[]) => {
     setBusy(true);
     setNotice(null);
-    try {
-      const uploaded: Material[] = [];
-      for (const file of Array.from(files)) {
-        uploaded.push(await uploadMaterial(file, { extractQuestions }));
+    for (const item of items) {
+      const update = (status: UploadItem["status"], message: string) => {
+        setUploads((current) => current.map((entry) =>
+          entry.id === item.id ? { ...entry, status, message } : entry
+        ));
+      };
+      update("waiting", "上传中");
+      try {
+        await uploadMaterial(item.file, item.options);
+        update("done", "已上传，识别进度见资料列表");
+      } catch (error) {
+        update("failed", error instanceof Error ? error.message : "上传失败");
       }
-      setNotice({
-        kind: "success",
-        text: `已上传 ${uploaded.length} 份资料，正在后台入库。`,
-      });
-      await refresh();
-    } catch (error) {
-      setNotice({
-        kind: "error",
-        text: error instanceof Error ? error.message : "上传失败",
-      });
-    } finally {
-      setBusy(false);
     }
+    await refresh();
+    setBusy(false);
+  };
+
+  const handleFiles = (files: FileList | null) => {
+    if (!files?.length) return;
+    const items = Array.from(files, (file, index): UploadItem => ({
+      id: `${Date.now()}-${index}`,
+      file,
+      options: { extractQuestions: uploadIntent === "questions", pdfMode, ocrEngine },
+      status: "waiting",
+      message: "等待上传",
+    }));
+    setUploads(items);
+    void processUploads(items);
   };
 
   const handlePaperBook = async () => {
@@ -161,15 +185,12 @@ export default function LibraryPage() {
       setNotice({ kind: "error", text: "请先选择题本 PDF。" });
       return;
     }
-    if (!answerFile) {
-      setNotice({ kind: "error", text: "请同时选择答案 PDF。" });
-      return;
-    }
     setBookBusy(true);
     setNotice(null);
     try {
       const material = await uploadMaterial(bookFile, {
         extractQuestions: false,
+        paperBook: true,
         answerFile,
       });
       setBookFile(null);
@@ -197,7 +218,7 @@ export default function LibraryPage() {
     setBusy(true);
     setNotice(null);
     try {
-      const material = await importUrl(target);
+      const material = await importUrl(target, { extractQuestions: uploadIntent === "questions", pdfMode, ocrEngine });
       setUrl("");
       setNotice({
         kind: "success",
@@ -351,19 +372,19 @@ export default function LibraryPage() {
             className="flex items-center gap-2 text-sm font-medium text-ink"
           >
             <ArrowLeft className="h-4 w-4" />
-            返回对话
+            返回首页
           </Link>
           <div className="text-sm font-semibold">资料库</div>
           <div className="flex items-center gap-4 text-xs text-muted">
             <Link
-              href="/questions"
+              href="/questions?from=library"
               className="inline-flex items-center gap-1 font-medium text-ink"
             >
               <ListChecks className="h-3.5 w-3.5" />
               题库
             </Link>
             <Link
-              href="/knowledge"
+              href="/knowledge?from=library"
               className="inline-flex items-center gap-1 font-medium text-ink"
             >
               <Sparkles className="h-3.5 w-3.5" />
@@ -415,6 +436,25 @@ export default function LibraryPage() {
                 </button>
               </div>
 
+              <div className="mt-4 flex flex-wrap gap-2" aria-label="资料用途">
+                {UPLOAD_INTENTS.map(({ value, label }) => (
+                  <button
+                    key={value}
+                    type="button"
+                    disabled={busy || bookBusy}
+                    aria-pressed={uploadIntent === value}
+                    onClick={() => setUploadIntent(value)}
+                    className={cn(
+                      "rounded-lg border px-3 py-2 text-xs font-medium",
+                      uploadIntent === value ? "border-ink bg-ink text-white" : "border-line bg-white",
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {uploadIntent !== "paper" && <>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
@@ -433,28 +473,35 @@ export default function LibraryPage() {
                   也可以一次选择多个文件
                 </span>
               </button>
-              <label className="mt-3 flex cursor-pointer items-start gap-2 rounded-xl border border-line bg-white/70 px-3 py-2.5 text-xs text-muted">
-                <input
-                  type="checkbox"
-                  checked={extractQuestions}
-                  onChange={(event) => setExtractQuestions(event.target.checked)}
-                  className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[#2f5d50]"
-                />
-                <span>
-                  <span className="font-medium text-ink">入库时抽题目</span>
-                  <span className="ml-1">
-                    默认开启。讲义、解析篇这类不需要进题库的资料可以取消勾选，
-                    只做知识索引。
-                  </span>
-                </span>
-              </label>
+              <div className="mt-3">
+                <PdfModeSelector {...{ pdfMode, ocrEngine, setPdfMode, setOcrEngine }} disabled={busy} />
+              </div>
+              {uploads.length > 0 && (
+                <ul className="mt-3 space-y-2 text-xs" aria-live="polite">
+                  {uploads.map((item) => (
+                    <li key={item.id} className="flex flex-wrap items-center gap-2">
+                      <span>{item.file.name}</span>
+                      <span className={item.status === "failed" ? "text-red-700" : "text-muted"}>
+                        {item.message}
+                      </span>
+                      {item.status === "failed" && (
+                        <button type="button" disabled={busy} onClick={() => void processUploads([item])} className="underline">
+                          重试
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              </>}
+              {uploadIntent === "paper" && (
               <div className="mt-3 rounded-xl border border-[#cfe0d8] bg-[#eef5f2] p-3">
                 <div className="flex items-center gap-1.5 text-xs font-medium text-[#2f5d50]">
                   <Layers3 className="h-4 w-4" />
                   题本套卷（自动识别）
                 </div>
                 <p className="mt-1 text-[10px] leading-4 text-[#4a6b60]">
-                  上传整套题本 PDF 和答案 PDF，系统会自动识别目录里的套卷；出题时可直接选择「套题训练 1」这类整套卷。
+                  上传题本 PDF 后自动识别套卷和原文中的答案。答案单独成册时，可同时上传或稍后补传。
                 </p>
                 <div className="mt-2 grid gap-2 sm:grid-cols-2">
                   <button
@@ -476,7 +523,7 @@ export default function LibraryPage() {
                   >
                     <FileText className="h-3.5 w-3.5 shrink-0" />
                     <span className="truncate">
-                      {answerFile?.name ?? "选择答案 PDF"}
+                      {answerFile?.name ?? "选择答案 PDF（可选）"}
                     </span>
                   </button>
                 </div>
@@ -501,7 +548,7 @@ export default function LibraryPage() {
                 <button
                   type="button"
                   onClick={() => void handlePaperBook()}
-                  disabled={bookBusy || !bookFile || !answerFile}
+                  disabled={bookBusy || !bookFile}
                   className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-[#2f5d50] px-3 py-2 text-[11px] font-medium text-white transition hover:opacity-90 disabled:opacity-50"
                 >
                   {bookBusy ? (
@@ -512,6 +559,7 @@ export default function LibraryPage() {
                   {bookBusy ? "上传并识别中…" : "上传题本并自动识别套卷"}
                 </button>
               </div>
+              )}
               <input
                 ref={fileInputRef}
                 type="file"
@@ -524,7 +572,7 @@ export default function LibraryPage() {
                 }}
               />
 
-              <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+              {uploadIntent !== "paper" && <div className="mt-3 flex flex-col gap-2 sm:flex-row">
                 <div className="flex flex-1 items-center gap-2 rounded-xl border border-line bg-white px-3">
                   <Globe2 className="h-4 w-4 shrink-0 text-muted" />
                   <input
@@ -542,7 +590,7 @@ export default function LibraryPage() {
                 >
                   导入网页
                 </button>
-              </div>
+              </div>}
             </section>
 
             <section className="rounded-2xl border border-line bg-paper p-5">
@@ -572,6 +620,7 @@ export default function LibraryPage() {
                       detail={expandedId === material.id ? detail : null}
                       onToggle={() => void toggleDetail(material)}
                       onReindex={() => void handleReindex(material)}
+                      onChange={refresh}
                       onDelete={() => void handleDelete(material)}
                     />
                   ))}
@@ -715,6 +764,7 @@ function MaterialRow({
   onToggle,
   onReindex,
   onDelete,
+  onChange,
 }: {
   material: Material;
   busy: boolean;
@@ -723,6 +773,7 @@ function MaterialRow({
   onToggle: () => void;
   onReindex: () => void;
   onDelete: () => void;
+  onChange: () => Promise<void>;
 }) {
   const meta = STATUS_META[material.status] ?? STATUS_META.pending;
   const Icon = meta.icon;
@@ -772,6 +823,9 @@ function MaterialRow({
                   ? `题本 · 答案 ${material.answer_section_count ?? 0} 段`
                   : `${material.chunk_count} 个分块`}
               </span>
+              {material.filename.toLowerCase().endsWith(".pdf") && material.pdf_index_status === "partial" && (
+                <span className="text-amber-800">部分页面待识别</span>
+              )}
               {material.subject && (
                 <>
                   <span>·</span>
@@ -824,6 +878,7 @@ function MaterialRow({
           </button>
         </div>
       </div>
+      {expanded && <MaterialActions key={material.id} material={material} onChange={onChange} />}
       {expanded &&
         (material.doc_kind === "paper_book" ? (
           <PaperSetsPanel material={material} />
@@ -834,6 +889,219 @@ function MaterialRow({
   );
 }
 
+
+const UPLOAD_INTENTS = [
+  { value: "library", label: "存资料供检索" },
+  { value: "questions", label: "提取单题进题库" },
+  { value: "paper", label: "导入原卷做套题" },
+] as const;
+
+type UploadItem = {
+  id: string;
+  file: File;
+  options: NonNullable<Parameters<typeof uploadMaterial>[1]>;
+  status: "waiting" | "done" | "failed";
+  message: string;
+};
+
+function PdfModeSelector({
+  pdfMode, ocrEngine, setPdfMode, setOcrEngine, disabled,
+}: {
+  pdfMode: PdfMode;
+  ocrEngine: OcrEngine;
+  setPdfMode: (mode: PdfMode) => void;
+  setOcrEngine: (engine: OcrEngine) => void;
+  disabled: boolean;
+}) {
+  const selectStyle = "rounded-lg border border-line bg-white px-2 py-2 text-ink";
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+      <label className="flex items-center gap-2">
+        PDF 识别
+        <select disabled={disabled} className={selectStyle} value={pdfMode} onChange={(event) => setPdfMode(event.target.value as PdfMode)}>
+          <option value="auto">自动识别</option>
+          <option value="ocr">全文 OCR</option>
+          <option value="vision">指定多模态模型</option>
+        </select>
+      </label>
+      {pdfMode === "ocr" && (
+        <select aria-label="OCR 服务" disabled={disabled} className={selectStyle} value={ocrEngine} onChange={(event) => setOcrEngine(event.target.value as OcrEngine)}>
+          <option value="deepseek">DeepSeek OCR</option>
+          <option value="local">本机 OCR</option>
+        </select>
+      )}
+      {pdfMode === "vision" && <span>使用设置中的多模态模型</span>}
+    </div>
+  );
+}
+
+function MaterialActions({ material, onChange }: { material: Material; onChange: () => Promise<void> }) {
+  const [coverage, setCoverage] = useState<MaterialCoverage | null>(null);
+  const [pdfMode, setPdfMode] = useState<PdfMode>(material.pdf_mode ?? "auto");
+  const [ocrEngine, setOcrEngine] = useState<OcrEngine>(material.ocr_engine ?? "deepseek");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [questionJob, setQuestionJob] = useState("");
+  const [targetPage, setTargetPage] = useState("");
+  const active = material.status === "pending" || material.status === "processing";
+  const paper = material.doc_kind === "paper_book";
+  const pdf = material.filename.toLowerCase().endsWith(".pdf");
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => fetchMaterialCoverage(material.id)
+      .then((result) => { if (!cancelled) setCoverage(result); })
+      .catch((error) => { if (!cancelled) setMessage(error instanceof Error ? error.message : "读取进度失败"); });
+    void load();
+    const timer = active ? setInterval(() => void load(), 2000) : undefined;
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [material.id, material.updated_at, active]);
+
+  useEffect(() => {
+    if (!questionJob) return;
+    let cancelled = false;
+    const timer = setInterval(() => {
+      void fetchExtractJob(questionJob).then((result) => {
+        if (cancelled) return;
+        setMessage(result.error || result.message);
+        if (result.status === "done" || result.status === "failed") setQuestionJob("");
+      }).catch(() => {
+        if (cancelled) return;
+        setMessage("无法获取抽题进度");
+        setQuestionJob("");
+      });
+    }, 2000);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [questionJob]);
+
+  const submit = async (action: () => Promise<unknown>) => {
+    setBusy(true);
+    setMessage("");
+    try {
+      await action();
+      await onChange();
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "操作失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const runIndex = (options: ReindexOptions = {}) => submit(() => reindexMaterial(material.id, {
+    pdf_mode: pdfMode, ocr_engine: ocrEngine, index_paper: paper, ...options,
+  }));
+  const pages = coverage?.pages ?? [];
+  const incomplete = pages.filter((page) => !["ready", "blank"].includes(page.status));
+  const disabled = busy || active || Boolean(questionJob);
+  const buttonStyle = "rounded-lg border border-line bg-white px-2.5 py-2 font-medium text-ink disabled:opacity-50";
+
+  return (
+    <div className="space-y-2 border-t border-line bg-[#faf7f1] px-4 py-3 text-xs text-muted">
+      {coverage?.job && (
+        <div aria-live="polite">
+          <p>{coverage.job.error || coverage.job.message}</p>
+          {active && <progress className="mt-1 w-full" aria-label="入库进度" value={coverage.job.progress} max={1} />}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        {paper && (
+          <label className={cn(buttonStyle, disabled ? "opacity-50" : "cursor-pointer")}>
+            补传答案 PDF
+            <input className="sr-only" type="file" accept=".pdf" disabled={disabled} onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              if (file) void submit(() => attachMaterialAnswers(material.id, file));
+            }} />
+          </label>
+        )}
+        {paper && material.answer_status === "parsed" && material.detection_status === "ready" && (
+          <button className={buttonStyle} type="button" disabled={disabled} onClick={() => void submit(
+            () => reindexMaterial(material.id, { rematch_answers: true })
+          )}>
+            重新匹配已识别答案
+          </button>
+        )}
+        {paper && material.answer_filename && material.answer_status === "parsed" && (
+          <button className={buttonStyle} type="button" disabled={disabled} onClick={() => void submit(
+            () => reindexMaterial(material.id, { retry_answers: true })
+          )}>
+            重建答案册页码定位
+          </button>
+        )}
+        {paper && material.answer_filename && material.answer_status === "failed" && (
+          <button className={buttonStyle} type="button" disabled={disabled} onClick={() => void submit(
+            () => reindexMaterial(material.id, { retry_answers: true })
+          )}>
+            重试已上传的答案 PDF
+          </button>
+        )}
+        {pdf && !paper && (
+          <button className={buttonStyle} type="button" disabled={disabled} onClick={() => void runIndex({ detect_paper: true })}>
+            识别为套卷
+          </button>
+        )}
+        {material.chunk_count > 0 && material.pdf_index_status !== "partial" && (
+          <button className={buttonStyle} type="button" disabled={disabled} onClick={() => void submit(async () => {
+            const result = await extractQuestions(material.id);
+            setQuestionJob(result.job_id);
+            setMessage(result.message);
+          })}>
+            提取到题库
+          </button>
+        )}
+      </div>
+      {pdf && (
+        <>
+          <p>
+            {pages.length
+              ? `最近识别 ${pages.length - incomplete.length}/${coverage?.total || "—"} 页（含空白页），${incomplete.length} 页待处理，当前索引覆盖 ${coverage?.indexed ?? 0} 个有内容的页`
+              : "逐页覆盖尚未核验"}
+            {material.pdf_index_status === "partial" && " · 当前索引包含部分页面"}
+          </p>
+          <PdfModeSelector {...{ pdfMode, ocrEngine, setPdfMode, setOcrEngine, disabled }} />
+          <div className="flex flex-wrap gap-2">
+            <button className={buttonStyle} type="button" disabled={disabled} onClick={() => void runIndex()}>
+              {paper && !material.chunk_count ? "为题本建立检索索引" : "识别全文并重建索引"}
+            </button>
+            {incomplete.length > 0 && (
+              <button className={buttonStyle} type="button" disabled={disabled} onClick={() => void runIndex({ retry_incomplete: true })}>
+                重试待处理页
+              </button>
+            )}
+          </div>
+          {pages.length > 0 && (
+            <form className="flex flex-wrap items-center gap-2" onSubmit={(event) => {
+              event.preventDefault();
+              void runIndex({ pages: [Number(targetPage)] });
+            }}>
+              <label className="flex items-center gap-2">
+                指定页码
+                <input type="number" min={1} max={coverage?.total} step={1} required disabled={disabled} value={targetPage}
+                  onChange={(event) => setTargetPage(event.target.value)} className="w-20 rounded-lg border border-line bg-white px-2 py-2 text-ink" />
+              </label>
+              <button className={buttonStyle} type="submit" disabled={disabled || !targetPage}>复识此页</button>
+            </form>
+          )}
+          {incomplete.length > 0 && (
+            <ul className="max-h-56 space-y-2 overflow-auto">
+              {incomplete.map((page) => (
+                <li key={page.page} className="flex flex-wrap items-center gap-2">
+                  <a className="underline" href={`${API_BASE}/api/materials/${material.id}/page-images/${page.page}`} target="_blank" rel="noreferrer">
+                    PDF 第 {page.page} 页
+                  </a>
+                  <span>{page.warning || "识别不完整"}</span>
+                  <button type="button" disabled={disabled} className="underline disabled:opacity-50" onClick={() => void runIndex({ pages: [page.page] })}>
+                    重试此页
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+      {message && <p aria-live="polite">{message}</p>}
+    </div>
+  );
+}
 
 const PAPER_SET_STATUS: Record<
   string,
@@ -889,7 +1157,7 @@ function PaperSetsPanel({ material }: { material: Material }) {
         <span>
           {material.answer_status === "parsed"
             ? `答案 ${material.answer_section_count ?? 0} 段`
-            : "未解析答案"}
+            : `已识别 ${sets.reduce((sum, item) => sum + item.answer_count, 0)} 道答案`}
         </span>
       </div>
       {sets.length === 0 ? (
@@ -916,6 +1184,12 @@ function PaperSetsPanel({ material }: { material: Material }) {
                 <span className="text-[10px] text-muted">
                   {item.question_count || item.expected_count || 0} 题
                 </span>
+                {Boolean(item.embedded_answer_count) && (
+                  <span className="text-[10px] text-muted">原文答案 {item.embedded_answer_count} 道</span>
+                )}
+                {Boolean(item.answer_review_items?.length) && (
+                  <span className="text-[10px] text-amber-800">待核对 {item.answer_review_items?.length} 道</span>
+                )}
                 <span
                   className={`rounded-full px-2 py-0.5 text-[9px] font-medium ${status.className}`}
                 >
@@ -942,6 +1216,8 @@ function PaperSetsPanel({ material }: { material: Material }) {
       {editing && (
         <AnswerEditor
           paperSet={editing}
+          hasAnswerPdf={Boolean(material.answer_filename)}
+          pdfPageCount={material.pdf_page_count || editing.end_page}
           onClose={() => setEditing(null)}
           onSaved={(updated) => {
             setSets((rows) =>
@@ -960,24 +1236,48 @@ function PaperSetsPanel({ material }: { material: Material }) {
 
 function AnswerEditor({
   paperSet,
+  pdfPageCount,
+  hasAnswerPdf,
   onClose,
   onSaved,
 }: {
   paperSet: PaperSet;
+  pdfPageCount: number;
+  hasAnswerPdf: boolean;
   onClose: () => void;
   onSaved: (updated: PaperSet) => void;
 }) {
   const [values, setValues] = useState<Record<string, string>>({
     ...(paperSet.answers ?? {}),
   });
+  const [showAnswerPdf, setShowAnswerPdf] = useState(hasAnswerPdf);
+  const answerIssues = paperSet.answer_review_items ?? [];
+  const firstIssue = answerIssues[0];
+  const [answerQuestion, setAnswerQuestion] = useState(firstIssue?.question_no);
+  const [questionPage, setQuestionPage] = useState(firstIssue?.suggested_page);
+  const [lookupRevision, setLookupRevision] = useState(0);
+  const [previewPage, setPreviewPage] = useState<number | null>(
+    firstIssue ? (hasAnswerPdf ? 1 : firstIssue.suggested_page ?? null) : null,
+  );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const issuesByNumber = new Map(answerIssues.map((item) => [item.question_no, item]));
   const total = Math.max(
     paperSet.question_count,
     paperSet.expected_count,
+    ...issuesByNumber.keys(),
     ...Object.keys(values).map(Number).filter((value) => !Number.isNaN(value)),
-    20,
-  );
+  ) || 20;
+
+  const openPreview = (
+    targetPage = firstIssue?.suggested_page, questionNo = firstIssue?.question_no,
+  ) => {
+    setAnswerQuestion(questionNo);
+    setQuestionPage(targetPage);
+    setLookupRevision((revision) => revision + 1);
+    setShowAnswerPdf(hasAnswerPdf);
+    setPreviewPage(hasAnswerPdf ? 1 : targetPage ?? Math.max(1, paperSet.start_page));
+  };
 
   const save = async () => {
     setSaving(true);
@@ -996,61 +1296,140 @@ function AnswerEditor({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 p-4"
+      aria-labelledby="answer-editor-title"
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/40 p-2 sm:p-4"
     >
-      <div className="w-full max-w-lg rounded-2xl border border-line bg-paper shadow-xl">
-        <div className="flex items-start justify-between gap-3 border-b border-line px-4 py-3">
+      <div className={cn(
+        "flex max-h-full w-full flex-col overflow-hidden rounded-2xl border border-line bg-paper shadow-xl",
+        previewPage === null ? "max-w-lg" : "max-w-6xl",
+      )}>
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-4 py-3">
           <div>
-            <div className="text-sm font-semibold">手动填写答案</div>
+            <h2 id="answer-editor-title" className="text-sm font-semibold">手动填写答案</h2>
             <div className="mt-0.5 text-[10px] text-muted">
               {paperSet.title} · 填 A/B/C/D，多选可填多个字母
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="关闭"
-            className="rounded-lg border border-line p-1.5 text-muted transition hover:bg-[#f3efe7]"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
-        <div className="max-h-[62vh] overflow-y-auto px-4 py-3">
-          <p className="mb-3 text-[10px] leading-4 text-muted">
-            保存后会立即更新这套卷的答案和已有题目；已生成的试卷下次作答按新答案判分。
-          </p>
-          {error && (
-            <div className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-[11px] text-red-700">
-              {error}
-            </div>
-          )}
-          <div className="grid gap-2 sm:grid-cols-2">
-            {Array.from({ length: total }, (_, index) => String(index + 1)).map(
-              (number) => (
-                <label key={number} className="flex items-center gap-2">
-                  <span className="w-12 shrink-0 text-right text-[11px] text-muted">
-                    第 {number} 题
-                  </span>
-                  <input
-                    value={values[number] ?? ""}
-                    onChange={(event) =>
-                      setValues({
-                        ...values,
-                        [number]: event.target.value
-                          .toUpperCase()
-                          .replace(/[^A-D]/g, "")
-                          .slice(0, 4),
-                      })
-                    }
-                    placeholder="A"
-                    className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-white px-2 text-center text-xs uppercase outline-none focus:border-[#cfc4b5]"
-                  />
-                </label>
-              ),
+          <div className="flex shrink-0 items-center gap-2">
+            {previewPage === null && (hasAnswerPdf || pdfPageCount > 0) && (
+              <button
+                type="button"
+                className="min-h-9 rounded-lg border border-line bg-white px-2 text-xs"
+                onClick={() => openPreview()}
+              >
+                {hasAnswerPdf ? "查看答案册" : "查看题本"}
+              </button>
             )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="关闭"
+              className="rounded-lg border border-line p-2 text-muted transition hover:bg-[#f3efe7]"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
         </div>
-        <div className="flex justify-end gap-2 border-t border-line px-4 py-3">
+        <div className={cn(
+          "grid min-h-0 flex-1",
+          previewPage === null
+            ? "max-h-[62dvh] grid-rows-[minmax(0,1fr)]"
+            : "h-[72dvh] grid-rows-[minmax(0,1fr)_minmax(0,1.2fr)] lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:grid-rows-[minmax(0,1fr)]",
+        )}>
+          <div className="min-h-0 overflow-y-auto">
+            {answerIssues.length > 0 && (
+              <ul className="max-h-32 space-y-1 overflow-auto border-b border-line px-4 py-3 text-xs text-amber-900">
+                {answerIssues.map((item) => (
+                  <li key={item.question_no}>
+                    <button
+                      type="button"
+                      className="min-h-8 font-semibold text-red-800 underline"
+                      aria-label={`定位第 ${item.question_no} 题的答案输入框`}
+                      onClick={() => {
+                        const input = document.getElementById(`paper-answer-${item.question_no}`);
+                        input?.scrollIntoView({ block: "center" });
+                        input?.focus({ preventScroll: true });
+                      }}
+                    >
+                      第 {item.question_no} 题
+                    </button>
+                    <span id={`paper-answer-issue-${item.question_no}`}> · {item.reason}</span>
+                    {(hasAnswerPdf || item.suggested_page) && (
+                      <button
+                        type="button"
+                        className="ml-2 min-h-8 underline"
+                        onClick={() => openPreview(item.suggested_page, item.question_no)}
+                      >
+                        {hasAnswerPdf ? "查看答案册" : `查看题本第 ${item.suggested_page} 页`}
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            <div className="px-4 py-3">
+              {error && (
+                <div className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-[11px] text-red-700">
+                  {error}
+                </div>
+              )}
+              <div className="grid gap-2 sm:grid-cols-2">
+                {Array.from({ length: total }, (_, index) => index + 1).map((number) => {
+                  const needsReview = issuesByNumber.has(number);
+                  return (
+                    <label key={number} className="flex items-center gap-2">
+                      <span className={cn(
+                        "w-12 shrink-0 text-right text-[11px]",
+                        needsReview ? "font-semibold text-red-800" : "text-muted",
+                      )}>
+                        第 {number} 题
+                      </span>
+                      <input
+                        id={`paper-answer-${number}`}
+                        aria-describedby={needsReview ? `paper-answer-issue-${number}` : undefined}
+                        value={values[number] ?? ""}
+                        onChange={(event) =>
+                          setValues({
+                            ...values,
+                            [number]: event.target.value
+                              .toUpperCase()
+                              .replace(/[^A-D]/g, "")
+                              .slice(0, 4),
+                          })
+                        }
+                        placeholder="A"
+                        className={cn(
+                          "h-8 min-w-0 flex-1 rounded-lg border px-2 text-center text-xs uppercase outline-none",
+                          needsReview
+                            ? "border-red-400 bg-red-50 font-semibold text-red-900 focus:border-red-600 focus:ring-2 focus:ring-red-200"
+                            : "border-line bg-white focus:border-[#cfc4b5]",
+                        )}
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+          {previewPage !== null && (
+            <AnswerPdfPreview
+              materialId={paperSet.material_id}
+              page={previewPage}
+              pageCount={pdfPageCount}
+              showAnswerPdf={showAnswerPdf}
+              setId={paperSet.id}
+              questionNo={answerQuestion}
+              lookupRevision={lookupRevision}
+              onSwitchPdf={hasAnswerPdf ? () => {
+                setShowAnswerPdf(!showAnswerPdf);
+                setPreviewPage(showAnswerPdf ? questionPage ?? Math.max(1, paperSet.start_page) : 1);
+              } : undefined}
+              onPageChange={setPreviewPage}
+              onClose={() => setPreviewPage(null)}
+            />
+          )}
+        </div>
+        <div className="flex shrink-0 justify-end gap-2 border-t border-line px-4 py-3">
           <button
             type="button"
             onClick={onClose}
@@ -1069,6 +1448,162 @@ function AnswerEditor({
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+function AnswerPdfPreview({
+  materialId,
+  page,
+  pageCount: questionPageCount,
+  showAnswerPdf,
+  setId,
+  questionNo,
+  lookupRevision,
+  onSwitchPdf,
+  onPageChange,
+  onClose,
+}: {
+  materialId: string;
+  page: number;
+  pageCount: number;
+  showAnswerPdf: boolean;
+  setId: string;
+  questionNo?: number;
+  lookupRevision: number;
+  onSwitchPdf?: () => void;
+  onPageChange: (page: number) => void;
+  onClose: () => void;
+}) {
+  const [answerPages, setAnswerPages] = useState(0);
+  const [locationStatus, setLocationStatus] = useState<"searching" | "found" | "missing">("searching");
+  const [loadError, setLoadError] = useState("");
+  const manuallyNavigated = useRef(false);
+
+  useEffect(() => {
+    if (!showAnswerPdf) return;
+    const controller = new AbortController();
+    setAnswerPages(0);
+    setLoadError("");
+    void fetchAnswerPdfInfo(materialId, undefined, undefined, controller.signal).then((info) => {
+      if (!controller.signal.aborted) setAnswerPages(info.page_count);
+    }).catch((error) => {
+      if (!controller.signal.aborted) {
+        setLoadError(error instanceof Error ? error.message : "答案册加载失败");
+      }
+    });
+    return () => controller.abort();
+  }, [materialId, showAnswerPdf]);
+
+  useEffect(() => {
+    if (!showAnswerPdf) return;
+    const controller = new AbortController();
+    manuallyNavigated.current = false;
+    setLocationStatus("searching");
+    void fetchAnswerPdfInfo(materialId, setId, questionNo, controller.signal).then((info) => {
+      if (controller.signal.aborted) return;
+      setLocationStatus(info.suggested_page ? "found" : "missing");
+      if (info.suggested_page && !manuallyNavigated.current) onPageChange(info.suggested_page);
+    }).catch(() => {
+      if (!controller.signal.aborted) setLocationStatus("missing");
+    });
+    return () => controller.abort();
+  }, [materialId, showAnswerPdf, setId, questionNo, lookupRevision, onPageChange]);
+
+  const navigate = (target: number) => {
+    manuallyNavigated.current = true;
+    onPageChange(target);
+  };
+
+  const pageCount = showAnswerPdf ? answerPages : questionPageCount;
+  const pageButton = "min-h-10 rounded-lg border border-line bg-white px-2.5 text-xs disabled:opacity-40";
+  return (
+    <section
+      aria-label="答案核对 PDF"
+      className="flex min-h-0 min-w-0 flex-col border-t border-line bg-[#f3efe7] lg:border-l lg:border-t-0"
+    >
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-line px-2 py-2 sm:px-3">
+        <span className="text-xs font-semibold">{showAnswerPdf ? "答案册" : "题本"}</span>
+        {onSwitchPdf && (
+          <button type="button" className={pageButton} onClick={onSwitchPdf}>
+            {showAnswerPdf ? "切换到题本" : "切换到答案册"}
+          </button>
+        )}
+        <button type="button" className={pageButton} disabled={page <= 1} onClick={() => navigate(page - 1)}>
+          上一页
+        </button>
+        <form
+          key={page}
+          className="flex items-center gap-1.5 text-xs text-muted"
+          onSubmit={(event) => {
+            event.preventDefault();
+            const target = Number(new FormData(event.currentTarget).get("page"));
+            if (Number.isInteger(target) && target >= 1 && target <= pageCount) navigate(target);
+          }}
+        >
+          <input
+            aria-label="PDF 页码"
+            name="page"
+            type="number"
+            min={1}
+            max={pageCount}
+            step={1}
+            required
+            disabled={!pageCount}
+            defaultValue={page}
+            className="h-10 w-16 rounded-lg border border-line bg-white px-2 text-center text-ink"
+          />
+          <span aria-live="polite">/ {pageCount} 页</span>
+          <button type="submit" className={pageButton} disabled={!pageCount}>跳转</button>
+        </form>
+        <button type="button" className={pageButton} disabled={page >= pageCount} onClick={() => navigate(page + 1)}>
+          下一页
+        </button>
+        <button type="button" className={cn(pageButton, "ml-auto")} onClick={onClose}>
+          收起预览
+        </button>
+      </div>
+      {showAnswerPdf && pageCount > 0 && locationStatus === "missing" && (
+        <p className="px-3 pt-2 text-xs text-muted">未找到候选页，可翻页查找或在资料详情重建答案册页码定位。</p>
+      )}
+      {showAnswerPdf && pageCount > 0 && locationStatus === "searching" && (
+        <p role="status" className="px-3 pt-2 text-xs text-muted">正在定位候选页，可先翻阅答案册。</p>
+      )}
+      {loadError && showAnswerPdf ? (
+        <p role="alert" className="p-3 text-sm text-red-800">{loadError}</p>
+      ) : pageCount > 0 ? (
+        <AnswerPdfPage key={`${showAnswerPdf}-${page}`} materialId={materialId} page={page} showAnswerPdf={showAnswerPdf} />
+      ) : (
+        <p role="status" className="p-3 text-sm text-muted">正在打开答案册…</p>
+      )}
+    </section>
+  );
+}
+
+function AnswerPdfPage({ materialId, page, showAnswerPdf }: { materialId: string; page: number; showAnswerPdf: boolean }) {
+  const pageRoute = showAnswerPdf ? "answer-page-images" : "page-images";
+  const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");
+  return (
+    <div className="min-h-0 flex-1 overflow-auto p-2 sm:p-3">
+      {status === "loading" && (
+        <p role="status" className="pb-2 text-center text-xs text-muted">正在加载 PDF 第 {page} 页</p>
+      )}
+      {status === "failed" ? (
+        <div className="rounded-lg bg-white px-3 py-4 text-center text-xs text-muted">
+          PDF 第 {page} 页加载失败。
+          <button type="button" className="ml-2 min-h-10 underline" onClick={() => setStatus("loading")}>
+            重试
+          </button>
+        </div>
+      ) : (
+        <img
+          src={`${API_BASE}/api/materials/${encodeURIComponent(materialId)}/${pageRoute}/${page}`}
+          alt={`${showAnswerPdf ? "答案册" : "题本"}第 ${page} 页`}
+          onLoad={() => setStatus("ready")}
+          onError={() => setStatus("failed")}
+          className="mx-auto block h-auto w-full rounded-md bg-white"
+        />
+      )}
     </div>
   );
 }
@@ -1463,7 +1998,16 @@ function SearchResults({ result }: { result: SearchResponse }) {
               {hit.content}
             </p>
             <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] text-muted">
-              {hit.page && <span>第 {hit.page} 页</span>}
+              {hit.page_url ? (
+                <a href={`${API_BASE}${hit.page_url}`} target="_blank" rel="noreferrer" className="underline">
+                  查看 PDF 原页 · 第 {hit.page} 页
+                </a>
+              ) : hit.page && <span>第 {hit.page} 页</span>}
+              {hit.adjacent_pages?.map((adjacent) => (
+                <a key={adjacent.page} href={`${API_BASE}${adjacent.page_url}`} target="_blank" rel="noreferrer" className="underline">
+                  相邻页 {adjacent.page}
+                </a>
+              ))}
               {hit.time_start != null && (
                 <span className="rounded-full bg-[#eef5f2] px-1.5 py-0.5 text-[#2f5d50]">
                   {formatVideoTime(hit.time_start)}

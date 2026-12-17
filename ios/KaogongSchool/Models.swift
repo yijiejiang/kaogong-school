@@ -409,6 +409,25 @@ struct AttemptStart: Decodable {
     }
 }
 
+enum ExamAttemptState: Decodable {
+    case inProgress(AttemptStart)
+    case submitted(String)
+
+    private enum CodingKeys: String, CodingKey {
+        case status
+        case attemptId = "attempt_id"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if try container.decode(String.self, forKey: .status) == "in_progress" {
+            self = .inProgress(try AttemptStart(from: decoder))
+        } else {
+            self = .submitted(try container.decode(String.self, forKey: .attemptId))
+        }
+    }
+}
+
 struct AttemptTimer: Decodable {
     let paused: Bool
     let remainingMilliseconds: Int
@@ -524,6 +543,17 @@ struct FeedbackSkill: Decodable, Identifiable {
     }
 }
 
+struct OriginalAnswerSource: Decodable {
+    let page: Int
+    let url: String
+    let hasExplanation: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case page, url
+        case hasExplanation = "has_explanation"
+    }
+}
+
 struct QuestionFeedback: Decodable, Identifiable {
     let questionId: String
     let orderIndex: Int
@@ -535,6 +565,7 @@ struct QuestionFeedback: Decodable, Identifiable {
     let isCorrect: Bool?
     let score: Double
     let maxScore: Double
+    let originalAnswerSource: OriginalAnswerSource?
     let explanation: String
     let imageURL: String?
     let materialImages: [String]?
@@ -567,6 +598,7 @@ struct QuestionFeedback: Decodable, Identifiable {
         case isCorrect = "is_correct"
         case score
         case maxScore = "max_score"
+        case originalAnswerSource = "original_answer_source"
         case explanation
         case imageURL = "image_url"
         case materialImages = "material_images"
@@ -971,6 +1003,7 @@ struct PaperSetModel: Decodable, Identifiable, Hashable {
     let answerCount: Int
     let needsRevalidation: Bool?
     let reviewItems: [PaperSetReviewItem]?
+    let answerReviewItems: [PaperSetReviewItem]?
     let status: String
     let examId: String
     let durationMinutes: Int
@@ -991,6 +1024,7 @@ struct PaperSetModel: Decodable, Identifiable, Hashable {
         case answerCount = "answer_count"
         case needsRevalidation = "needs_revalidation"
         case reviewItems = "review_items"
+        case answerReviewItems = "answer_review_items"
         case status
         case examId = "exam_id"
         case durationMinutes = "duration_minutes"

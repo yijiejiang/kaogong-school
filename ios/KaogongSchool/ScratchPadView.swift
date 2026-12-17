@@ -101,7 +101,7 @@ final class ScratchStore: ObservableObject {
     }
 }
 
-private struct ScratchToolState {
+struct ScratchToolState {
     private struct Selection: Equatable {
         var color: UIColor = .label
         var width: Double = 2.5
@@ -153,15 +153,27 @@ struct ScratchCanvas: UIViewRepresentable {
     var onPencilTap: (UIPencilPreferredAction) -> Void
     var acceptsPencilTap = true
     var onBeginDrawing: () -> Void = {}
+    var pencilOverlay = false
+    var drawingOrigin: CGPoint = .zero
+    var onFingerTap: ((CGPoint) -> Void)?
 
     func makeUIView(context: Context) -> PKCanvasView {
         let view = PKCanvasView()
-        view.drawingPolicy = .anyInput
+        view.drawingPolicy = pencilOverlay ? .pencilOnly : .anyInput
         view.backgroundColor = .clear
         view.isOpaque = false
-        view.alwaysBounceVertical = true
-        view.alwaysBounceHorizontal = true
-        view.contentSize = CGSize(width: 4000, height: 4000)
+        if pencilOverlay {
+            view.isScrollEnabled = false
+            view.contentInsetAdjustmentBehavior = .never
+            let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.fingerTapped(_:)))
+            tap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+            tap.cancelsTouchesInView = false
+            view.addGestureRecognizer(tap)
+        } else {
+            view.alwaysBounceVertical = true
+            view.alwaysBounceHorizontal = true
+            view.contentSize = CGSize(width: 4000, height: 4000)
+        }
         view.tool = tool
         view.delegate = context.coordinator
         let pencilInteraction = context.coordinator.pencilInteraction
@@ -170,10 +182,12 @@ struct ScratchCanvas: UIViewRepresentable {
         view.addInteraction(pencilInteraction)
 
         context.coordinator.onBeginDrawing = onBeginDrawing
+        context.coordinator.onFingerTap = onFingerTap
+        context.coordinator.origin = drawingOrigin
         context.coordinator.questionId = questionId
         context.coordinator.revision = revision
         context.coordinator.suppress = true
-        view.drawing = initialDrawing
+        view.drawing = initialDrawing.transformed(using: CGAffineTransform(translationX: drawingOrigin.x, y: drawingOrigin.y))
         context.coordinator.suppress = false
         return view
     }
@@ -184,15 +198,22 @@ struct ScratchCanvas: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.onPencilTap = onPencilTap
         coordinator.onBeginDrawing = onBeginDrawing
+        coordinator.onFingerTap = onFingerTap
         coordinator.pencilInteraction.isEnabled = acceptsPencilTap
         guard coordinator.questionId != questionId
-            || coordinator.revision != revision
+            || coordinator.revision != revision || coordinator.origin != drawingOrigin
         else { return }
 
+        let reset = coordinator.questionId != questionId || coordinator.revision != revision
+        let previousOrigin = reset ? CGPoint.zero : coordinator.origin
+        let drawing = reset ? initialDrawing : view.drawing
+        coordinator.origin = drawingOrigin
         coordinator.questionId = questionId
         coordinator.revision = revision
         coordinator.suppress = true
-        view.drawing = initialDrawing
+        view.drawing = drawing.transformed(using: CGAffineTransform(
+            translationX: drawingOrigin.x - previousOrigin.x, y: drawingOrigin.y - previousOrigin.y
+        ))
         coordinator.suppress = false
     }
 
@@ -204,6 +225,8 @@ struct ScratchCanvas: UIViewRepresentable {
         var questionId = ""
         var revision = 0
         var suppress = false
+        var origin: CGPoint = .zero
+        var onFingerTap: ((CGPoint) -> Void)?
         private let onChanged: (String, PKDrawing) -> Void
 
         var onPencilTap: (UIPencilPreferredAction) -> Void
@@ -232,7 +255,11 @@ struct ScratchCanvas: UIViewRepresentable {
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
             guard !suppress else { return }
             // 用画布自己记录的题号，避免切换瞬间把上一题的内容写进新题
-            onChanged(questionId, canvasView.drawing)
+            onChanged(questionId, canvasView.drawing.transformed(using: CGAffineTransform(translationX: -origin.x, y: -origin.y)))
+        }
+
+        @objc func fingerTapped(_ gesture: UITapGestureRecognizer) {
+            onFingerTap?(gesture.location(in: gesture.view))
         }
 
         func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {

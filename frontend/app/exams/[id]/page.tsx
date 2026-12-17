@@ -1,5 +1,6 @@
 "use client";
 
+import { useChatRecord } from "@/components/ChatWorkspace";
 import { MathText } from "@/components/Markdown";
 import {
   AlertTriangle,
@@ -15,7 +16,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   API_BASE,
@@ -77,6 +78,7 @@ export default function ExamPage() {
   const [timerDeadline, setTimerDeadline] = useState<number | null>(null);
   const [changingTimer, setChangingTimer] = useState(false);
   const [timerError, setTimerError] = useState<string | null>(null);
+  useChatRecord("attempt", attemptId);
   const timeUp = !timerPaused && remaining === 0;
 
   const answersRef = useRef<Record<string, unknown>>({});
@@ -350,17 +352,19 @@ export default function ExamPage() {
                 </span>
               </div>
 
-              {exam.source_pdf?.pdf_url ? null : currentQuestion.use_original_pdf && exam.source_pdf ? (
-                <OriginalPdfQuestion key={currentQuestion.id} question={currentQuestion} source={exam.source_pdf} />
-              ) : (
-                <ExamQuestionImages
-                  key={currentQuestion.id}
-                  materials={currentQuestion.material_images}
-                  original={currentQuestion.image_url}
-                />
+              {!exam.source_pdf?.pdf_url && (
+                <Fragment key={currentQuestion.id}>
+                  {currentQuestion.use_original_pdf && exam.source_pdf ? (
+                    <OriginalPdfQuestion question={currentQuestion} source={exam.source_pdf} />
+                  ) : (
+                    <ExamQuestionImages
+                      materials={currentQuestion.material_images}
+                      original={currentQuestion.image_url}
+                    />
+                  )}
+                  <QuestionContext question={currentQuestion} />
+                </Fragment>
               )}
-
-              {!exam.source_pdf?.pdf_url && <QuestionContext key={currentQuestion.id} question={currentQuestion} />}
               <div role="heading" aria-level={1} className="mt-5 whitespace-pre-wrap text-base font-medium leading-7 text-ink">
                 <MathText>{currentQuestion.stem}</MathText>
               </div>
@@ -548,7 +552,7 @@ export default function ExamPage() {
           </div>
 
           <div className="rounded-xl border border-dashed border-[#d8d0c4] p-3 text-[10px] leading-4 text-[#8a8475]">
-            主观题按评分细则踩点给分；交卷后报告会显示得分点、错题和举一反三。
+            主观题按评分细则踩点给分；交卷后报告会显示得分点和错题。
           </div>
         </aside>
       </main>

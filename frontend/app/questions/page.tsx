@@ -1,8 +1,9 @@
 "use client";
 
+import { SectionBackLink } from "@/components/SectionBackLink";
+
 import { Markdown, MathText } from "@/components/Markdown";
 import {
-  ArrowLeft,
   ChevronDown,
   Crop,
   Crosshair,
@@ -237,13 +238,7 @@ export default function QuestionBankPage() {
   return (
     <main className="min-h-screen bg-[#f7f4ee] text-ink">
       <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
-        <Link
-          href="/library"
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8a8475] hover:text-ink"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-          返回资料库
-        </Link>
+        <SectionBackLink origin="library" />
         <div className="mt-3 flex flex-wrap items-start justify-between gap-4">
           <div>
             <h1 className="flex items-center gap-2 font-serif text-2xl font-semibold">

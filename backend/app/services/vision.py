@@ -37,6 +37,10 @@ class VisionError(RuntimeError):
     """视觉模型调用失败。"""
 
 
+class VisionPayloadTooLarge(VisionError):
+    """The provider rejected the request body size."""
+
+
 @dataclass(frozen=True)
 class VisionEndpoint:
     model: str
@@ -193,6 +197,9 @@ async def vision_json(
                     image_labels,
                 )
             except Exception as exc:
+                error_text = str(exc).lower()
+                if getattr(exc, "status_code", None) == 413 or "request bodies must be at most" in error_text:
+                    raise VisionPayloadTooLarge("多模态请求超过服务商的大小限制。") from exc
                 logger.warning("vision call failed: %s", exc, exc_info=True)
                 if attempt >= VISION_RETRIES:
                     raise VisionError(f"视觉模型调用失败：{str(exc)[:200]}") from exc

@@ -153,7 +153,7 @@ export default function PaperPage() {
               className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8a8475] hover:text-ink"
             >
               <ArrowLeft className="h-3.5 w-3.5" />
-              返回对话
+              返回首页
             </Link>
             <h1 className="mt-3 flex items-center gap-2 font-serif text-2xl font-semibold">
               <ScanLine className="h-5 w-5 text-[#b08244]" />

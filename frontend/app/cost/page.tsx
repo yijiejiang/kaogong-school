@@ -1,7 +1,8 @@
 "use client";
 
+import { SectionBackLink } from "@/components/SectionBackLink";
+
 import {
-  ArrowLeft,
   BadgeDollarSign,
   Loader2,
   RefreshCw,
@@ -10,7 +11,6 @@ import {
   TrendingUp,
   Wallet,
 } from "lucide-react";
-import Link from "next/link";
 import type { ReactNode } from "react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
@@ -103,13 +103,7 @@ export default function CostPage() {
       <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <Link
-              href="/dashboard"
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8a8475] hover:text-ink"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              返回学情看板
-            </Link>
+            <SectionBackLink origin="dashboard" />
             <h1 className="mt-3 flex items-center gap-2 font-serif text-2xl font-semibold">
               <Wallet className="h-5 w-5 text-[#b08244]" />
               费用

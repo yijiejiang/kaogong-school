@@ -149,6 +149,38 @@ async def _read_job(job_id):
 
 
 @pytest.mark.asyncio
+async def test_chat_preference_is_on_by_default_and_changes_next_turn():
+    await init_db()
+    user, other = uuid.uuid4().hex, uuid.uuid4().hex
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async def chat(**kwargs):
+            response = await client.post("/api/chat/stream", json={
+                "user_id": user, "message": "分析近 30 天学情", **kwargs,
+            })
+            events = _events(response)
+            assert events[-1]["type"] == "done"
+            assert not any(event["type"] == "error" for event in events)
+            return events
+
+        assert (await client.get("/api/settings", params={"user_id": user})).json()["chat"] == {
+            "single_assistant": True,
+        }
+        first = await chat()
+        assert any(event.get("name") == "get_study_period" for event in first)
+        sid = first[-1]["session_id"]
+        for enabled, tool in ((False, "get_study_snapshot"), (True, "get_study_period")):
+            saved = await client.patch("/api/settings/chat", params={"user_id": user}, json={
+                "single_assistant": enabled,
+            })
+            assert saved.json() == {"single_assistant": enabled}
+            bundle = (await client.get("/api/settings", params={"user_id": user})).json()
+            assert bundle["chat"] == saved.json()
+            other_bundle = (await client.get("/api/settings", params={"user_id": other})).json()
+            assert other_bundle["chat"]["single_assistant"] is True
+            assert any(event.get("name") == tool for event in await chat(session_id=sid))
+
+
+@pytest.mark.asyncio
 async def test_assistant_exam_card_concurrent_idempotency(monkeypatch):
     await init_db()
     monkeypatch.setattr(get_settings(), "single_assistant", True)
@@ -177,3 +209,42 @@ async def test_assistant_exam_card_concurrent_idempotency(monkeypatch):
         assert len({cards[0]["exam_id"], *old_cards}) == 3
         async with SessionLocal() as db:
             assert await db.scalar(select(Exam.id).where(Exam.id == cards[0]["exam_id"]))
+
+
+@pytest.mark.asyncio
+async def test_harness_report_uses_aggregates_and_preserves_statistics_on_failure(monkeypatch):
+    from app.schemas.settings import LlmSettings
+    from app.services import study_jobs
+
+    await init_db()
+    monkeypatch.setattr(get_settings(), "mock_llm", False)
+    monkeypatch.setattr(get_settings(), "study_report_engine", "dsh")
+
+    async def load_settings(_db):
+        return LlmSettings(deepseek_api_key="test-credential")
+
+    sample = {
+        "current": {"attempts": 2, "attempt_evidence": [{"title": "private"}]},
+        "previous": {"attempts": 1, "mistake_evidence": [{"answer_id": "private"}]},
+    }
+
+    async def run_harness(snapshot, **_config):
+        assert snapshot == {"current": {"attempts": 2}, "previous": {"attempts": 1}}
+        return "先复习资料分析。"
+
+    monkeypatch.setattr(study_jobs, "load_llm_settings", load_settings)
+    monkeypatch.setattr(study_jobs, "run_harness_report", run_harness)
+    async with SessionLocal() as db:
+        result = {"snapshot": sample}
+        assert await study_jobs._report_step(db, {"engine": "dsh"}, result) == "pending"
+        assert result["interpretation"] == {"mode": "dsh", "text": "先复习资料分析。"}
+        assert result["snapshot"] == sample
+
+        async def timeout(*_args, **_kwargs):
+            raise TimeoutError
+
+        monkeypatch.setattr(study_jobs, "run_harness_report", timeout)
+        result = {"snapshot": sample}
+        assert await study_jobs._report_step(db, {"engine": "dsh"}, result) == "pending"
+        assert result["interpretation"]["mode"] == "statistics"
+        assert result["snapshot"] == sample

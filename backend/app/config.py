@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -25,9 +26,12 @@ class Settings(BaseSettings):
     public_base_url: str = ""
     default_user_id: str = "local-user"
     mock_llm: bool = False
-    single_assistant: bool = False
+    single_assistant: bool = True
     assistant_exam_writes: bool = False
     enable_scheduler: bool = True
+    study_report_engine: Literal["model", "dsh"] = "model"
+    study_report_dsh_model: str = "deepseek-flash"
+    study_report_dsh_python: str = ""
     # 默认关闭：知识与技能改由对话中明确要求时保存，入库不再自动抽取
     enable_knowledge_extraction: bool = False
 

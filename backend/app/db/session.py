@@ -110,6 +110,8 @@ PAPER_QUESTION_COLUMNS = {
 }
 
 PAPER_SET_COLUMNS = {
+    "answer_evidence_json": "TEXT NOT NULL DEFAULT ''",
+    "answer_issues_json": "TEXT NOT NULL DEFAULT ''",
     "answer_json": "TEXT NOT NULL DEFAULT ''",
     "exam_id": "VARCHAR(36) NOT NULL DEFAULT ''",
     "duration_minutes": "INTEGER NOT NULL DEFAULT 30",
@@ -131,6 +133,9 @@ NOTIFICATION_COLUMNS = {
 }
 
 MATERIAL_COLUMNS = {
+    "pdf_mode": "VARCHAR(16) NOT NULL DEFAULT 'auto'",
+    "ocr_engine": "VARCHAR(16) NOT NULL DEFAULT 'deepseek'",
+    "pdf_index_status": "VARCHAR(16) NOT NULL DEFAULT ''",
     "extract_questions": "BOOLEAN NOT NULL DEFAULT 1",
     "doc_kind": "VARCHAR(16) NOT NULL DEFAULT ''",
     "answer_file_path": "VARCHAR(512) NOT NULL DEFAULT ''",

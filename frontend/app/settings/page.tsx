@@ -30,6 +30,7 @@ import {
   fetchConnectInfo,
   fetchModels,
   fetchSettings,
+  saveChatSettings,
   saveSettings,
   testLlm,
 } from "@/lib/api";
@@ -527,6 +528,14 @@ function ModelUsageOverview({
 export default function SettingsPage() {
   const userId = useUserId();
   const [bundle, setBundle] = useState<SettingsBundle | null>(null);
+  const [assistantPreference, setAssistantPreference] = useState<{
+    userId: string;
+    enabled: boolean;
+  } | null>(null);
+  const [savingAssistant, setSavingAssistant] = useState(false);
+  const assistantEnabled = assistantPreference?.userId === userId
+    ? assistantPreference.enabled
+    : undefined;
   const [llm, setLlm] = useState<SettingsPayload["llm"]>({
     api_base: "",
     api_key: "",
@@ -639,12 +648,22 @@ export default function SettingsPage() {
   }, []);
 
   useEffect(() => {
+    let active = true;
     fetchSettings(userId)
-      .then(applyBundle)
-      .catch((error) =>
-        setLoadError(error instanceof Error ? error.message : "加载设置失败"),
-      )
-      .finally(() => setLoading(false));
+      .then((data) => {
+        if (!active) return;
+        applyBundle(data);
+        setAssistantPreference(data.chat
+          ? { userId, enabled: data.chat.single_assistant }
+          : null);
+      })
+      .catch((error) => {
+        if (active) setLoadError(error instanceof Error ? error.message : "加载设置失败");
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
   }, [applyBundle, userId]);
 
   useEffect(() => {
@@ -719,6 +738,26 @@ export default function SettingsPage() {
       });
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleAssistantToggle = async () => {
+    if (assistantEnabled === undefined || savingAssistant) return;
+    setSavingAssistant(true);
+    setNotice(null);
+    try {
+      const chat = await saveChatSettings({ single_assistant: !assistantEnabled }, userId);
+      setAssistantPreference((current) => current?.userId === userId
+        ? { userId, enabled: chat.single_assistant }
+        : current);
+      setNotice({ kind: "success", text: "对话模式已保存，下一条消息生效。" });
+    } catch (error) {
+      setNotice({
+        kind: "error",
+        text: error instanceof Error ? error.message : "保存对话模式失败",
+      });
+    } finally {
+      setSavingAssistant(false);
     }
   };
 
@@ -802,7 +841,7 @@ export default function SettingsPage() {
             className="flex items-center gap-2 text-sm font-medium text-ink"
           >
             <ArrowLeft className="h-4 w-4" />
-            返回对话
+            返回首页
           </Link>
           <div className="text-sm font-semibold">设置</div>
           <div className="w-20" />
@@ -865,6 +904,32 @@ export default function SettingsPage() {
           </nav>
 
           <div className="min-w-0 space-y-5">
+          {activeSection === "model" && (
+            <section className="flex items-center justify-between gap-4 rounded-2xl border border-line bg-paper p-5 sm:p-6">
+              <div>
+                <h2 id="assistant-mode-label" className="text-base font-semibold">单助手试点</h2>
+                <p id="assistant-mode-description" className="mt-1 text-xs text-muted">
+                  开启后，主助手直接处理学情、答卷和技能问题。关闭后，恢复由辅导员分派。切换会自动保存。
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={assistantEnabled === true}
+                aria-labelledby="assistant-mode-label"
+                aria-describedby="assistant-mode-description"
+                disabled={assistantEnabled === undefined || savingAssistant}
+                onClick={() => void handleAssistantToggle()}
+                className={cn(
+                  "inline-flex shrink-0 items-center gap-2 rounded-full border border-line px-3 py-2 text-xs font-medium transition disabled:opacity-50",
+                  assistantEnabled ? "bg-accent-soft text-accent" : "bg-white text-muted",
+                )}
+              >
+                <span className={cn("h-2 w-2 rounded-full", assistantEnabled ? "bg-accent" : "bg-line")} />
+                {savingAssistant ? "保存中" : assistantEnabled === undefined ? "不可用" : assistantEnabled ? "已开启" : "已关闭"}
+              </button>
+            </section>
+          )}
           <section
             className={cn(
               "rounded-2xl border border-line bg-paper p-5 sm:p-6",

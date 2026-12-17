@@ -17,8 +17,6 @@ from app.db.models import Chunk, ExtractScope, Material
 
 # 单个范围的目标字数。留足余量给提示词和输出。
 SCOPE_CHARS = 12000
-# 极端情况下的保护，避免一页数据异常撑爆
-MAX_SCOPES = 200
 # 少于这个字数的范围并入相邻段——OCR 常把一道题的条件拆成零碎小块，
 # 单独成段既抽不出题，又白白多一次调用
 MIN_SCOPE_CHARS = 400
@@ -88,11 +86,8 @@ def plan_scopes(chunks: list[Chunk]) -> list[ScopePlan]:
         current.append(chunk)
         current_chars += size
 
-        if len(plans) >= MAX_SCOPES:
-            break
-
     flush()
-    return _merge_small(plans, sizes)[:MAX_SCOPES]
+    return _merge_small(plans, sizes)
 
 
 def _merge_small(

@@ -175,7 +175,9 @@ def create_root_agent(
 - reindex_material(material_id)：重新解析/分块/向量化。
 
 规则：
-1. 先调用 list_materials，基于真实状态回答。
+1. 先调用 list_materials，按每份资料的 has_search_index 与 chunk_count 报告检索索引。
+   套卷识别状态单独参考 paper_set_detection_status。pdf_index_status 为空时，
+   仍按 has_search_index 判断是否已有检索索引。
 2. 如果有失败资料，说明失败原因；可以建议重新索引。
 3. 重新索引前先确认 material_id；不要编造 id。
 4. 只负责本轮专业回答。

@@ -36,6 +36,7 @@ type SidebarProps = {
   settings: SettingsBundle | null;
   open: boolean;
   onClose: () => void;
+  compact?: boolean;
 };
 
 export function Sidebar({
@@ -48,6 +49,7 @@ export function Sidebar({
   settings,
   open,
   onClose,
+  compact = false,
 }: SidebarProps) {
   const profile = settings?.profile;
   const [menuId, setMenuId] = useState<string | null>(null);
@@ -82,15 +84,19 @@ export function Sidebar({
     <>
       {open && (
         <div
-          className="fixed inset-0 z-30 bg-black/25 backdrop-blur-[1px] lg:hidden"
+          className={cn(
+            "inset-0 z-30 bg-black/25 backdrop-blur-[1px]",
+            compact ? "absolute" : "fixed lg:hidden",
+          )}
           onClick={onClose}
         />
       )}
 
       <aside
         className={cn(
-          "fixed inset-y-0 left-0 z-40 flex w-72 shrink-0 flex-col border-r border-line bg-[var(--sidebar)] transition-transform duration-200 lg:static lg:z-auto lg:translate-x-0",
-          open ? "translate-x-0" : "-translate-x-full",
+          "inset-y-0 left-0 z-40 flex w-72 shrink-0 flex-col border-r border-line bg-[var(--sidebar)] transition-transform duration-200",
+          compact ? "absolute max-w-[88%]" : "fixed lg:visible lg:static lg:z-auto lg:translate-x-0",
+          open ? "translate-x-0" : "invisible -translate-x-full",
         )}
       >
         <div className="flex items-start justify-between px-4 pb-3 pt-5">
@@ -110,7 +116,10 @@ export function Sidebar({
           <button
             type="button"
             onClick={onClose}
-            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#8a8475] hover:bg-[#e7e1d6] lg:hidden"
+            className={cn(
+              "flex h-8 w-8 items-center justify-center rounded-lg text-[#8a8475] hover:bg-[#e7e1d6]",
+              !compact && "lg:hidden",
+            )}
             aria-label="关闭会话列表"
           >
             <X className="h-4 w-4" />
@@ -128,7 +137,7 @@ export function Sidebar({
           </button>
         </div>
 
-        <nav className="mt-5 space-y-1 px-3">
+        <nav className={cn("mt-5 space-y-1 px-3", compact && "hidden")}>
           <NavItem icon={<MessageSquare className="h-4 w-4" />} label="对话" active />
           <Link
             href="/exams"
@@ -248,7 +257,7 @@ export function Sidebar({
           )}
         </div>
 
-        <div className="border-t border-[#ddd6c8] p-3">
+        <div className={cn("border-t border-[#ddd6c8] p-3", compact && "hidden")}>
           <Link
             href="/settings"
             className="flex items-center gap-3 rounded-xl px-2 py-2 transition hover:bg-[#e7e1d6]"

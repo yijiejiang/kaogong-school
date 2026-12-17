@@ -60,6 +60,9 @@ class Material(Base):
     toc_json: Mapped[str] = mapped_column(Text, default="")
     page_offset: Mapped[int] = mapped_column(Integer, default=0)
     pdf_page_count: Mapped[int] = mapped_column(Integer, default=0)
+    pdf_mode: Mapped[str] = mapped_column(String(16), default="auto")
+    ocr_engine: Mapped[str] = mapped_column(String(16), default="deepseek")
+    pdf_index_status: Mapped[str] = mapped_column(String(16), default="")
     detection_status: Mapped[str] = mapped_column(String(16), default="")
     detection_error: Mapped[str] = mapped_column(Text, default="")
     embedding_model: Mapped[str] = mapped_column(String(128), default="")
@@ -69,6 +72,22 @@ class Material(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
+
+
+class MaterialPdfPage(Base):
+    __tablename__ = "material_pdf_pages"
+
+    material_id: Mapped[str] = mapped_column(
+        ForeignKey("materials.id", ondelete="CASCADE"), primary_key=True
+    )
+    page: Mapped[int] = mapped_column(Integer, primary_key=True)
+    version: Mapped[str] = mapped_column(String(32), default="")
+    status: Mapped[str] = mapped_column(String(16), default="")
+    method: Mapped[str] = mapped_column(String(16), default="")
+    native_text: Mapped[str] = mapped_column(Text, default="")
+    recognized_text: Mapped[str] = mapped_column(Text, default="")
+    index_text: Mapped[str] = mapped_column(Text, default="")
+    warning: Mapped[str] = mapped_column(Text, default="")
 
 
 class PaperSet(Base):
@@ -94,6 +113,8 @@ class PaperSet(Base):
     question_count: Mapped[int] = mapped_column(Integer, default=0)
     answer_count: Mapped[int] = mapped_column(Integer, default=0)
     answer_json: Mapped[str] = mapped_column(Text, default="")
+    answer_evidence_json: Mapped[str] = mapped_column(Text, default="")
+    answer_issues_json: Mapped[str] = mapped_column(Text, default="")
     # detected|extracting|ready|partial|failed
     status: Mapped[str] = mapped_column(String(16), default="detected", index=True)
     exam_id: Mapped[str] = mapped_column(String(36), default="")

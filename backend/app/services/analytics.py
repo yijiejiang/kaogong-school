@@ -459,7 +459,9 @@ async def build_study_period(
         )
         .order_by(Attempt.submitted_at.desc(), Attempt.id, Answer.id)
     )).all()
-    approved_skills = set(await db.scalars(select(Skill.id).where(Skill.status == "approved")))
+    approved_skills = set((await db.execute(
+        select(Skill.id, Skill.subject, Skill.module).where(Skill.status == "approved")
+    )).all())
     periods = []
     for first, last in ((start, end), (previous_start, start - timedelta(days=1))):
         totals = PeriodTotals()
@@ -492,7 +494,7 @@ async def build_study_period(
                 review = feedback.get("review") or {}
                 if question.source == PAPER_ORIGINAL_SOURCE and review.get("transcript_verified"):
                     for skill in review.get("skills", []):
-                        if skill.get("id") in approved_skills and skill.get("evidence"):
+                        if (skill.get("id"), question.subject, question.module) in approved_skills and skill.get("evidence"):
                             groups["skill"] = skill["id"]
                             break
             for dimension, label in groups.items():

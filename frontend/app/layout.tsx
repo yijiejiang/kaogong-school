@@ -1,5 +1,7 @@
 import type { Metadata, Viewport } from "next";
 
+import ChatWorkspace from "@/components/ChatWorkspace";
+
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -38,7 +40,9 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="zh-CN">
-      <body>{children}</body>
+      <body>
+        <ChatWorkspace>{children}</ChatWorkspace>
+      </body>
     </html>
   );
 }

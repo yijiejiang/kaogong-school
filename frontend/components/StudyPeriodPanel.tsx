@@ -1,5 +1,6 @@
 "use client";
 
+import { Markdown } from "@/components/Markdown";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import {
@@ -135,7 +136,14 @@ export function StudyPeriodPanel() {
               </details>
             )}
           </div>}
-          {report.interpretation && <p className="whitespace-pre-wrap">{report.interpretation.text}</p>}
+          {report.interpretation && (
+            report.interpretation.mode === "dsh" ? (
+              <div className="mt-2">
+                <p className="text-xs text-muted">由 DeepSeek Harness 解读</p>
+                <Markdown>{report.interpretation.text}</Markdown>
+              </div>
+            ) : <p className="whitespace-pre-wrap">{report.interpretation.text}</p>
+          )}
           {report.error && <p>{report.error}</p>}
           {(report.status === "failed" || report.interpretation?.mode === "statistics") &&
             <button className="mt-2 underline" disabled={busy} onClick={() => void submit(report)}>重试{report.snapshot ? "解读" : "报告"}</button>}

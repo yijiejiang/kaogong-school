@@ -3,12 +3,14 @@ import os
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db.models import AppSetting
 from app.schemas.settings import (
     ROLE_KEYS,
+    ChatSettings,
     LlmSettings,
     LlmSettingsPublic,
     ProfileSettings,
@@ -134,6 +136,20 @@ async def load_profile_settings(
     if not data and user_id == "local-user":
         data = await _read_json(db, PROFILE_KEY)
     return ProfileSettings(**data) if data else ProfileSettings()
+
+
+async def load_chat_settings(db: AsyncSession, user_id: str) -> ChatSettings:
+    data = await _read_json(db, f"chat:{user_id}")
+    return ChatSettings(single_assistant=data.get("single_assistant", get_settings().single_assistant))
+
+
+async def save_chat_settings(db: AsyncSession, user_id: str, settings: ChatSettings) -> None:
+    key = f"chat:{user_id}"
+    try:
+        await _write_json(db, key, settings.model_dump())
+    except IntegrityError:
+        await db.rollback()
+        await _write_json(db, key, settings.model_dump())
 
 
 async def save_llm_settings(db: AsyncSession, llm: LlmSettings) -> LlmSettings:

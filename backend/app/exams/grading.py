@@ -29,7 +29,7 @@ from app.services.question_assets import PAPER_ORIGINAL_SOURCE, material_images
 from app.services.question_context import context_payload, load_question_contexts
 from app.services.question_validation import answer_choices, objective_answer
 from app.services.settings_service import load_llm_settings
-from app.services.skill_matching import load_skill_index, match_skills
+from app.services.skill_matching import load_skill_index, match_question_skills
 
 logger = logging.getLogger(__name__)
 
@@ -493,28 +493,7 @@ async def grade_attempt(
             wrong_count += 1
         # 无法评分的题既不算对也不算错，不进错题本、不污染掌握度
 
-        matched_skills = [] if original_only else match_skills(
-            f"{question.stem}\n{question.explanation}",
-            question.knowledge_point_id,
-            skill_index,
-        )
-        if question.skill_id and not original_only:
-            forced = next(
-                (
-                    item
-                    for item in skill_index.get(
-                        question.knowledge_point_id, []
-                    )
-                    if item["id"] == question.skill_id
-                ),
-                None,
-            )
-            if forced is not None:
-                matched_skills = [forced] + [
-                    item
-                    for item in matched_skills
-                    if item["id"] != forced["id"]
-                ]
+        matched_skills = [] if original_only else match_question_skills(question, skill_index)
         primary_skill = matched_skills[0] if matched_skills else None
 
         feedback = {

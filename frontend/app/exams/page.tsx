@@ -222,7 +222,7 @@ export default function ExamsPage() {
             className="flex items-center gap-2 text-sm font-medium text-ink"
           >
             <ArrowLeft className="h-4 w-4" />
-            返回对话
+            返回首页
           </Link>
           <div className="text-sm font-semibold">考试中心</div>
           <Link href="/settings" className="text-xs text-muted">

@@ -130,18 +130,21 @@ async def start(
 async def attempts(
     db: Annotated[AsyncSession, Depends(get_db)],
     user_id: str = "local-user",
+    exam_id: str | None = None,
 ) -> list[AttemptSummary]:
     return [
-        AttemptSummary(**item) for item in await list_attempts(db, user_id)
+        AttemptSummary(**item) for item in await list_attempts(db, user_id, exam_id=exam_id)
     ]
 
 
 @router.get("/attempts/{attempt_id}", response_model=AttemptState)
 async def attempt_state(
-    attempt_id: str, db: Annotated[AsyncSession, Depends(get_db)]
+    attempt_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user_id: str | None = None,
 ) -> AttemptState:
     try:
-        data = await get_attempt_state(db, attempt_id)
+        data = await get_attempt_state(db, attempt_id, user_id=user_id)
     except ExamError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return AttemptState(**data)

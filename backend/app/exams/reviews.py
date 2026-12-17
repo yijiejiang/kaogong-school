@@ -27,7 +27,12 @@ from app.services.paper_images import crop_question
 from app.services.paper_set_pdf import original_pdf_path
 from app.services.question_assets import PAPER_ORIGINAL_SOURCE
 from app.services.settings_service import load_llm_settings
-from app.services.skill_matching import load_skill_index, match_teaching_skills
+from app.services.skill_matching import (
+    load_skill_index,
+    match_question_skills,
+    match_teaching_skills,
+    skill_belongs_to_question,
+)
 from app.services.study_jobs import PAPER_REVIEW, _checkpoint, enqueue_job, job_result, retry_job
 from app.services.vision import VisionError, VisionNotConfigured, vision_json
 from app.services.vision_questions import _normalize_bbox
@@ -100,16 +105,44 @@ def _paper_status(review: dict, job: Job | None) -> dict:
     return review
 
 
+def _scoped_feedback(question: Question, feedback: dict, review: dict, index: dict, by_id: dict) -> tuple[dict, bool]:
+    def valid(skills: list[dict]) -> list[dict]:
+        return [
+            skill for skill in skills
+            if isinstance(skill, dict) and skill.get("id") in by_id
+            and skill_belongs_to_question(by_id[skill["id"]], question)
+        ]
+
+    if question.source == PAPER_ORIGINAL_SOURCE:
+        if "skills" in review:
+            review = {**review, "skills": valid(review["skills"])}
+        feedback["skills"] = review.get("skills", [])
+        feedback.pop("skill_usage", None)
+        return review, False
+
+    saved = feedback.get("skills") or []
+    if len(valid(saved)) == len(saved):
+        return review, False
+    feedback["skills"] = match_question_skills(question, index)
+    feedback.pop("skill_usage", None)
+    if review["status"] == "ready":
+        review = {"status": "needs_review", "message": "上次解析引用了不适用的技能，请重试解析。"}
+    return review, True
+
+
 async def attach_reviews(db: AsyncSession, attempt: Attempt, report: dict) -> None:
     answers = {
-        answer.question_id: (answer, source)
-        for answer, source in await db.execute(
-            select(Answer, Question.source).join(Question, Answer.question_id == Question.id)
+        answer.question_id: (answer, question)
+        for answer, question in await db.execute(
+            select(Answer, Question).join(Question, Answer.question_id == Question.id)
             .where(Answer.attempt_id == attempt.id)
         )
     }
+    index = await load_skill_index(db)
+    by_id = {skill["id"]: skill for group in index.values() for skill in group}
+    allowed_skill_changes = set()
     jobs = await _paper_jobs(
-        db, attempt.user_id, [answer.id for answer, source in answers.values() if source == PAPER_ORIGINAL_SOURCE],
+        db, attempt.user_id, [answer.id for answer, question in answers.values() if question.source == PAPER_ORIGINAL_SOURCE],
     )
     count = 0
     for feedback in report.get("questions", []):
@@ -118,15 +151,22 @@ async def attach_reviews(db: AsyncSession, attempt: Attempt, report: dict) -> No
         record = answers.get(feedback["question_id"])
         if record is None:
             continue
-        answer, source = record
-        review = _status(answer.id, answer.feedback_json)
-        if source == PAPER_ORIGINAL_SOURCE:
-            feedback["use_original_pdf"] = True
-            feedback["skills"] = review.get("skills", [])
+        answer, question = record
+        review = _paper_status(_status(answer.id, answer.feedback_json), jobs.get(answer.id))
+        stored = {**feedback, **json.loads(answer.feedback_json or "{}")}
+        review, changed = _scoped_feedback(question, stored, review, index, by_id)
+        if changed or feedback.get("skills") != stored.get("skills") or question.source == PAPER_ORIGINAL_SOURCE:
             feedback.pop("skill_usage", None)
+        feedback["skills"] = stored.get("skills", [])
+        allowed_skill_changes.update(skill["id"] for skill in feedback.get("skills", []))
+        if question.source == PAPER_ORIGINAL_SOURCE:
+            feedback["use_original_pdf"] = True
         if _is_reviewable(feedback):
             count += 1
-            feedback["review"] = _paper_status(review, jobs.get(answer.id))
+            feedback["review"] = review
+    report["skill_changes"] = [
+        change for change in report.get("skill_changes", []) if change["skill_id"] in allowed_skill_changes
+    ]
     report["error_book_added"] = count
 
 
@@ -140,7 +180,7 @@ async def list_mistakes(db: AsyncSession, user_id: str) -> list[dict]:
             Attempt.submitted_at,
             Exam.id,
             Exam.title,
-            Question.source,
+            Question,
         )
         .join(Attempt, Answer.attempt_id == Attempt.id)
         .join(Exam, Attempt.exam_id == Exam.id)
@@ -149,9 +189,11 @@ async def list_mistakes(db: AsyncSession, user_id: str) -> list[dict]:
         .order_by(Attempt.submitted_at.desc(), Attempt.id, Answer.question_id)
     )
     records = rows.all()
-    jobs = await _paper_jobs(db, user_id, [row[0] for row in records if row[-1] == PAPER_ORIGINAL_SOURCE])
+    index = await load_skill_index(db)
+    by_id = {skill["id"]: skill for group in index.values() for skill in group}
+    jobs = await _paper_jobs(db, user_id, [row[0] for row in records if row[-1].source == PAPER_ORIGINAL_SOURCE])
     mistakes: dict[str, dict] = {}
-    for answer_id, raw, question_id, attempt_id, when, exam_id, title, source in records:
+    for answer_id, raw, question_id, attempt_id, when, exam_id, title, question in records:
         feedback = json.loads(raw or "{}")
         if not _is_reviewable(feedback):
             continue
@@ -159,7 +201,8 @@ async def list_mistakes(db: AsyncSession, user_id: str) -> list[dict]:
             item["times_wrong"] += 1
             continue
         review = _paper_status(_status(answer_id, raw), jobs.get(answer_id))
-        skills = review.get("skills", []) if source == PAPER_ORIGINAL_SOURCE else feedback.get("skills", [])
+        review, _ = _scoped_feedback(question, feedback, review, index, by_id)
+        skills = feedback.get("skills", [])
         mistakes[question_id] = {
             "question_id": question_id,
             "attempt_id": attempt_id,
@@ -182,7 +225,7 @@ async def question_review(
     db: AsyncSession, attempt_id: str, question_id: str, user_id: str, *, start: bool = False, reread: bool = False
 ) -> dict:
     record = (await db.execute(
-        select(Answer, Question.source)
+        select(Answer, Question)
         .join(Attempt, Answer.attempt_id == Attempt.id)
         .join(Question, Answer.question_id == Question.id)
         .where(
@@ -195,11 +238,14 @@ async def question_review(
     )).one_or_none()
     if record is None:
         raise ReviewError("没有找到可解析的错题。")
-    answer, source = record
-    if not _is_reviewable(json.loads(answer.feedback_json or "{}")):
+    answer, question = record
+    feedback = json.loads(answer.feedback_json or "{}")
+    if not _is_reviewable(feedback):
         raise ReviewError("没有找到可解析的错题。")
     current = _status(answer.id, answer.feedback_json)
-    if source == PAPER_ORIGINAL_SOURCE:
+    index = await load_skill_index(db)
+    by_id = {skill["id"]: skill for group in index.values() for skill in group}
+    if question.source == PAPER_ORIGINAL_SOURCE:
         payload = {"answer_id": answer.id, "user_id": user_id}
         if start and (reread or current["status"] != "ready" or not current.get("transcript_verified")):
             job = await enqueue_job(db, PAPER_REVIEW, payload)
@@ -213,9 +259,15 @@ async def question_review(
             # A worker may have committed after the initial answer read.
             await db.refresh(answer, ["feedback_json"])
             current = _status(answer.id, answer.feedback_json)
-        return _paper_status(current, job)
+        review, _ = _scoped_feedback(question, feedback, _paper_status(current, job), index, by_id)
+        return review
 
+    current, changed = _scoped_feedback(question, feedback, current, index, by_id)
     if start and current["status"] in {"idle", "failed", "needs_review"}:
+        if changed:
+            feedback["review"] = current
+            answer.feedback_json = json.dumps(feedback, ensure_ascii=False)
+            await db.commit()
         _jobs[answer.id] = asyncio.create_task(_run_review(answer.id))
         return {"status": "running"}
     return current
@@ -308,6 +360,7 @@ async def _generate_review(
             return existing
         llm = await load_llm_settings(db)
         if question.source != PAPER_ORIGINAL_SOURCE:
+            skills = match_question_skills(question, await load_skill_index(db))
             await db.close()
             response = feedback.get("user_answer")
             student_answer = (
@@ -315,7 +368,7 @@ async def _generate_review(
             )
             result = await generate_teaching(
                 question,
-                feedback.get("skills") or [],
+                skills,
                 student_answer,
                 llm,
                 context_text=feedback.get("context_text") or "",
@@ -347,7 +400,7 @@ async def _generate_review(
         index = await load_skill_index(db)
         candidates = [
             skill for group in index.values() for skill in group
-            if skill["subject"] == question.subject and skill["module"] == question.module
+            if skill_belongs_to_question(skill, question)
             and skill["status"] == "approved"
         ]
         candidates.sort(key=lambda skill: (skill["name"], skill["id"]))

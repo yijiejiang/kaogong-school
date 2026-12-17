@@ -103,7 +103,9 @@ final class AppStore: ObservableObject {
         requestedTab = 0
     }
 
-    func send(_ text: String, attemptId: String?, continueWith: String? = nil) {
+    func send(
+        _ text: String, attemptId: String?, continueWith: String? = nil, useHarness: Bool = false
+    ) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isStreaming else { return }
         if let attemptId, !attemptId.isEmpty {
@@ -114,7 +116,7 @@ final class AppStore: ObservableObject {
         traceMessageId = nil
         messages.append(ChatMessage(role: .user, author: "user", content: trimmed))
         isStreaming = true
-        activeAuthor = "counselor"
+        activeAuthor = useHarness ? "deepseek_harness" : "counselor"
 
         streamTask = Task {
             do {
@@ -122,7 +124,8 @@ final class AppStore: ObservableObject {
                     message: trimmed,
                     sessionId: activeSessionId,
                     attemptId: attemptId ?? activeAttemptId,
-                    continueWith: continueWith
+                    continueWith: continueWith,
+                    useHarness: useHarness
                 )
                 for try await event in stream {
                     handle(event)
@@ -302,6 +305,7 @@ final class AppStore: ObservableObject {
 
     static func agentName(_ key: String) -> String {
         switch key {
+        case "deepseek_harness": return "DeepSeek Harness"
         case "supervisor": return "学习督导"
         case "examiner": return "出卷老师"
         case "grader": return "改卷老师"

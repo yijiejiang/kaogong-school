@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import re
@@ -8,6 +9,8 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from google.adk.agents.run_config import RunConfig, StreamingMode
+from google.adk.events import Event
+from google.adk.sessions.base_session_service import GetSessionConfig
 from google.genai import types
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -19,13 +22,17 @@ from app.db.models import ChatSessionFlag
 from app.db.session import SessionLocal
 from app.schemas.settings import ROLE_KEYS, LlmSettings
 from app.services.adk_runtime import RootFirstRunner, get_session_service
+from app.services.deepseek_harness_runner import HarnessReportError, run_harness_chat
+from app.services.deepseek_tools import resolve_config as resolve_deepseek
+from app.services.harness_context import build_harness_context
 from app.services.llm import resolve_role_model, role_model_config
-from app.services.settings_service import llm_configured, load_llm_settings
+from app.services.settings_service import llm_configured, load_chat_settings, load_llm_settings
 from app.services.usage import record_usage
 
 logger = logging.getLogger(__name__)
 
 APP_NAME = "kaogong"
+HARNESS_AUTHOR = "deepseek_harness"
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
 SSE_HEADERS = {
@@ -43,7 +50,10 @@ class ChatRequest(BaseModel):
     attempt_id: str | None = None
     # 续接上一位老师：跳过辅导员分诊，直接由这位老师回答
     continue_with: str | None = None
-    assistant_mode: Literal["legacy", "default"] = "default"
+    assistant_mode: Literal["legacy", "default", "dsh"] = "default"
+    page: Literal["", "library", "exams", "dashboard", "settings"] = ""
+    material_id: str = Field(default="", max_length=64)
+    exam_id: str = Field(default="", max_length=64)
     request_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
@@ -410,6 +420,80 @@ async def _stream_events(
         yield _sse({"type": "done", "usage": usage, "session_id": session_id})
 
 
+async def _stream_harness(
+    req: ChatRequest, llm: LlmSettings, user_id: str, session_id: str,
+) -> AsyncGenerator[str, None]:
+    yield _sse({"type": "session", "session_id": session_id})
+    endpoint = resolve_deepseek(llm)
+    service = get_session_service()
+    session_args = {"app_name": APP_NAME, "user_id": user_id, "session_id": session_id}
+    invocation_id = uuid.uuid4().hex
+    task = None
+    try:
+        session = await service.get_session(
+            **session_args, config=GetSessionConfig(num_recent_events=32),
+        )
+        if session is None:
+            raise HarnessReportError("会话已不存在，请新建对话后重试。")
+        history = []
+        for event in session.events:
+            if event.partial or not (content := _event_text(event).strip()):
+                continue
+            role = "user" if event.author == "user" else "assistant"
+            history.append({"role": role, "content": content[:3000]})
+        await service.append_event(session, Event(
+            invocation_id=invocation_id, author="user",
+            content=types.Content(role="user", parts=[types.Part.from_text(text=req.message)]),
+        ))
+        if not endpoint.ready:
+            raise HarnessReportError("请先在设置的模型接入中配置 DeepSeek API Key。")
+        settings = get_settings()
+        async def answer_with_context() -> str:
+            previous = next((item["content"] for item in reversed(history) if item["role"] == "user"), "")
+            async with SessionLocal() as db:
+                context = await build_harness_context(
+                    db, user_id=user_id, message=req.message, previous_user_message=previous,
+                    page=req.page, material_id=req.material_id, exam_id=req.exam_id,
+                    attempt_id=req.attempt_id or (
+                        session.state.get("active_attempt_id", "") if not req.page else ""
+                    ),
+                )
+            return await run_harness_chat(
+                req.message, history[-8:], context=context, python=settings.study_report_dsh_python,
+                model=settings.study_report_dsh_model,
+                api_key=endpoint.api_key, api_base=endpoint.api_base,
+            )
+
+        task = asyncio.create_task(answer_with_context())
+        while not task.done():
+            done, _ = await asyncio.wait({task}, timeout=10)
+            if not done:
+                yield ": keep-alive\n\n"
+        answer = await task
+        session = await service.get_session(
+            **session_args, config=GetSessionConfig(num_recent_events=1),
+        )
+        if session is None:
+            raise HarnessReportError("会话已不存在，请新建对话后重试。")
+        await service.append_event(session, Event(
+            invocation_id=invocation_id, author=HARNESS_AUTHOR,
+            content=types.Content(role="model", parts=[types.Part.from_text(text=answer)]),
+        ))
+        yield _sse({"type": "message", "author": HARNESS_AUTHOR, "text": answer})
+    except TimeoutError:
+        yield _sse({"type": "error", "message": "DeepSeek Harness 回复超时，可重新 @ 它试一次。"})
+    except HarnessReportError as exc:
+        yield _sse({"type": "error", "message": str(exc)})
+    except Exception:
+        logger.exception("DeepSeek Harness chat unavailable")
+        yield _sse({"type": "error", "message": "DeepSeek Harness 暂不可用，请检查 SDK 和模型接入配置。"})
+    finally:
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    yield _sse({"type": "done", "usage": {}, "session_id": session_id})
+
+
 @router.post("/stream")
 async def chat_stream(req: ChatRequest) -> StreamingResponse:
     cfg = get_settings()
@@ -417,8 +501,9 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
 
     async with SessionLocal() as db:
         llm = await load_llm_settings(db)
+        chat = await load_chat_settings(db, user_id)
 
-    if not llm_configured(llm):
+    if req.assistant_mode != "dsh" and not llm_configured(llm):
         async def not_configured() -> AsyncGenerator[str, None]:
             yield _sse(
                 {
@@ -442,7 +527,13 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
         await _ensure_session(
             session_service, user_id, session_id, req.message, req.attempt_id or ""
         )
-        if cfg.single_assistant and not req.continue_with and req.assistant_mode != "legacy":
+        if req.assistant_mode == "dsh":
+            return StreamingResponse(
+                _stream_harness(req, llm, user_id, session_id),
+                media_type="text/event-stream",
+                headers=SSE_HEADERS,
+            )
+        if chat.single_assistant and not req.continue_with and req.assistant_mode != "legacy":
             root_agent = create_study_assistant(
                 llm, attempt_id=req.attempt_id or "", session_id=session_id,
                 write_key=(req.request_id or uuid.uuid4().hex) if cfg.assistant_exam_writes else "",

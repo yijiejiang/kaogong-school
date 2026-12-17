@@ -17,6 +17,8 @@ from app.config import get_settings
 from app.db.models import Answer, Attempt, Job, utcnow
 from app.db.session import SessionLocal
 from app.services.analytics import build_study_period
+from app.services.deepseek_harness_runner import HarnessReportError, run_harness_report
+from app.services.deepseek_tools import resolve_config as resolve_deepseek
 from app.services.llm import normalize_model, role_model_config
 from app.services.settings_service import load_llm_settings
 
@@ -82,12 +84,14 @@ async def enqueue_report(db: AsyncSession, user_id: str, first: date, last: date
     for row in rows:
         digest.update(repr(tuple(row)).encode())
     revision = digest.hexdigest()
-    if latest and json.loads(latest.payload_json).get("revision") == revision:
+    engine = get_settings().study_report_engine
+    latest_payload = json.loads(latest.payload_json) if latest else {}
+    if latest and latest_payload.get("revision") == revision and latest_payload.get("engine", "model") == engine:
         await db.commit()
         return latest
     job = Job(
         id=uuid.uuid4().hex, type=REPORT, status="pending",
-        payload_json=_json({**period, "revision": revision}),
+        payload_json=_json({**period, "revision": revision, "engine": engine}),
     )
     db.add(job)
     scope.result_json = _json({"latest": job.id})
@@ -153,15 +157,34 @@ async def _claim() -> tuple[str, str] | None:
         return (candidate, token) if changed.rowcount == 1 else None
 
 
-async def interpret_snapshot(snapshot: dict) -> dict:
-    async with SessionLocal() as db:
-        endpoint = role_model_config(await load_llm_settings(db), "supervisor")
-    if get_settings().mock_llm or not endpoint.model:
+async def interpret_snapshot(snapshot: dict, *, engine: str | None = None) -> dict:
+    settings = get_settings()
+    if settings.mock_llm:
         return {"mode": "statistics", "text": "当前可查看统计版报告，可单独重试解读。"}
+    async with SessionLocal() as db:
+        llm = await load_llm_settings(db)
     sample = {
         name: {k: v for k, v in snapshot[name].items() if not k.endswith("_evidence")}
         for name in ("current", "previous")
     }
+    if (engine or settings.study_report_engine) == "dsh":
+        endpoint = resolve_deepseek(llm)
+        if not endpoint.ready:
+            return {"mode": "statistics", "text": "请在模型接入中配置 DeepSeek API Key，再重试解读。"}
+        try:
+            text = await run_harness_report(
+                sample, python=settings.study_report_dsh_python,
+                model=settings.study_report_dsh_model, api_key=endpoint.api_key,
+                api_base=endpoint.api_base,
+            )
+            return {"mode": "dsh", "text": text}
+        except (HarnessReportError, OSError, TimeoutError):
+            logger.exception("DeepSeek Harness report unavailable")
+            return {"mode": "statistics", "text": "DeepSeek Harness 解读暂不可用，可重试解读。"}
+
+    endpoint = role_model_config(llm, "supervisor")
+    if not endpoint.model:
+        return {"mode": "statistics", "text": "当前可查看统计版报告，可单独重试解读。"}
     try:
         async with asyncio.timeout(60):
             response = await litellm.acompletion(
@@ -188,7 +211,9 @@ async def _report_step(db: AsyncSession, payload: dict, result: dict) -> str:
         )
     elif "interpretation" not in result:
         await db.rollback()
-        result["interpretation"] = await interpret_snapshot(result["snapshot"])
+        result["interpretation"] = await interpret_snapshot(
+            result["snapshot"], engine=payload.get("engine"),
+        )
     else:
         result["published"] = True
         return "completed"

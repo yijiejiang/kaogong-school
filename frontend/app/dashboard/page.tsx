@@ -226,7 +226,7 @@ export default function DashboardPage() {
             className="flex items-center gap-2 text-sm font-medium text-ink"
           >
             <ArrowLeft className="h-4 w-4" />
-            返回对话
+            返回首页
           </Link>
           <div className="text-sm font-semibold">学情看板</div>
           <div className="flex items-center gap-3 text-xs text-muted">
@@ -447,7 +447,7 @@ function UsageCard({ usage }: { usage: UsageSummary | null }) {
           </p>
         </div>
         <Link
-          href="/cost"
+          href="/cost?from=dashboard"
           className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-2.5 py-1 text-[10px] font-medium text-ink transition hover:border-[#cfc4b5]"
         >
           查看费用

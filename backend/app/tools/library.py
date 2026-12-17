@@ -22,6 +22,7 @@ from app.rag.index import (
     search_knowledge as search_index,
 )
 from app.rag.parsers import ParseError, UnsafeUrl, is_public_url
+from app.schemas.materials import ReindexRequest
 from app.services.deepseek_tools import (
     DeepSeekError,
     fetch_page,
@@ -51,6 +52,10 @@ def _material_brief(material: Material) -> dict:
         "subject": material.subject,
         "module": material.module,
         "chunk_count": material.chunk_count,
+        "has_search_index": material.chunk_count > 0,
+        "pdf_index_status": material.pdf_index_status,
+        "doc_kind": material.doc_kind,
+        "paper_set_detection_status": material.detection_status,
         "error": material.error,
         "source_url": material.source_url,
     }
@@ -692,7 +697,7 @@ async def reindex_material(material_id: str, tool_context: ToolContext) -> dict:
     """
     async with SessionLocal() as db:
         try:
-            material = await reindex_service(db, material_id)
+            material = await reindex_service(db, material_id, ReindexRequest(index_paper=True))
         except ParseError as exc:
             return {"status": "error", "message": str(exc)}
         brief = _material_brief(material)

@@ -115,6 +115,7 @@ struct ChatView: View {
     @StateObject private var speech = SpeechReader()
     @StateObject private var voice = VoiceRecorder()
     @State private var input = ""
+    @State private var useHarness = false
     @State private var showSessions = false
     @State private var showImporter = false
     @State private var uploading = false
@@ -149,6 +150,7 @@ struct ChatView: View {
                 messages
                 inputBar
             }
+            .onChange(of: store.activeSessionId) { _, _ in useHarness = false }
             .background(Theme.background.ignoresSafeArea())
             .navigationTitle("考公私塾")
             .navigationBarTitleDisplayMode(.inline)
@@ -264,7 +266,9 @@ struct ChatView: View {
             guard message.role == .assistant, !message.content.isEmpty else { continue }
             if message.streaming { return nil }
             let author = message.author
-            if author == "counselor" || author.isEmpty { return nil }
+            if author == "counselor" || author == "deepseek_harness" || author.isEmpty {
+                return nil
+            }
             return author
         }
         return nil
@@ -361,6 +365,23 @@ struct ChatView: View {
 
     private var inputBar: some View {
         VStack(spacing: 6) {
+            Button {
+                useHarness.toggle()
+            } label: {
+                Text(useHarness ? "已选 @DeepSeek Harness" : "@DeepSeek Harness")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 32)
+                    .foregroundStyle(useHarness ? Theme.onAccent : Theme.muted)
+                    .background(useHarness ? Theme.accent : Theme.background, in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(store.isStreaming)
+            .accessibilityAddTraits(useHarness ? .isSelected : [])
+            .accessibilityHint("将下一条消息和相关业务数据交给 DeepSeek Harness")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal)
+
             if voice.isRecording {
                 HStack(spacing: 6) {
                     Circle()
@@ -410,7 +431,10 @@ struct ChatView: View {
                 }
                 .disabled(voice.isTranscribing)
 
-                TextField("问辅导员，或者说出你想做的事…", text: $input, axis: .vertical)
+                TextField(
+                    useHarness ? "交给 DeepSeek Harness 的问题…" : "问辅导员，或者说出你想做的事…",
+                    text: $input, axis: .vertical
+                )
                     .lineLimit(1...4)
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
@@ -434,7 +458,8 @@ struct ChatView: View {
                     Button {
                         let text = input
                         input = ""
-                        store.send(text)
+                        store.send(text, attemptId: nil, useHarness: useHarness)
+                        useHarness = false
                     } label: {
                         Image(systemName: "arrow.up")
                             .frame(width: 40, height: 40)

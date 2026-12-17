@@ -1,6 +1,29 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
+
+PdfMode = Literal["auto", "ocr", "vision"]
+OcrEngine = Literal["deepseek", "local"]
+
+
+class ReindexRequest(BaseModel):
+    pdf_mode: PdfMode | None = None
+    ocr_engine: OcrEngine | None = None
+    pages: list[int] | None = None
+    retry_incomplete: bool = False
+    index_paper: bool = False
+    detect_paper: bool = False
+    retry_answers: bool = False
+    rematch_answers: bool = False
+
+
+class PdfPageOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    page: int
+    status: str
+    method: str
+    warning: str
 
 
 class MaterialOut(BaseModel):
@@ -24,6 +47,9 @@ class MaterialOut(BaseModel):
     answer_section_count: int = 0
     detection_status: str = ""
     pdf_page_count: int = 0
+    pdf_mode: PdfMode = "auto"
+    ocr_engine: OcrEngine = "deepseek"
+    pdf_index_status: str = ""
     created_at: datetime
     updated_at: datetime
 
@@ -81,6 +107,8 @@ class UrlImportRequest(BaseModel):
     url: str = Field(min_length=8, max_length=2048)
     # 这份资料入库时是否抽题目
     extract_questions: bool = True
+    pdf_mode: PdfMode = "auto"
+    ocr_engine: OcrEngine = "deepseek"
 
 
 class SearchRequest(BaseModel):
@@ -90,7 +118,15 @@ class SearchRequest(BaseModel):
     top_k: int = Field(default=8, ge=1, le=30)
 
 
+class AdjacentPageOut(BaseModel):
+    page: int
+    content: str
+    page_url: str
+
+
 class SearchHit(BaseModel):
+    adjacent_pages: list[AdjacentPageOut] = Field(default_factory=list)
+    page_url: str = ""
     chunk_id: str
     material_id: str
     material_title: str

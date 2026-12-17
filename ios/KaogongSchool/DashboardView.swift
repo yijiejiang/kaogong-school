@@ -360,7 +360,12 @@ private struct StudyPeriodDashboard: View {
                         }
                     }
                     if let interpretation = report.interpretation {
-                        Text(interpretation.text).font(.subheadline)
+                        if interpretation.mode == "dsh" {
+                            Text("由 DeepSeek Harness 解读").font(.caption).foregroundStyle(Theme.muted)
+                            MarkdownText(content: interpretation.text).font(.subheadline)
+                        } else {
+                            Text(interpretation.text).font(.subheadline)
+                        }
                     }
                     if !report.error.isEmpty { Text(report.error).font(.footnote) }
                     if report.status == "failed" || report.status == "completed" && report.interpretation?.mode == "statistics" {

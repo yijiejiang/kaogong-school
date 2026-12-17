@@ -114,10 +114,15 @@ class ServerStatus(BaseModel):
     mock_mode: bool = False
 
 
+class ChatSettings(BaseModel):
+    single_assistant: bool
+
+
 class SettingsBundle(BaseModel):
     llm: LlmSettingsPublic
     profile: ProfileSettings
     server: ServerStatus
+    chat: ChatSettings
 
 
 class SettingsUpdate(BaseModel):

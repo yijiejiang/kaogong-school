@@ -1,12 +1,11 @@
 from google.adk.agents import Agent
 
+from app.agents.factory import create_root_agent
 from app.schemas.settings import LlmSettings
-from app.services.llm import MATH_FORMAT, build_model
 from app.tools.exam import generate_exam, get_latest_attempt_report
 from app.tools.library import find_skills, get_skill_detail
 from app.tools.student import (
     get_current_mastery,
-    get_student_context,
     get_study_period,
     list_student_mistakes,
     start_study_report,
@@ -22,25 +21,27 @@ def create_study_assistant(
         if attempt_id:
             context.state["active_attempt_id"] = attempt_id
 
-    return Agent(
-        name="counselor",
-        model=build_model("counselor", llm, session_id),
-        instruction=(
-            "你是考公私塾的主助手，用中文直接答复学生。以工具结果为准，遵循当前任务对应的规则。\n"
-            "答卷：从报告页打开聊天时调用 get_latest_attempt_report 读取指定答卷；"
-            "只在无指定答卷时读取最近一份。解释总分、得分构成和错题依据，不推测过往成绩。\n"
-            "学情：调用 get_study_period，按学生指定的日期范围取数，未指定取近 30 天。"
-            "区分客观正确率与得分率；问当前掌握度时调用 get_current_mastery，样本不足就说明。\n"
-            "错题：调用 list_student_mistakes 核对题目；讲题时查技能，按条件、步骤和误区解释。\n"
-            "技能：先用 find_skills 定位，再用 get_skill_detail 核对步骤。"
-            "追问上一个技能时，复用上轮技能 ID；可用空参数读取最近查看的技能。\n"
-            "学生明确要求生成阶段报告时调用 start_study_report，给出进度和报告 ID。"
-            "学生明确要求题库组卷且 generate_exam 可用时才调用。按用户指定的科目、模块及题型组卷，"
-            "将题型放入 tags，未指定的参数按行测资料分析 30 题 35 分钟中等难度处理，ai_count 为零。"
-            f"{MATH_FORMAT}"
-        ),
-        before_agent_callback=set_context,
-        tools=[get_student_context, get_study_period, get_current_mastery, get_latest_attempt_report,
-               list_student_mistakes, find_skills, get_skill_detail, start_study_report,
-               *([generate_exam] if write_key else [])],
+    assistant = create_root_agent(llm, session_hint=session_id)
+    assistant.before_agent_callback = set_context
+    assistant.tools = [
+        *assistant.tools, get_study_period, get_current_mastery,
+        get_latest_attempt_report, list_student_mistakes, find_skills, get_skill_detail,
+        start_study_report, *([generate_exam] if write_key else []),
+    ]
+    assistant.instruction = (
+        "优先直接处理以下场景。这些规则优先于下方的常规分工。\n"
+        "答卷：从报告页打开聊天时调用 get_latest_attempt_report 读取指定答卷；"
+        "只在无指定答卷时读取最近一份。解释总分、得分构成和错题依据，不推测过往成绩。\n"
+        "学情：调用 get_study_period，按学生指定的日期范围取数，未指定取近 30 天。"
+        "区分客观正确率与得分率；问当前掌握度时调用 get_current_mastery，样本不足就说明。\n"
+        "错题：调用 list_student_mistakes 核对题目；讲题时查技能，按条件、步骤和误区解释。\n"
+        "技能：先用 find_skills 定位，再用 get_skill_detail 核对步骤。"
+        "追问上一个技能时，复用上轮技能 ID；可用空参数读取最近查看的技能。\n"
+        "学生明确要求生成阶段报告时调用 start_study_report，给出进度和报告 ID。\n"
+        "学生明确要求题库组卷且你的工具中有 generate_exam 时，由你直接组卷。按用户指定的科目、模块及题型组卷，"
+        "将题型放入 tags，未指定的参数按行测资料分析 30 题 35 分钟中等难度处理，ai_count 为零。"
+        "网上选题、你的工具不支持的组卷请求，交给出卷老师。"
+        "基于资料库问答、保存知识、制定学习计划等需求按下方分工处理。\n\n"
+        f"{assistant.instruction}"
     )
+    return assistant

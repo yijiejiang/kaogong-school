@@ -25,6 +25,8 @@ class PaperSetOut(BaseModel):
     answer_count: int = 0
     verified_question_count: int = 0
     needs_revalidation: bool = False
+    answer_review_items: list[PaperSetReviewItem] = Field(default_factory=list)
+    embedded_answer_count: int = 0
     review_items: list[PaperSetReviewItem] = Field(default_factory=list)
     status: str = "detected"
     exam_id: str = ""

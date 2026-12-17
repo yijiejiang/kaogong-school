@@ -11,12 +11,12 @@ from fastapi import (
     HTTPException,
     UploadFile,
 )
-from fastapi.responses import FileResponse
-from sqlalchemy import select
+from fastapi.responses import FileResponse, Response
+from sqlalchemy import distinct, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import DATA_DIR, UPLOAD_DIR
-from app.db.models import Chunk, Job, Material
+from app.db.models import Chunk, Job, Material, MaterialPdfPage, PaperSet
 from app.db.session import get_db
 from app.rag.embeddings import get_embedding_service
 from app.rag.index import search_knowledge
@@ -27,16 +27,22 @@ from app.schemas.materials import (
     KnowledgeCardHit,
     MaterialDetail,
     MaterialOut,
+    OcrEngine,
+    PdfMode,
+    PdfPageOut,
+    ReindexRequest,
     SearchHit,
     SearchRequest,
     SearchResponse,
     UrlImportRequest,
 )
 from app.services.ingestion import (
+    attach_answer_pdf,
     create_sample_material,
     create_uploaded_material,
     create_url_material,
     delete_material,
+    latest_job_for_material,
     reindex_material,
 )
 from app.services.settings_service import load_llm_settings
@@ -51,6 +57,9 @@ async def upload_material(
     db: Annotated[AsyncSession, Depends(get_db)],
     extract_questions: Annotated[bool, Form()] = True,
     answer_file: Annotated[UploadFile | None, File()] = None,
+    paper_book: Annotated[bool, Form()] = False,
+    pdf_mode: Annotated[PdfMode, Form()] = "auto",
+    ocr_engine: Annotated[OcrEngine, Form()] = "deepseek",
 ) -> MaterialOut:
     try:
         material = await create_uploaded_material(
@@ -58,6 +67,9 @@ async def upload_material(
             file,
             extract_questions=extract_questions,
             answer_file=answer_file,
+            paper_book=paper_book,
+            pdf_mode=pdf_mode,
+            ocr_engine=ocr_engine,
         )
     except ParseError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -71,7 +83,8 @@ async def import_url(
 ) -> MaterialOut:
     try:
         material = await create_url_material(
-            db, payload.url, extract_questions=payload.extract_questions
+            db, payload.url, extract_questions=payload.extract_questions,
+            pdf_mode=payload.pdf_mode, ocr_engine=payload.ocr_engine,
         )
     except UnsafeUrl as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -197,7 +210,7 @@ async def get_material_page_image(
     material = await db.get(Material, material_id)
     if material is None:
         raise HTTPException(status_code=404, detail="资料不存在。")
-    if page < 1 or page > 5000:
+    if page < 1 or (material.pdf_page_count and page > material.pdf_page_count):
         raise HTTPException(status_code=400, detail="页码不合法。")
     if not material.filename.lower().endswith(".pdf"):
         raise HTTPException(status_code=404, detail="这份资料没有原页图。")
@@ -223,6 +236,61 @@ async def get_material_page_image(
     )
 
 
+async def _answer_pdf_path(db: AsyncSession, material_id: str) -> Path:
+    material = await db.get(Material, material_id)
+    if material is None or not material.answer_file_path:
+        raise HTTPException(status_code=404, detail="没有已上传的答案册。")
+    root = (UPLOAD_DIR / material.id / "answers").resolve()
+    path = (DATA_DIR / material.answer_file_path).resolve()
+    if root not in path.parents or not path.is_file():
+        raise HTTPException(status_code=404, detail="答案册文件不存在。")
+    return path
+
+
+def _read_answer_pdf(path: Path, page: int | None = None) -> int | bytes:
+    import pymupdf
+
+    try:
+        with pymupdf.open(path) as pdf:
+            if pdf.needs_pass or not pdf.page_count:
+                raise HTTPException(status_code=422, detail="无法读取答案册 PDF。")
+            if page is None:
+                return pdf.page_count
+            if not 1 <= page <= pdf.page_count:
+                raise HTTPException(status_code=404, detail="答案册没有这一页。")
+            return pdf[page - 1].get_pixmap(dpi=150, alpha=False).tobytes("png")
+    except (RuntimeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="无法读取答案册 PDF。") from exc
+
+
+@router.get("/materials/{material_id}/answer-pdf")
+async def get_answer_pdf_info(
+    material_id: str, db: Annotated[AsyncSession, Depends(get_db)],
+    set_id: str = "", question_no: int | None = None,
+) -> dict:
+    source = await _answer_pdf_path(db, material_id)
+    total = await asyncio.to_thread(_read_answer_pdf, source)
+    page = None
+    if set_id:
+        paper = await db.get(PaperSet, set_id)
+        if paper is None or paper.material_id != material_id:
+            raise HTTPException(status_code=404, detail="套卷不存在。")
+        titles = list(await db.scalars(select(PaperSet.title).where(PaperSet.material_id == material_id)))
+        from app.services.answer_key import find_answer_pdf_page
+
+        page = await asyncio.to_thread(find_answer_pdf_page, source, paper.title, titles, question_no)
+    return {"page_count": total, **({"suggested_page": page} if set_id else {})}
+
+
+@router.get("/materials/{material_id}/answer-page-images/{page}")
+async def get_answer_page_image(
+    material_id: str, page: int, db: Annotated[AsyncSession, Depends(get_db)],
+) -> Response:
+    source = await _answer_pdf_path(db, material_id)
+    data = await asyncio.to_thread(_read_answer_pdf, source, page)
+    return Response(content=data, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
 @router.get("/materials/{material_id}/figures/{filename}")
 async def get_material_figure(
     material_id: str,
@@ -245,12 +313,46 @@ async def get_material_figure(
     )
 
 
-@router.post("/materials/{material_id}/reindex", response_model=MaterialOut)
-async def reindex(
-    material_id: str, db: Annotated[AsyncSession, Depends(get_db)]
+@router.get("/materials/{material_id}/coverage")
+async def get_pdf_coverage(
+    material_id: str, db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    material = await db.get(Material, material_id)
+    if material is None:
+        raise HTTPException(status_code=404, detail="资料不存在。")
+    pages = (await db.scalars(select(MaterialPdfPage).where(
+        MaterialPdfPage.material_id == material_id
+    ).order_by(MaterialPdfPage.page))).all()
+    job = await latest_job_for_material(db, material_id)
+    return {
+        "total": material.pdf_page_count,
+        "pages": [PdfPageOut.model_validate(page) for page in pages],
+        "indexed": await db.scalar(select(func.count(distinct(Chunk.page))).where(
+            Chunk.material_id == material_id
+        )) if material.filename.lower().endswith(".pdf") else 0,
+        "job": JobOut.model_validate(job) if job else None,
+    }
+
+
+@router.post("/materials/{material_id}/answers", response_model=MaterialOut)
+async def attach_answers(
+    material_id: str,
+    file: Annotated[UploadFile, File(...)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ) -> MaterialOut:
     try:
-        material = await reindex_material(db, material_id)
+        return MaterialOut.model_validate(await attach_answer_pdf(db, material_id, file))
+    except ParseError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/materials/{material_id}/reindex", response_model=MaterialOut)
+async def reindex(
+    material_id: str, db: Annotated[AsyncSession, Depends(get_db)],
+    payload: ReindexRequest | None = None,
+) -> MaterialOut:
+    try:
+        material = await reindex_material(db, material_id, payload)
     except ParseError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return MaterialOut.model_validate(material)

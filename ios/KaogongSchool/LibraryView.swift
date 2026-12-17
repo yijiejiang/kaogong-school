@@ -655,7 +655,11 @@ private struct MaterialDetailView: View {
             )
         }
         .sheet(item: $editingSet) { item in
-            PaperSetAnswersSheet(paperSet: item) { updated in
+            PaperSetAnswersSheet(
+                paperSet: item,
+                pdfPageCount: max(detail?.material.pdfPageCount ?? 0, item.endPage),
+                hasAnswerPdf: !(detail?.material.answerFilename ?? "").isEmpty
+            ) { updated in
                 if let index = sets.firstIndex(where: { $0.id == updated.id }) {
                     sets[index] = updated
                 }
@@ -1039,44 +1043,84 @@ private func chunkTimeLabel(_ start: Double, _ end: Double?) -> String {
 private struct PaperSetAnswersSheet: View {
     @Environment(\.dismiss) private var dismiss
     let paperSet: PaperSetModel
+    let pdfPageCount: Int
+    let hasAnswerPdf: Bool
     let onSaved: (PaperSetModel) -> Void
 
+    private struct PDFPreviewTarget: Identifiable {
+        let questionNo: Int?
+        var id: Int { questionNo ?? 0 }
+    }
+
+    @State private var pdfPreview: PDFPreviewTarget?
     @State private var values: [String: String]
     @State private var busy = false
     @State private var error: String?
 
     init(
         paperSet: PaperSetModel,
+        pdfPageCount: Int,
+        hasAnswerPdf: Bool,
         onSaved: @escaping (PaperSetModel) -> Void
     ) {
         self.paperSet = paperSet
+        self.pdfPageCount = pdfPageCount
+        self.hasAnswerPdf = hasAnswerPdf
         self.onSaved = onSaved
         _values = State(initialValue: paperSet.answers ?? [:])
     }
 
+    private var issuesByNumber: [Int: PaperSetReviewItem] {
+        Dictionary((paperSet.answerReviewItems ?? []).map { ($0.questionNo, $0) },
+                   uniquingKeysWith: { first, _ in first })
+    }
+
     private var total: Int {
-        max(
+        let knownTotal = max(
             paperSet.questionCount,
             paperSet.expectedCount,
-            (values.keys.compactMap(Int.init).max() ?? 0),
-            20
+            issuesByNumber.keys.max() ?? 0,
+            values.keys.compactMap(Int.init).max() ?? 0
         )
+        return knownTotal > 0 ? knownTotal : 20
     }
 
     var body: some View {
-        NavigationStack {
+        let issues = issuesByNumber
+        return NavigationStack {
             Form {
                 Section {
                     Text("填 A/B/C/D，多选可填多个字母。保存后更新这套卷和已有题目。")
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
                 }
+                if pdfPageCount > 0 || hasAnswerPdf {
+                    Section("核对答案") {
+                        Button(hasAnswerPdf ? "查看答案册" : "查看题本") {
+                            pdfPreview = PDFPreviewTarget(questionNo: paperSet.answerReviewItems?.first?.questionNo)
+                        }
+                        ForEach(paperSet.answerReviewItems ?? []) { item in
+                            Button {
+                                pdfPreview = PDFPreviewTarget(questionNo: item.questionNo)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text((hasAnswerPdf ? nil : item.suggestedPage).map { "第 \(item.questionNo) 题 · 题本第 \($0) 页" }
+                                         ?? "核对第 \(item.questionNo) 题")
+                                    Text(item.reason)
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.muted)
+                                }
+                            }
+                        }
+                    }
+                }
                 Section(paperSet.title) {
                     ForEach(1...total, id: \.self) { number in
+                        let issue = issues[number]
                         HStack {
                             Text("第 \(number) 题")
-                                .font(.caption)
-                                .foregroundStyle(Theme.muted)
+                                .font(.caption.weight(issue == nil ? .regular : .semibold))
+                                .foregroundStyle(issue == nil ? Theme.muted : Color.red)
                                 .frame(width: 64, alignment: .trailing)
                             TextField(
                                 "A",
@@ -1085,6 +1129,20 @@ private struct PaperSetAnswersSheet: View {
                             .multilineTextAlignment(.center)
                             .textInputAutocapitalization(.characters)
                             .autocorrectionDisabled()
+                            .frame(minHeight: 36)
+                            .background(
+                                issue == nil ? Color.clear : Color.red.opacity(0.10),
+                                in: RoundedRectangle(cornerRadius: 8)
+                            )
+                            .overlay {
+                                if issue != nil {
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .strokeBorder(Color.red.opacity(0.55))
+                                        .allowsHitTesting(false)
+                                }
+                            }
+                            .accessibilityLabel("第 \(number) 题答案")
+                            .accessibilityHint(issue.map { "待核对。\($0.reason)" } ?? "")
                         }
                     }
                 }
@@ -1095,6 +1153,14 @@ private struct PaperSetAnswersSheet: View {
                             .foregroundStyle(.red)
                     }
                 }
+            }
+            .sheet(item: $pdfPreview) { target in
+                PaperSetSourcePreview(
+                    paperSet: paperSet,
+                    originalQuestionNo: target.questionNo,
+                    answerPDFPageCount: pdfPageCount,
+                    hasAnswerPdf: hasAnswerPdf
+                )
             }
             .navigationTitle("填写答案")
             .navigationBarTitleDisplayMode(.inline)

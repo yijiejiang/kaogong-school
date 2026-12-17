@@ -53,7 +53,10 @@ async def generate_exam(
             e.g. ["牛吃草", "概率问题"]. Only pass tags the student named.
     """
     user_id = tool_context.state.get("user_id", "local-user")
-    write_key = tool_context.state.get("temp:exam_write_key")
+    write_key = (
+        tool_context.state.get("temp:exam_write_key")
+        if tool_context.agent_name == "counselor" else None
+    )
     exam_id = None
     if write_key:
         try:
