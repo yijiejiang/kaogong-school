@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#f7f4ee">
 <link rel="icon" href="data:,">
 <title>考公私塾 · 功能使用说明</title>
-<meta name="description" content="考公私塾的功能使用说明：对话、资料、题库、考试、纸质批改、知识演示、学情和 iOS，配实际界面截图。">
+<meta name="description" content="考公私塾的功能使用说明：单助手与 DeepSeek Harness、资料库与套卷识别、题库复核、原卷作答与 PDF 批注、考试、纸质批改、知识演示、技能地图、阶段学情和 iPad，配实际界面截图。">
 <style>
 :root{
   --bg:#f7f4ee; --paper:#fffdf8; --ink:#1f2328; --body:#3f3a32;
@@ -196,6 +196,7 @@ footer a{color:var(--muted)}
       <a href="#chat">对话</a>
       <a href="#library">资料库</a>
       <a href="#questions">题库</a>
+      <a href="#skills">技能地图</a>
       <a href="#exam">考试</a>
       <a href="#paper">纸质批改</a>
       <a href="#knowledge">知识演示</a>
@@ -212,25 +213,26 @@ footer a{color:var(--muted)}
     <div class="kicker">使用说明 · 图文版</div>
     <h1>把考公学习，收进一个对话框</h1>
     <p class="lead">
-      资料、题库、知识、技能、出卷、改卷、学情都放在一起。这份页面按「想做什么」组织，
-      每一步都配了实际界面截图，方便第一次使用时快速找到入口。
+      资料、题库、知识、技能、套卷、出卷、改卷、学情都放在一起。默认由单助手直接处理，复杂问题可以手动交给
+      DeepSeek Harness 兜底；这份页面按「想做什么」组织，每一步都配了实际界面截图，方便第一次使用时快速找到入口。
     </p>
     <div class="hero-actions">
       <a class="btn primary" href="#start">从第一次使用开始</a>
       <a class="btn ghost" href="https://github.com/yijiejiang/kaogong-school">查看源码</a>
     </div>
     <div class="chips">
-      <span class="chip">对话与转接</span>
-      <span class="chip">资料入库</span>
-      <span class="chip">题库标签</span>
-      <span class="chip">组卷与批改</span>
+      <span class="chip">单助手 &amp; DeepSeek Harness</span>
+      <span class="chip">资料入库与逐页识别</span>
+      <span class="chip">套卷自动识别</span>
+      <span class="chip">题库复核</span>
+      <span class="chip">原卷作答</span>
       <span class="chip">纸质批改</span>
       <span class="chip">知识全屏演示</span>
       <span class="chip">技能地图</span>
-      <span class="chip">学情与计划</span>
-      <span class="chip">iOS</span>
+      <span class="chip">阶段学情</span>
+      <span class="chip">iPad &amp; Pencil 批注</span>
     </div>
-    <p class="note">截图来自内置示例资料和本地演示模式，不包含任何真实用户数据。</p>
+    <p class="note">截图来自本地实际页面，不包含 API Key 或账号凭据。</p>
     <figure class="shot hero-shot">
       <div class="chrome"><i></i><i></i><i></i><em>localhost:3000</em></div>
       <img src="usage-assets/home.jpg" alt="考公私塾对话首页" width="1440" height="900">
@@ -252,8 +254,9 @@ footer a{color:var(--muted)}
       <div class="copy">
         <ol class="steps">
           <li><b>启动。</b>在项目目录执行 <code>make install</code>，再执行 <code>make start</code>，打开 <code>http://localhost:3000</code>。</li>
-          <li><b>配置模型。</b>设置 → 模型：选择平台预设，或直接填 Base URL、API Key、默认模型，点「测试」确认能通。</li>
-          <li><b>补充可选能力。</b>DeepSeek 官方 Key 用于联网搜索、扫描 PDF OCR 和官方 ASR；多模态模型用于纸质批改；语音转写模型用于语音输入和视频笔记。</li>
+          <li><b>配置模型。</b>设置 → 模型接入：选择平台预设，或填 Base URL、API Key、默认模型，点「测试」确认能通；每个功能角色和用途都可以单独指定模型，页面顶部的「模型使用一览」会显示实际生效的配置。</li>
+          <li><b>选择对话模式。</b>默认开启单助手试点；设置 → 模型接入里的开关可以切回原有辅导员分派流程，下一条消息生效。</li>
+          <li><b>补充可选能力。</b>DeepSeek 官方 Key 用于联网搜索、扫描 PDF OCR、答案册识别和官方 ASR；多模态模型用于纸质批改、图片型 PDF 识题、答案和题图复核；语音转写模型用于语音输入和视频笔记。</li>
           <li><b>连接手机 / iPad。</b>网页设置页有二维码；iOS App 里「设置 → 扫码连接」即可，不在同一网络时用 Tailscale。</li>
         </ol>
         <p>每个老师角色可以单独配模型：日常问答用便宜的，出卷和改卷换强一点的，也可以接不同供应商。</p>
@@ -272,7 +275,7 @@ footer a{color:var(--muted)}
     <div class="sec-head">
       <div class="sec-num">02 · 对话</div>
       <h2>不用想找谁，直接问</h2>
-      <p>辅导员会根据问题自动转给资料、出卷、答疑、督导等老师；回答上方可以展开「执行过程」，看到转接和工具调用。</p>
+      <p>默认单助手直接处理学情、答卷、技能、资料维护和题库复核；也可以随时切回原有辅导员分派模式。回答上方的「执行过程」能看到转接、工具调用、参数和结果；复杂问题可手动 @ DeepSeek Harness 兜底。</p>
     </div>
     <div class="feature reverse">
       <div class="copy">
@@ -280,15 +283,16 @@ footer a{color:var(--muted)}
         <ul>
           <li>想让它基于某份资料回答，先把资料入库，再说「按《资料名》回答」。</li>
           <li>让答疑老师讲完一道题后，说「保存到知识挖掘」，这条分析才会进入知识库。</li>
-          <li>左侧会话可以置顶和归档；继续聊已归档的会话会自动回到最近对话。</li>
+          <li>左侧会话可以置顶和归档；回答进行中也能切换到其它会话，原会话在后台继续并保留进度。</li>
           <li>输入框旁的麦克风可以直接语音提问，转写后按普通消息发送。</li>
           <li>考试公告、报名时间、政策变化这类问题，辅导员会联网查，并在回答末尾列出来源。</li>
+          <li><b>DeepSeek Harness：</b>点输入区的「@DeepSeek Harness」发送，它会实时展示思考过程和折叠的工具调用卡片（点开看参数/结果）；可以直接核对套卷答案、处理题库待复核题、重裁题图和重新解析套卷。</li>
         </ul>
       </div>
       <figure class="shot">
         <div class="chrome"><i></i><i></i><i></i><em>localhost:3000</em></div>
-        <img src="usage-assets/home.jpg" alt="对话首页和角色入口" loading="lazy" width="1440" height="900">
-        <figcaption>对话首页：看学情、出小卷、排计划、问资料都在这里开始。</figcaption>
+        <img src="images/showcase/web-chat.webp" alt="对话：辅导员引用真实作答数据看学情" loading="lazy" width="2000" height="1082">
+        <figcaption>对话：辅导员直接引用真实作答数据解释学情，回答来自工具查询。</figcaption>
       </figure>
     </div>
   </div>
@@ -299,23 +303,23 @@ footer a{color:var(--muted)}
     <div class="sec-head">
       <div class="sec-num">03 · 资料库</div>
       <h2>把自己的资料变成能检索的知识</h2>
-      <p>支持 PDF、DOCX、TXT、Markdown、网页、图片、音频，以及 B 站 / YouTube 视频。入库后自动分块、打标签、建立检索索引。</p>
+      <p>支持 PDF、DOCX、TXT、Markdown、网页、图片、音频，以及 B 站 / YouTube 视频。PDF 逐页记录识别方式与状态；题本可以自动识别目录里的套卷，并解析原文或单独的答案册。</p>
     </div>
     <div class="feature">
       <div class="copy">
         <h3>你能做的事</h3>
         <ul>
-          <li>上传文件，或粘贴网页 / 视频链接；视频有字幕优先用字幕，没有就本地转写。</li>
-          <li>分块卡片能打开原页；文字版 PDF 里的题图和图表会抽成独立图片，扫描件显示整页原图。</li>
-          <li>扫描版 PDF 建议配置 DeepSeek 官方 Key，否则只能索引有文字层的页面。</li>
-          <li>更换 Embedding 模型后，到资料库点「重新索引」。</li>
-          <li>资料卡片上的「入库时抽题目」开关决定这份资料是否进入题库。</li>
+          <li>按用途上传：存资料供检索、提取单题进题库，或「导入原卷做套题」。题本可以同时选择题本 PDF 和可选的答案 PDF，稍后再补传答案也可以。</li>
+          <li>系统自动识别题本里的套卷（不依赖固定命名），记录页码范围、套卷答案和每套的待核对题号。</li>
+          <li>展开资料可以查看逐页覆盖和索引状态；支持自动识别、全文 OCR 或多模态识别，失败页和指定页可单独重试。</li>
+          <li>分块卡片能打开原页；文字版 PDF 里的题图和图表会抽成独立图片，扫描件显示整页原图；搜索支持相邻页上下文。</li>
+          <li>直接让资料整理老师或单助手诊断并修复：重试失败页、切换 OCR/多模态、补/重匹配答案、核对套卷答案、批量复核待复核题。</li>
         </ul>
       </div>
       <figure class="shot">
         <div class="chrome"><i></i><i></i><i></i><em>localhost:3000/library</em></div>
-        <img src="usage-assets/library.jpg" alt="资料库页面" loading="lazy" width="1440" height="900">
-        <figcaption>资料库：上传、网页 / 视频导入、检索和知识树覆盖情况。</figcaption>
+        <img src="images/showcase/web-library.webp" alt="资料库：上传题本套卷并自动识别" loading="lazy" width="2000" height="1099">
+        <figcaption>资料库：按用途上传、题本套卷自动识别、资料列表与知识树。</figcaption>
       </figure>
     </div>
   </div>
@@ -325,23 +329,49 @@ footer a{color:var(--muted)}
   <div class="wrap">
     <div class="sec-head">
       <div class="sec-num">04 · 题库</div>
-      <h2>按细粒度标签选题</h2>
-      <p>带题目的资料入库时会自动切题、识别题干和选项、打上「牛吃草」「工程问题」「新闻类」这类可直接筛题的标签；图片题的题图可以在题库里手动拖动裁剪。</p>
+      <h2>按细粒度标签选题，待复核题能查能修</h2>
+      <p>带题目的资料入库时会自动切题、识别题干和选项、打上「牛吃草」「工程问题」「新闻类」这类可直接筛题的标签。缺材料、缺条件或答案不全的题进入「待复核」，可查看原页、补读条件、手动裁剪，也可以让资料整理老师或 DSH 批量核对。</p>
     </div>
     <div class="feature reverse">
       <div class="copy">
         <h3>题库操作</h3>
         <ul>
-          <li>按标签、模块、关键词筛选；每道题可以有多个标签。</li>
-          <li>题目卡片里直接改标签和难度；图形题会显示原题图片。</li>
-          <li>需要重新识别时，在题库右上角选择资料，点「从资料重新识别」。</li>
-          <li>出卷时按标签选题，例如「来一套牛吃草的题」，只从对应标签里抽题。</li>
+          <li>按标签、模块、关键词筛选；每道题可以有多个标签。题目卡片里直接改标签、难度和答案。</li>
+          <li>「待复核」视图集中查看原因：跨页材料、缺编号条件、缺原图或表格、答案缺失等；展开可看材料、原页和题图。</li>
+          <li>支持从原页补读条件、手动拖动裁剪题图；被试卷引用的题修改时会自动保留旧版本。</li>
+          <li>出卷时按标签选题，例如「来一套牛吃草的题」，只从对应标签里抽题；套卷题单独按套卷出卷，不混入普通组卷。</li>
         </ul>
       </div>
       <figure class="shot">
         <div class="chrome"><i></i><i></i><i></i><em>localhost:3000/questions</em></div>
-        <img src="usage-assets/questions.jpg" alt="题库页面" loading="lazy" width="1440" height="900">
-        <figcaption>题库：标签、模块和关键词筛选，题目可直接编辑。</figcaption>
+        <img src="images/showcase/web-questions.webp" alt="题库：题图、标签筛选与待复核" loading="lazy" width="2000" height="1098">
+        <figcaption>题库：题图展示、标签与模块筛选、题目编辑和待复核入口。</figcaption>
+      </figure>
+    </div>
+  </div>
+</section>
+
+<section id="skills">
+  <div class="wrap">
+    <div class="sec-head">
+      <div class="sec-num">05 · 技能地图</div>
+      <h2>把方法沉淀成可复用的技能</h2>
+      <p>按花生十三体系分八大模块，内置两百多项技能，也可以导入其它技能包或自建。每张技能卡显示考法、步骤和陷阱，掌握度优先用真实作答计算。</p>
+    </div>
+    <div class="feature">
+      <div class="copy">
+        <h3>你能做的事</h3>
+        <ul>
+          <li>按模块查看熟练 / 会用 / 了解 / 不清楚 / 待复习，没练过的会标「知识点估算」。</li>
+          <li>技能卡标注来源：自建或具体技能包名（如「花生十三体系」），可按来源筛选。</li>
+          <li>支持编辑、删除和移动所属板块；从 Git 仓库导入技能包，并显示各来源覆盖的模块。</li>
+          <li>答疑老师每次现查技能地图，用技能里的步骤讲题，而不是自创方法。</li>
+        </ul>
+      </div>
+      <figure class="shot">
+        <div class="chrome"><i></i><i></i><i></i><em>localhost:3000/skills</em></div>
+        <img src="images/showcase/web-skills.webp" alt="技能地图：按模块和来源查看掌握度" loading="lazy" width="2000" height="1093">
+        <figcaption>技能地图：按模块统计掌握度，标注技能来源并支持筛选。</figcaption>
       </figure>
     </div>
   </div>
@@ -350,9 +380,9 @@ footer a{color:var(--muted)}
 <section id="exam">
   <div class="wrap">
     <div class="sec-head">
-      <div class="sec-num">05 · 考试中心</div>
-      <h2>组卷、限时作答、交卷即出报告</h2>
-      <p>按科目、模块、难度和题量组卷，可以加入 AI 网上选题。客观题自动判分，主观题按评分点给分，报告里更新知识点和技能掌握度。</p>
+      <div class="sec-num">06 · 考试中心</div>
+      <h2>按条件组卷，或按套卷直接用原卷作答</h2>
+      <p>既可按科目、模块、难度和题量组卷，也可以选择已识别的套卷直接进入原 PDF 作答。倒计时可以暂停，时间到后需手动交卷；交卷后按标准答案判分并更新掌握度。</p>
     </div>
     <div class="grid-2">
       <figure class="shot">
@@ -367,9 +397,9 @@ footer a{color:var(--muted)}
       </figure>
     </div>
     <div class="grid-3">
-      <div class="card"><h3>生成试卷</h3><p>选科目、模块、难度、题量、限时，可指定 AI 网上选题数量；题目只从检索到的网页中摘录，不自行编题。</p></div>
-      <div class="card"><h3>作答</h3><p>倒计时、答题卡、自动保存；iOS 可打开草稿纸手写演算。</p></div>
-      <div class="card"><h3>报告</h3><p>逐题解析、评分细则命中、对应技能、掌握度变化和变式。</p></div>
+      <div class="card"><h3>生成试卷</h3><p>选科目、模块、难度、题量、限时，可指定 AI 网上选题数量；「按套卷」先选资料再选套卷，套卷答案核对后可直接出卷。</p></div>
+      <div class="card"><h3>作答</h3><p>倒计时可暂停；时间到后手动交卷，不会自动提交。原卷模式看 PDF 原卷、用电子答题卡作答；iPad 支持 Apple Pencil 在 PDF 上直接批注。</p></div>
+      <div class="card"><h3>报告</h3><p>逐题解析、评分细则命中、对应技能、掌握度变化和变式；错题可生成解析，也可在错题集集中复习。</p></div>
     </div>
   </div>
 </section>
@@ -377,7 +407,7 @@ footer a{color:var(--muted)}
 <section id="paper">
   <div class="wrap">
     <div class="sec-head">
-      <div class="sec-num">06 · 纸质试卷批改</div>
+      <div class="sec-num">07 · 纸质试卷批改</div>
       <h2>老师发的纸质卷，拍下来就能批</h2>
       <p>上传 1–30 张照片，多模态模型逐页识别题目、学生作答和正确答案；识别结果先进入复核页，确认后才写入题库和学情。</p>
     </div>
@@ -403,7 +433,7 @@ footer a{color:var(--muted)}
 <section id="knowledge">
   <div class="wrap">
     <div class="sec-head">
-      <div class="sec-num">07 · 知识挖掘与全屏演示</div>
+      <div class="sec-num">08 · 知识挖掘与全屏演示</div>
       <h2>每个知识单元，都配一套能讲的演示</h2>
       <p>保存知识单元时会同步生成全屏演示，用公式、表格、流程图、图表和示意图把考点讲清楚，而不是把文字放大。</p>
     </div>
@@ -446,9 +476,9 @@ footer a{color:var(--muted)}
 <section id="dashboard">
   <div class="wrap">
     <div class="sec-head">
-      <div class="sec-num">08 · 学情与计划</div>
+      <div class="sec-num">09 · 学情与计划</div>
       <h2>所有数字都来自真实作答</h2>
-      <p>学情看板有模块雷达、正确率趋势、知识点热力图和薄弱点；周计划和周报基于作答记录生成，不靠模型编。</p>
+      <p>学情看板有模块雷达、正确率趋势、知识点热力图和薄弱点；「阶段学情」支持近 7 天、近 30 天和自定义日期，与之前等长周期对比。阶段报告可后台生成、中断后续跑，也可在聊天中指定日期生成。</p>
     </div>
     <div class="feature">
       <div class="copy">
@@ -456,8 +486,9 @@ footer a{color:var(--muted)}
         <ul>
           <li>模块掌握度：行测五大模块 + 申论模块，没练过的会标「待评估」。</li>
           <li>知识点覆盖、正确率、学习时长和错题本。</li>
-          <li>周报：本周练习次数、题量、正确率、最需要关注的模块。</li>
-          <li>周计划：结合目标考试和每天可用时间，按薄弱点分配。</li>
+          <li>阶段学情：当前周期与上一等长周期对照，区分客观正确率、得分率和学习用时（扣除暂停时间）。</li>
+          <li>阶段报告：模型解读失败时保留统计版，可单独重试；支持 DeepSeek Harness 解读。</li>
+          <li>周报与周计划：结合目标考试和每天可用时间，按薄弱点分配。</li>
         </ul>
       </div>
       <figure class="shot">
@@ -472,19 +503,20 @@ footer a{color:var(--muted)}
 <section id="ios">
   <div class="wrap">
     <div class="sec-head">
-      <div class="sec-num">09 · iOS</div>
-      <h2>手机上也能看演示、做卷、批纸卷</h2>
-      <p>SwiftUI 原生 App，最低 iOS 17。知识挖掘里的「有演示」筛选和「演示」按钮同步可用，演示页由后端提供，公式和图表与 Web 端一致。</p>
+      <div class="sec-num">10 · iOS / iPad</div>
+      <h2>手机上也能看演示、做原卷、批纸卷</h2>
+      <p>SwiftUI 原生 App，最低 iOS 17。对话、学情、考试、资料、题库、知识、技能、设置都同步，iPad 还支持原卷 PDF 批注、专注答题和阶段学情，Markdown 支持 LaTeX 公式。</p>
     </div>
     <div class="feature reverse">
       <div class="copy">
-        <h3>iOS 专属</h3>
+        <h3>iOS / iPad 专属</h3>
         <ul>
           <li>扫码连接：设置 → 扫码连接；连接历史里可以切换后端。</li>
-          <li>语音输入：对话输入框旁麦克风，转写后发送。</li>
-          <li>草稿纸：考试作答时打开，Apple Pencil 手写，每题一页，交卷后还能回看。</li>
-          <li>纸质批改：考试页顶部卡片，相机 / 相册都能用。</li>
-          <li>知识演示：知识挖掘 → 演示，全屏播放，支持左右滑动和目录。</li>
+          <li>对话：语音输入、执行过程、会话置顶归档，回答期间也能切换会话。</li>
+          <li>原卷作答：看 PDF 原卷、电子答题卡作答，倒计时可暂停，时间到手动交卷；iPad「专注答题」收起外层界面，分题草稿纸用 Apple Pencil 手写。</li>
+          <li>原卷 PDF 批注：iPad 上直接在 PDF 上书写，笔尖颜色和粗细可调，支持双击切换笔尖 / 橡皮擦。</li>
+          <li>阶段学情与批改报告：周期对比、逐题对错、解析和原卷定位，错题可先生成解析。</li>
+          <li>纸质批改：考试页顶部卡片；知识演示：知识挖掘 → 演示，全屏播放，支持左右滑动和目录。</li>
         </ul>
         <p>没有付费开发者账号也能装：用免费 Apple ID 在 Xcode 里运行，7 天签名到期后重装一次即可。详细步骤见仓库 README 的 iOS 章节。</p>
       </div>
@@ -497,13 +529,31 @@ footer a{color:var(--muted)}
         </div>
       </div>
     </div>
+    <div class="grid-2">
+      <figure class="shot plain">
+        <img src="images/showcase/ipad-chat.jpg" alt="iPad 对话与快捷提问" loading="lazy" width="2000" height="1313">
+        <figcaption>iPad 对话：原生 SwiftUI 对话与快捷提问。</figcaption>
+      </figure>
+      <figure class="shot plain">
+        <img src="images/showcase/ipad-exam.jpg" alt="iPad 原卷作答与分题草稿纸" loading="lazy" width="2000" height="1313">
+        <figcaption>iPad 原卷作答：PDF 原卷批注与分题草稿纸。</figcaption>
+      </figure>
+      <figure class="shot plain">
+        <img src="images/showcase/ipad-study-period.jpg" alt="iPad 阶段学情" loading="lazy" width="2000" height="1313">
+        <figcaption>iPad 阶段学情：周期对比、正确率与薄弱点。</figcaption>
+      </figure>
+      <figure class="shot plain">
+        <img src="images/showcase/ipad-report.jpg" alt="iPad 批改报告与逐题解析" loading="lazy" width="2000" height="1313">
+        <figcaption>iPad 批改报告：逐题对错、解析与原卷定位。</figcaption>
+      </figure>
+    </div>
   </div>
 </section>
 
 <section id="faq">
   <div class="wrap">
     <div class="sec-head">
-      <div class="sec-num">10 · 常见问题</div>
+      <div class="sec-num">11 · 常见问题</div>
       <h2>几个最容易卡住的地方</h2>
     </div>
     <div class="qa">
@@ -525,7 +575,15 @@ footer a{color:var(--muted)}
       </details>
       <details>
         <summary>费用怎么算？</summary>
-        <p>费用页按渠道统计：按月订阅的平台不计单次费用，DeepSeek 官方按官网价（含高峰 / 空闲时段），本地 Ollama 记作免费；设置页可以调整单价。搜索、抓取、OCR、语音转写和知识抽取都会记录。</p>
+        <p>费用页按渠道统计：按月订阅的平台不计单次费用，DeepSeek 官方按官网价（含高峰 / 空闲时段），本地 Ollama 记作免费；设置页可以调整单价。搜索、抓取、OCR、语音转写、知识抽取以及 DeepSeek Harness 对话/阶段报告的 token 用量都会记录。</p>
+      </details>
+      <details>
+        <summary>DeepSeek Harness 是做什么的？</summary>
+        <p>它是手动兜底入口：在输入区点「@DeepSeek Harness」即可把当前问题交给它。它会实时展示思考过程，工具调用卡片默认折叠成一行，点开可看参数和结果；可以直接核对套卷答案、处理题库待复核题、重裁题图和重新解析套卷。运行中支持切换会话，长任务默认最长 30 分钟。</p>
+      </details>
+      <details>
+        <summary>题本套卷识别或答案待核对怎么办？</summary>
+        <p>资料库里选择题本 PDF 上传，可选同时上传答案 PDF，系统会自动识别目录或页眉里的套卷与原文/答案册答案。进入「按套卷」出题时如果还有答案待核对，可在资料库展开该题本点击「手动填写答案」，或直接让资料整理老师/单助手/DeepSeek Harness 分批核对并写回。</p>
       </details>
       <details>
         <summary>怎么更新到最新版？</summary>
