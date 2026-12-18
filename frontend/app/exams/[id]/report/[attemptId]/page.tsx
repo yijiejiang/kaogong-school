@@ -174,9 +174,7 @@ export default function ReportPage() {
             考试中心
           </Link>
           <div className="text-sm font-semibold">批改报告</div>
-          <Link href="/" className="text-xs text-muted">
-            回对话
-          </Link>
+          <div className="w-20" aria-hidden="true" />
         </div>
       </header>
 

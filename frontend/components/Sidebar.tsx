@@ -10,6 +10,8 @@ import {
   Map as MapIcon,
   MessageSquare,
   MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pin,
   PinOff,
   Plus,
@@ -21,6 +23,7 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 import type { SessionSummary, SettingsBundle } from "@/lib/types";
@@ -37,6 +40,9 @@ type SidebarProps = {
   open: boolean;
   onClose: () => void;
   compact?: boolean;
+  persistent?: boolean;
+  collapsed?: boolean;
+  onToggleCollapsed?: () => void;
 };
 
 export function Sidebar({
@@ -50,11 +56,32 @@ export function Sidebar({
   open,
   onClose,
   compact = false,
+  persistent = false,
+  collapsed = false,
+  onToggleCollapsed,
 }: SidebarProps) {
   const profile = settings?.profile;
+  const pathname = usePathname();
   const [menuId, setMenuId] = useState<string | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const archivedRef = useRef<HTMLDivElement | null>(null);
+
+  const navItems = [
+    { href: "/", label: "对话", icon: <MessageSquare className="h-4 w-4" /> },
+    { href: "/exams", label: "考试中心", icon: <FileText className="h-4 w-4" /> },
+    { href: "/paper", label: "纸质批改", icon: <ScanLine className="h-4 w-4" /> },
+    { href: "/library", label: "资料库", icon: <Library className="h-4 w-4" /> },
+    { href: "/questions", label: "题库", icon: <ListChecks className="h-4 w-4" /> },
+    { href: "/knowledge", label: "知识挖掘", icon: <Sparkles className="h-4 w-4" /> },
+    { href: "/skills", label: "技能地图", icon: <MapIcon className="h-4 w-4" /> },
+    { href: "/dashboard", label: "学情看板", icon: <BarChart3 className="h-4 w-4" /> },
+    { href: "/cost", label: "费用", icon: <Wallet className="h-4 w-4" /> },
+    { href: "/settings", label: "设置", icon: <Settings className="h-4 w-4" /> },
+  ];
+  const isNavActive = (href: string) =>
+    href === "/"
+      ? pathname === "/"
+      : pathname === href || pathname.startsWith(`${href}/`);
 
   useEffect(() => {
     if (showArchived) {
@@ -94,17 +121,32 @@ export function Sidebar({
 
       <aside
         className={cn(
-          "inset-y-0 left-0 z-40 flex w-72 shrink-0 flex-col border-r border-line bg-[var(--sidebar)] transition-transform duration-200",
-          compact ? "absolute max-w-[88%]" : "fixed lg:visible lg:static lg:z-auto lg:translate-x-0",
+          "inset-y-0 left-0 z-40 flex w-72 shrink-0 flex-col border-r border-line bg-[var(--sidebar)] transition-[width,transform] duration-200",
+          collapsed && "lg:w-16",
+          persistent
+            ? "fixed lg:visible lg:translate-x-0"
+            : compact
+              ? "absolute max-w-[88%]"
+              : "fixed lg:visible lg:static lg:z-auto lg:translate-x-0",
           open ? "translate-x-0" : "invisible -translate-x-full",
         )}
       >
-        <div className="flex items-start justify-between px-4 pb-3 pt-5">
-          <div className="flex items-center gap-3">
+        <div
+          className={cn(
+            "flex items-start justify-between px-4 pb-3 pt-5",
+            collapsed && "lg:flex-col lg:items-center lg:gap-2 lg:px-2",
+          )}
+        >
+          <div
+            className={cn(
+              "flex items-center gap-3",
+              collapsed && "lg:justify-center",
+            )}
+          >
             <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-accent text-lg font-semibold text-white shadow-sm">
               公
             </div>
-            <div>
+            <div className={cn(collapsed && "lg:hidden")}>
               <div className="text-sm font-semibold tracking-wide text-ink">
                 考公私塾
               </div>
@@ -113,98 +155,92 @@ export function Sidebar({
               </div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className={cn(
-              "flex h-8 w-8 items-center justify-center rounded-lg text-[#8a8475] hover:bg-[#e7e1d6]",
-              !compact && "lg:hidden",
+          <div className="flex items-center gap-1">
+            {onToggleCollapsed && !compact && (
+              <button
+                type="button"
+                onClick={onToggleCollapsed}
+                title={collapsed ? "展开侧边栏" : "折叠侧边栏"}
+                aria-label={collapsed ? "展开侧边栏" : "折叠侧边栏"}
+                aria-expanded={!collapsed}
+                className="hidden h-8 w-8 items-center justify-center rounded-lg text-[#8a8475] transition hover:bg-[#e7e1d6] lg:flex"
+              >
+                {collapsed ? (
+                  <PanelLeftOpen className="h-4 w-4" />
+                ) : (
+                  <PanelLeftClose className="h-4 w-4" />
+                )}
+              </button>
             )}
-            aria-label="关闭会话列表"
-          >
-            <X className="h-4 w-4" />
-          </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className={cn(
+                "flex h-8 w-8 items-center justify-center rounded-lg text-[#8a8475] hover:bg-[#e7e1d6]",
+                !compact && "lg:hidden",
+              )}
+              aria-label="关闭会话列表"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
-        <div className="px-3">
+        <div className={cn("px-3", collapsed && "lg:px-2")}>
           <button
             type="button"
             onClick={onNew}
-            className="flex w-full items-center justify-center gap-2 rounded-xl bg-ink px-3 py-2.5 text-xs font-medium text-white transition hover:opacity-90"
+            title="新对话"
+            aria-label="新对话"
+            className={cn(
+              "flex w-full items-center justify-center gap-2 rounded-xl bg-ink px-3 py-2.5 text-xs font-medium text-white transition hover:opacity-90",
+              collapsed && "lg:px-0",
+            )}
           >
             <Plus className="h-3.5 w-3.5" />
-            新对话
+            <span className={cn(collapsed && "lg:hidden")}>新对话</span>
           </button>
         </div>
 
-        <nav className={cn("mt-5 space-y-1 px-3", compact && "hidden")}>
-          <NavItem icon={<MessageSquare className="h-4 w-4" />} label="对话" active />
-          <Link
-            href="/exams"
-            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#5f5a4d] transition hover:bg-[#e7e1d6]"
-          >
-            <FileText className="h-4 w-4" />
-            考试中心
-          </Link>
-          <Link
-            href="/paper"
-            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#5f5a4d] transition hover:bg-[#e7e1d6]"
-          >
-            <ScanLine className="h-4 w-4" />
-            纸质批改
-          </Link>
-          <Link
-            href="/library"
-            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#5f5a4d] transition hover:bg-[#e7e1d6]"
-          >
-            <Library className="h-4 w-4" />
-            资料库
-          </Link>
-          <Link
-            href="/questions"
-            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#5f5a4d] transition hover:bg-[#e7e1d6]"
-          >
-            <ListChecks className="h-4 w-4" />
-            题库
-          </Link>
-          <Link
-            href="/knowledge"
-            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#5f5a4d] transition hover:bg-[#e7e1d6]"
-          >
-            <Sparkles className="h-4 w-4" />
-            知识挖掘
-          </Link>
-          <Link
-            href="/skills"
-            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#5f5a4d] transition hover:bg-[#e7e1d6]"
-          >
-            <MapIcon className="h-4 w-4" />
-            技能地图
-          </Link>
-          <Link
-            href="/dashboard"
-            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#5f5a4d] transition hover:bg-[#e7e1d6]"
-          >
-            <BarChart3 className="h-4 w-4" />
-            学情看板
-          </Link>
-          <Link
-            href="/cost"
-            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#5f5a4d] transition hover:bg-[#e7e1d6]"
-          >
-            <Wallet className="h-4 w-4" />
-            费用
-          </Link>
-          <Link
-            href="/settings"
-            className="flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium text-[#5f5a4d] transition hover:bg-[#e7e1d6]"
-          >
-            <Settings className="h-4 w-4" />
-            设置
-          </Link>
+        <nav
+          className={cn(
+            "mt-5 space-y-1 px-3",
+            compact && "hidden",
+            collapsed && "lg:px-2",
+          )}
+        >
+          {navItems.map((item) => {
+            const active = isNavActive(item.href);
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                aria-label={item.label}
+                title={collapsed ? item.label : undefined}
+                aria-current={active ? "page" : undefined}
+                className={cn(
+                  "flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition",
+                  collapsed && "lg:justify-center lg:px-0",
+                  active
+                    ? "bg-paper text-ink shadow-sm"
+                    : "text-[#5f5a4d] hover:bg-[#e7e1d6]",
+                )}
+              >
+                {item.icon}
+                <span className={cn(collapsed && "lg:hidden")}>
+                  {item.label}
+                </span>
+              </Link>
+            );
+          })}
         </nav>
 
-        <div className="mt-6 flex items-center justify-between px-4">
+        <div
+          className={cn(
+            "mt-6 flex items-center justify-between px-4",
+            collapsed && "lg:hidden",
+          )}
+        >
           <span className="text-[10px] font-semibold uppercase tracking-[0.16em] text-[#8a8475]">
             最近对话
           </span>
@@ -213,7 +249,12 @@ export function Sidebar({
           </span>
         </div>
 
-        <div className="scrollbar-thin mt-2 flex-1 overflow-y-auto px-3 pb-3">
+        <div
+          className={cn(
+            "scrollbar-thin mt-2 flex-1 overflow-y-auto px-3 pb-3",
+            collapsed && "lg:hidden",
+          )}
+        >
           {activeSessions.length === 0 ? (
             <div className="rounded-xl border border-dashed border-[#d8d0c4] px-3 py-4 text-xs leading-5 text-[#8a8475]">
               {sessions.length === 0
@@ -257,7 +298,13 @@ export function Sidebar({
           )}
         </div>
 
-        <div className={cn("border-t border-[#ddd6c8] p-3", compact && "hidden")}>
+        <div
+          className={cn(
+            "border-t border-[#ddd6c8] p-3",
+            compact && "hidden",
+            collapsed && "lg:hidden",
+          )}
+        >
           <Link
             href="/settings"
             className="flex items-center gap-3 rounded-xl px-2 py-2 transition hover:bg-[#e7e1d6]"
@@ -279,38 +326,6 @@ export function Sidebar({
         </div>
       </aside>
     </>
-  );
-}
-
-function NavItem({
-  icon,
-  label,
-  active = false,
-  badge,
-  disabled = false,
-}: {
-  icon: React.ReactNode;
-  label: string;
-  active?: boolean;
-  badge?: string;
-  disabled?: boolean;
-}) {
-  return (
-    <div
-      className={cn(
-        "flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium",
-        active ? "bg-paper text-ink shadow-sm" : "text-[#5f5a4d]",
-        disabled && "cursor-not-allowed opacity-65",
-      )}
-    >
-      {icon}
-      <span className="flex-1">{label}</span>
-      {badge && (
-        <span className="rounded-full bg-[#e7e1d6] px-1.5 py-0.5 text-[9px] text-[#8a8475]">
-          {badge}
-        </span>
-      )}
-    </div>
   );
 }
 

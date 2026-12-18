@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  ArrowLeft,
   BookOpen,
   CheckCircle2,
   ChevronDown,
@@ -903,16 +902,8 @@ export default function SettingsPage() {
   return (
     <div className="min-h-dvh bg-[var(--background)] text-ink">
       <header className="sticky top-0 z-10 border-b border-line bg-[#f7f4ee]/90 backdrop-blur">
-        <div className="mx-auto flex h-16 w-full max-w-4xl items-center justify-between px-4 sm:px-6">
-          <Link
-            href="/"
-            className="flex items-center gap-2 text-sm font-medium text-ink"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            返回首页
-          </Link>
+        <div className="mx-auto flex h-16 w-full max-w-4xl items-center px-4 sm:px-6">
           <div className="text-sm font-semibold">设置</div>
-          <div className="w-20" />
         </div>
       </header>
 

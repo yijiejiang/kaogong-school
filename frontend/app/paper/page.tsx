@@ -1,7 +1,6 @@
 "use client";
 
 import {
-  ArrowLeft,
   Camera,
   CheckCircle2,
   ChevronRight,
@@ -146,29 +145,14 @@ export default function PaperPage() {
   return (
     <main className="min-h-screen bg-[#f7f4ee] text-ink">
       <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <Link
-              href="/"
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-[#8a8475] hover:text-ink"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              返回首页
-            </Link>
-            <h1 className="mt-3 flex items-center gap-2 font-serif text-2xl font-semibold">
-              <ScanLine className="h-5 w-5 text-[#b08244]" />
-              纸质试卷批改
-            </h1>
-            <p className="mt-1.5 max-w-2xl text-xs leading-5 text-[#6b6459]">
-              拍下做完的纸质卷，多模态模型识别题目和你的作答。确认之后才写入题库、生成考试报告并更新学情。
-            </p>
-          </div>
-          <Link
-            href="/settings"
-            className="rounded-lg border border-[#d8d0c4] bg-white px-3 py-2 text-xs font-medium"
-          >
-            设置
-          </Link>
+        <div>
+          <h1 className="flex items-center gap-2 font-serif text-2xl font-semibold">
+            <ScanLine className="h-5 w-5 text-[#b08244]" />
+            纸质试卷批改
+          </h1>
+          <p className="mt-1.5 max-w-2xl text-xs leading-5 text-[#6b6459]">
+            拍下做完的纸质卷，多模态模型识别题目和你的作答。确认之后才写入题库、生成考试报告并更新学情。
+          </p>
         </div>
 
         {error && (

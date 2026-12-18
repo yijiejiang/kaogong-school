@@ -1,7 +1,5 @@
 "use client";
 
-import { SectionBackLink } from "@/components/SectionBackLink";
-
 import { MathText } from "@/components/Markdown";
 import {
   BadgeCheck,
@@ -294,8 +292,7 @@ export default function KnowledgeMiningPage() {
       <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <SectionBackLink origin="library" />
-            <h1 className="mt-3 flex items-center gap-2 font-serif text-2xl font-semibold">
+            <h1 className="flex items-center gap-2 font-serif text-2xl font-semibold">
               <Sparkles className="h-5 w-5 text-[#b08244]" />
               知识挖掘
             </h1>

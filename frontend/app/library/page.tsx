@@ -4,7 +4,6 @@ import { useChatRecord } from "@/components/ChatWorkspace";
 import { MathText } from "@/components/Markdown";
 import {
   AlertTriangle,
-  ArrowLeft,
   AudioLines,
   CheckCircle2,
   ChevronDown,
@@ -13,7 +12,6 @@ import {
   Globe2,
   Image as ImageIcon,
   Layers3,
-  ListChecks,
   Loader2,
   RefreshCw,
   Search,
@@ -367,32 +365,8 @@ export default function LibraryPage() {
   return (
     <div className="min-h-dvh bg-[var(--background)] text-ink">
       <header className="sticky top-0 z-10 border-b border-line bg-[#f7f4ee]/90 backdrop-blur">
-        <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between px-4 sm:px-6">
-          <Link
-            href="/"
-            className="flex items-center gap-2 text-sm font-medium text-ink"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            返回首页
-          </Link>
+        <div className="mx-auto flex h-16 w-full max-w-6xl items-center px-4 sm:px-6">
           <div className="text-sm font-semibold">资料库</div>
-          <div className="flex items-center gap-4 text-xs text-muted">
-            <Link
-              href="/questions?from=library"
-              className="inline-flex items-center gap-1 font-medium text-ink"
-            >
-              <ListChecks className="h-3.5 w-3.5" />
-              题库
-            </Link>
-            <Link
-              href="/knowledge?from=library"
-              className="inline-flex items-center gap-1 font-medium text-ink"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              知识挖掘
-            </Link>
-            <Link href="/settings">设置</Link>
-          </div>
         </div>
       </header>
 

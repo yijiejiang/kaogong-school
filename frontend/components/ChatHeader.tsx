@@ -1,5 +1,4 @@
-import { Maximize2, Menu, Minus, Settings2 } from "lucide-react";
-import Link from "next/link";
+import { Menu, Minus } from "lucide-react";
 
 import { agentMeta } from "@/lib/agents";
 import { cn } from "@/lib/utils";
@@ -55,14 +54,6 @@ export function ChatHeader({ author, onMenu, onMinimize }: ChatHeaderProps) {
 
       {onMinimize ? (
         <div className="flex shrink-0 items-center gap-1">
-          <Link
-            href="/"
-            aria-label="在首页展开聊天"
-            title="在首页展开聊天"
-            className="grid h-9 w-9 place-items-center rounded-lg text-muted hover:bg-accent-soft hover:text-ink"
-          >
-            <Maximize2 className="h-4 w-4" />
-          </Link>
           <button
             type="button"
             onClick={onMinimize}
@@ -75,13 +66,6 @@ export function ChatHeader({ author, onMenu, onMinimize }: ChatHeaderProps) {
         </div>
       ) : <div className="flex items-center gap-2">
         <NotificationBell />
-        <Link
-          href="/settings"
-          className="flex h-9 items-center gap-1.5 rounded-xl border border-line bg-paper px-3 text-xs font-medium text-ink transition hover:border-[#cfc4b5] hover:bg-white"
-        >
-          <Settings2 className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">设置</span>
-        </Link>
       </div>}
     </header>
   );

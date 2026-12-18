@@ -2,7 +2,6 @@
 
 import {
   AlertTriangle,
-  ArrowLeft,
   ArrowRight,
   BarChart3,
   BookOpen,
@@ -221,26 +220,8 @@ export default function DashboardPage() {
     <div className="min-h-dvh bg-[var(--background)] text-ink">
       <header className="sticky top-0 z-10 border-b border-line bg-[#f7f4ee]/90 backdrop-blur">
         <div className="mx-auto flex min-h-16 w-full max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <Link
-            href="/"
-            className="flex items-center gap-2 text-sm font-medium text-ink"
-          >
-            <ArrowLeft className="h-4 w-4" />
-            返回首页
-          </Link>
           <div className="text-sm font-semibold">学情看板</div>
-          <div className="flex items-center gap-3 text-xs text-muted">
-            <NotificationBell />
-            <Link href="/exams" className="hover:text-ink">
-              考试中心
-            </Link>
-            <Link href="/library" className="hover:text-ink">
-              资料库
-            </Link>
-            <Link href="/settings" className="hover:text-ink">
-              设置
-            </Link>
-          </div>
+          <NotificationBell />
         </div>
       </header>
 

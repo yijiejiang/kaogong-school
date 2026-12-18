@@ -4,12 +4,13 @@ import {
   AlertTriangle,
   ArrowRight,
   Loader2,
+  Menu,
   MessageCircle,
   Sparkles,
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { usePathname, useSearchParams } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { createContext, Suspense, useCallback, useContext, useEffect, useRef, useState } from "react";
 
 import { ChatHeader } from "@/components/ChatHeader";
@@ -74,19 +75,76 @@ export function useChatRecord(kind: ChatRecord["kind"], id: string | null) {
 
 export default function ChatWorkspace({ children }: { children: React.ReactNode }) {
   const userId = useUserId();
+  const pathname = usePathname();
   const [record, setRecord] = useState<ChatRecord | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const isHome = pathname === "/";
+
+  useEffect(() => {
+    try {
+      setSidebarCollapsed(
+        window.localStorage.getItem("kaogong.sidebar.collapsed") === "1",
+      );
+    } catch {
+      // Ignore storage failures; the sidebar stays expanded.
+    }
+  }, []);
+
+  const toggleSidebarCollapsed = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(
+          "kaogong.sidebar.collapsed",
+          next ? "1" : "0",
+        );
+      } catch {
+        // Ignore storage failures; the toggle still works for this session.
+      }
+      return next;
+    });
+  }, []);
+
   return (
     <ChatRecordContext.Provider value={setRecord}>
-      {children}
+      {isHome ? (
+        children
+      ) : (
+        <div
+          className={cn(
+            "min-h-dvh transition-[padding] duration-200",
+            sidebarCollapsed ? "lg:pl-16" : "lg:pl-72",
+          )}
+        >
+          {children}
+        </div>
+      )}
       <Suspense fallback={null}>
-        <Chat userId={userId} key={userId} record={record} />
+        <Chat
+          userId={userId}
+          key={userId}
+          record={record}
+          collapsed={sidebarCollapsed}
+          onToggleCollapsed={toggleSidebarCollapsed}
+        />
       </Suspense>
     </ChatRecordContext.Provider>
   );
 }
 
-function Chat({ userId, record }: { userId: string; record: ChatRecord | null }) {
+function Chat({
+  userId,
+  record,
+  collapsed,
+  onToggleCollapsed,
+}: {
+  userId: string;
+  record: ChatRecord | null;
+  collapsed: boolean;
+  onToggleCollapsed: () => void;
+}) {
   const pathname = usePathname();
+  const router = useRouter();
   const compact = pathname !== "/";
   const searchParams = useSearchParams();
   const attemptId = (!compact && searchParams.get("attempt")) || "";
@@ -115,6 +173,7 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
   const [error, setError] = useState<string | null>(null);
   const [settings, setSettings] = useState<SettingsBundle | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [navOpen, setNavOpen] = useState(false);
   const [headerAuthor, setHeaderAuthor] = useState("counselor");
   // 点了「继续问这位老师」但还没发出去时，记住下一条消息要绕过辅导员
   const [continueWith, setContinueWith] = useState<string | null>(null);
@@ -215,7 +274,8 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
 
   useEffect(() => {
     setSidebarOpen(false);
-  }, [compact]);
+    setNavOpen(false);
+  }, [compact, pathname]);
 
   function minimize() {
     restoreFocusRef.current = true;
@@ -781,6 +841,45 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
 
   return (
     <>
+      {compact && (
+        <>
+          <button
+            type="button"
+            onClick={() => setNavOpen(true)}
+            aria-label="打开导航"
+            aria-controls="persistent-sidebar"
+            className="fixed bottom-[calc(max(1rem,env(safe-area-inset-bottom))+3.75rem)] right-[max(1rem,env(safe-area-inset-right))] z-40 flex h-12 w-12 items-center justify-center rounded-full border border-line bg-paper text-ink shadow-lg transition hover:border-[#cfc4b5] lg:hidden"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+          <div id="persistent-sidebar">
+            <Sidebar
+              sessions={sessions}
+              activeSessionId={activeSessionId}
+              onSelect={(id) => {
+                setNavOpen(false);
+                if (compact) router.push("/");
+                void selectSession(id);
+              }}
+              onNew={() => {
+                setNavOpen(false);
+                newChat();
+                if (compact) router.push("/");
+              }}
+              onTogglePin={(id, pinned) => void toggleSessionFlag(id, { pinned })}
+              onToggleArchive={(id, archived) =>
+                void toggleSessionFlag(id, { archived })
+              }
+              settings={settings}
+              open={navOpen}
+              onClose={() => setNavOpen(false)}
+              persistent
+              collapsed={collapsed}
+              onToggleCollapsed={onToggleCollapsed}
+            />
+          </div>
+        </>
+      )}
       {compact && !open && (
         <button
           ref={launcherRef}
@@ -828,6 +927,8 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
           open={sidebarOpen}
           onClose={() => setSidebarOpen(false)}
           compact={compact}
+          collapsed={compact ? false : collapsed}
+          onToggleCollapsed={compact ? undefined : onToggleCollapsed}
         />
 
         <div className="flex min-w-0 flex-1 flex-col" role={compact ? undefined : "main"}>

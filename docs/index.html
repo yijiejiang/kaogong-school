@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#f7f4ee">
 <link rel="icon" href="data:,">
 <title>考公私塾 · 功能使用说明</title>
-<meta name="description" content="考公私塾的功能使用说明：单助手与 DeepSeek Harness、资料库与套卷识别、题库复核、原卷作答与 PDF 批注、考试、纸质批改、知识演示、技能地图、阶段学情和 iPad，配实际界面截图。">
+<meta name="description" content="考公私塾的功能使用说明：单助手与 DeepSeek Harness（独立模型接入、OpenCode Go）、@资料引用、思考过程折叠、资料库与套卷识别、题库复核、原卷作答与 PDF 批注、考试、纸质批改、知识演示、技能地图、阶段学情和 iPad，配实际界面截图。">
 <style>
 :root{
   --bg:#f7f4ee; --paper:#fffdf8; --ink:#1f2328; --body:#3f3a32;
@@ -213,7 +213,7 @@ footer a{color:var(--muted)}
     <div class="kicker">使用说明 · 图文版</div>
     <h1>把考公学习，收进一个对话框</h1>
     <p class="lead">
-      资料、题库、知识、技能、套卷、出卷、改卷、学情都放在一起。默认由单助手直接处理，复杂问题可以手动交给
+      资料、题库、知识、技能、套卷、出卷、改卷、学情都放在一起。默认由单助手直接处理，输入 @ 可引用资料作为上下文，复杂问题可以手动交给
       DeepSeek Harness 兜底；这份页面按「想做什么」组织，每一步都配了实际界面截图，方便第一次使用时快速找到入口。
     </p>
     <div class="hero-actions">
@@ -222,6 +222,8 @@ footer a{color:var(--muted)}
     </div>
     <div class="chips">
       <span class="chip">单助手 &amp; DeepSeek Harness</span>
+      <span class="chip">@资料引用</span>
+      <span class="chip">DSH 独立模型 &amp; OpenCode Go</span>
       <span class="chip">资料入库与逐页识别</span>
       <span class="chip">套卷自动识别</span>
       <span class="chip">题库复核</span>
@@ -257,6 +259,7 @@ footer a{color:var(--muted)}
           <li><b>配置模型。</b>设置 → 模型接入：选择平台预设，或填 Base URL、API Key、默认模型，点「测试」确认能通；每个功能角色和用途都可以单独指定模型，页面顶部的「模型使用一览」会显示实际生效的配置。</li>
           <li><b>选择对话模式。</b>默认开启单助手试点；设置 → 模型接入里的开关可以切回原有辅导员分派流程，下一条消息生效。</li>
           <li><b>补充可选能力。</b>DeepSeek 官方 Key 用于联网搜索、扫描 PDF OCR、答案册识别和官方 ASR；多模态模型用于纸质批改、图片型 PDF 识题、答案和题图复核；语音转写模型用于语音输入和视频笔记。</li>
+          <li><b>DeepSeek Harness（可选）。</b>设置 → 模型接入的「DeepSeek Harness（DSH）」板块可以单独配置 Base URL、API Key 和模型，支持 DeepSeek 官方与 OpenCode Go 订阅：选 OpenCode Go 预设后可一键拉取模型目录，点「测试 DSH」验证连通性；OpenCode Go 会自动附带 <code>x-opencode-session</code> 请求头，Key 留空时沿用全局 OpenCode Go Key。</li>
           <li><b>连接手机 / iPad。</b>网页设置页有二维码；iOS App 里「设置 → 扫码连接」即可，不在同一网络时用 Tailscale。</li>
         </ol>
         <p>每个老师角色可以单独配模型：日常问答用便宜的，出卷和改卷换强一点的，也可以接不同供应商。</p>
@@ -275,13 +278,14 @@ footer a{color:var(--muted)}
     <div class="sec-head">
       <div class="sec-num">02 · 对话</div>
       <h2>不用想找谁，直接问</h2>
-      <p>默认单助手直接处理学情、答卷、技能、资料维护和题库复核；也可以随时切回原有辅导员分派模式。回答上方的「执行过程」能看到转接、工具调用、参数和结果；复杂问题可手动 @ DeepSeek Harness 兜底。</p>
+      <p>默认单助手直接处理学情、答卷、技能、资料维护和题库复核；也可以随时切回原有辅导员分派模式。回答上方的「思考与执行过程」能看到转接、工具调用、参数和结果，思考过程只展示最新一段，较早的思考合并折叠；复杂问题可手动 @ DeepSeek Harness 兜底。</p>
     </div>
     <div class="feature reverse">
       <div class="copy">
         <h3>常用操作</h3>
         <ul>
-          <li>想让它基于某份资料回答，先把资料入库，再说「按《资料名》回答」。</li>
+          <li><b>@资料提问：</b>输入框输入 <code>@</code> 或点「@资料」选择一份或多份资料再提问；助手会按问题检索被 @ 资料的相关片段，需要时读取原页、套卷或资料状态，并注明资料名和页码。消息里 @ 的资料同样会交给 DeepSeek Harness 作为上下文。</li>
+          <li><b>思考与执行过程：</b>工具卡片默认折叠成一行，点开看参数和结果；多段思考只保留「最新思考过程」，之前的思考合并为一张可展开的折叠卡片，不再逐段占用位置。</li>
           <li>让答疑老师讲完一道题后，说「保存到知识挖掘」，这条分析才会进入知识库。</li>
           <li>左侧会话可以置顶和归档；回答进行中也能切换到其它会话，原会话在后台继续并保留进度。</li>
           <li>输入框旁的麦克风可以直接语音提问，转写后按普通消息发送。</li>
@@ -512,7 +516,7 @@ footer a{color:var(--muted)}
         <h3>iOS / iPad 专属</h3>
         <ul>
           <li>扫码连接：设置 → 扫码连接；连接历史里可以切换后端。</li>
-          <li>对话：语音输入、执行过程、会话置顶归档，回答期间也能切换会话。</li>
+          <li>对话：语音输入、@资料引用、思考与执行过程、会话置顶归档，回答期间也能切换会话。</li>
           <li>原卷作答：看 PDF 原卷、电子答题卡作答，倒计时可暂停，时间到手动交卷；iPad「专注答题」收起外层界面，分题草稿纸用 Apple Pencil 手写。</li>
           <li>原卷 PDF 批注：iPad 上直接在 PDF 上书写，笔尖颜色和粗细可调，支持双击切换笔尖 / 橡皮擦。</li>
           <li>阶段学情与批改报告：周期对比、逐题对错、解析和原卷定位，错题可先生成解析。</li>
@@ -575,11 +579,15 @@ footer a{color:var(--muted)}
       </details>
       <details>
         <summary>费用怎么算？</summary>
-        <p>费用页按渠道统计：按月订阅的平台不计单次费用，DeepSeek 官方按官网价（含高峰 / 空闲时段），本地 Ollama 记作免费；设置页可以调整单价。搜索、抓取、OCR、语音转写、知识抽取以及 DeepSeek Harness 对话/阶段报告的 token 用量都会记录。</p>
+        <p>费用页按渠道、角色和服务统计：按月订阅的平台不计单次费用，DeepSeek 官方按官网价（含高峰 / 空闲时段），本地 Ollama 记作免费；设置页可以调整单价。搜索、抓取、OCR、语音转写、知识抽取以及 DeepSeek Harness 对话/阶段报告的 token 用量都会记录，并按「DeepSeek Harness」角色和实际渠道（含「已接入渠道」里的 DSH 端点与模型）计入统计；OpenCode Go 订阅按包月处理。</p>
+      </details>
+      <details>
+        <summary>怎么让助手基于某份资料回答？</summary>
+        <p>在聊天输入框输入 <code>@</code> 或点「@资料」，从资料库选择一份或多份资料后再提问；选中的资料会以标签显示在输入区上方，也可以在发送前移除。助手会按问题按需检索被 @ 资料的片段，需要时读取原页、套卷或资料状态，并注明资料名和页码；@ 的资料对普通助手和 DeepSeek Harness 都生效。</p>
       </details>
       <details>
         <summary>DeepSeek Harness 是做什么的？</summary>
-        <p>它是手动兜底入口：在输入区点「@DeepSeek Harness」即可把当前问题交给它。它会实时展示思考过程，工具调用卡片默认折叠成一行，点开可看参数和结果；可以直接核对套卷答案、处理题库待复核题、重裁题图和重新解析套卷。运行中支持切换会话，长任务默认最长 30 分钟。</p>
+        <p>它是手动兜底入口：在输入区点「@DeepSeek Harness」即可把当前问题交给它。它会实时展示思考过程，只展示最新一段思考，较早的思考合并折叠；工具调用卡片默认折叠成一行，点开可看参数和结果；可以直接核对套卷答案、处理题库待复核题、重裁题图和重新解析套卷。它的 LLM 可以在设置 → 模型接入 → DeepSeek Harness（DSH）里单独配置，支持 DeepSeek 官方和 OpenCode Go 模型。运行中支持切换会话，长任务默认最长 30 分钟。</p>
       </details>
       <details>
         <summary>题本套卷识别或答案待核对怎么办？</summary>
