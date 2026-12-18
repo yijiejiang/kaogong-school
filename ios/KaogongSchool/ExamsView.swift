@@ -745,11 +745,6 @@ struct PaperSetSourcePreview: View {
 }
 
 private struct ExamPlayerView: View {
-    private struct ImagePreview: Identifiable {
-        let url: URL
-        var id: URL { url }
-    }
-
     let examId: String
     let existingAttemptId: String?
 
@@ -789,7 +784,10 @@ private struct ExamPlayerView: View {
     @State private var questionTool = ScratchToolState()
     @State private var showAnswerTools = false
     @State private var previousQuestionHeaderHeight: CGFloat = 0
-    @State private var imagePreview: ImagePreview?
+    @State private var imagePreview: ExamImagePreviewRequest?
+    @State private var inkRevision = 0
+    @State private var paperImageFrames: [URL: CGRect] = [:]
+    @State private var paperDrawingOrigin: CGPoint = .zero
     @StateObject private var questionInk = ExamQuestionInkStore()
 
     /// 横屏时左右分屏，竖屏时上下分屏。
@@ -904,7 +902,21 @@ private struct ExamPlayerView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { questionInk.flush() }
         }
-        .fullScreenCover(item: $imagePreview) { ExamImagePreview(url: $0.url) }
+        .fullScreenCover(item: $imagePreview, onDismiss: {
+            questionInk.flush()
+            inkRevision += 1
+        }) { request in
+            ExamImagePreview(
+                request: request,
+                inkFile: questionInk.file(
+                    attemptId: attempt?.attemptId ?? "",
+                    questionId: request.questionId,
+                    block: "paper"
+                ),
+                store: questionInk,
+                toolState: $questionTool
+            )
+        }
     }
 
     private func loadExamPdf(path: String, questions: [ExamQuestion]) async {
@@ -960,6 +972,60 @@ private struct ExamPlayerView: View {
         guard attempt?.exam.source == "paper_set", let number = question.questionNo,
               number > 0 else { return nil }
         return number
+    }
+
+    private var currentQuestion: ExamQuestion? {
+        guard let attempt, attempt.exam.questions.indices.contains(scratchIndex) else {
+            return nil
+        }
+        return attempt.exam.questions[scratchIndex]
+    }
+
+    private func currentQuestionImageURL() -> URL? {
+        guard let question = currentQuestion else { return nil }
+        let paths = ([question.imageURL] + (question.materialImages ?? []))
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+        for path in paths {
+            if APIClient.shared.frameURL(path) != nil { return APIClient.shared.frameURL(path) }
+        }
+        return nil
+    }
+
+    private func imageBlock(for url: URL, question: ExamQuestion) -> String {
+        if let path = question.imageURL, APIClient.shared.frameURL(path) == url {
+            return "original"
+        }
+        if let index = (question.materialImages ?? []).firstIndex(where: {
+            APIClient.shared.frameURL($0) == url
+        }) {
+            return "material-image-\(index)"
+        }
+        return "original"
+    }
+
+    private func previewRequest(
+        url: URL, rect: CGRect, origin: CGPoint, question: ExamQuestion
+    ) -> ExamImagePreviewRequest {
+        ExamImagePreviewRequest(
+            url: url,
+            questionId: question.id,
+            block: imageBlock(for: url, question: question),
+            imageRect: rect,
+            drawingOrigin: origin
+        )
+    }
+
+    private func openCurrentQuestionImage() {
+        guard let question = currentQuestion, let url = currentQuestionImageURL() else {
+            return
+        }
+        imagePreview = previewRequest(
+            url: url,
+            rect: paperImageFrames[url] ?? .zero,
+            origin: paperDrawingOrigin,
+            question: question
+        )
     }
 
     private func selectQuestion(_ index: Int) {
@@ -1081,6 +1147,18 @@ private struct ExamPlayerView: View {
             }
 
             Spacer(minLength: 0)
+
+            if !submitted, currentQuestionImageURL() != nil {
+                Button {
+                    showAnswerTools = false
+                    openCurrentQuestionImage()
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("放大题图并涂写")
+            }
 
             Button {
                 showAnswerTools.toggle()
@@ -1513,9 +1591,18 @@ private struct ExamPlayerView: View {
                 store: questionInk, writing: questionWriting && !submitted && !busy,
                 tool: questionTool.tool,
                 acceptsPencilTap: !scratchVisible.wrappedValue || pencilTargetsQuestion,
+                revision: inkRevision,
                 onPencilTap: { questionTool.doubleTap($0) },
                 onBeginDrawing: { pencilTargetsQuestion = true },
-                onOpenImage: { imagePreview = ImagePreview(url: $0) }
+                onOpenImage: { url, rect, origin in
+                    imagePreview = previewRequest(
+                        url: url, rect: rect, origin: origin, question: question
+                    )
+                },
+                onLayout: { frames, origin in
+                    paperImageFrames = frames
+                    paperDrawingOrigin = origin
+                }
             ) {
                 questionView(index: scratchIndex + 1, question: question)
             }
@@ -1734,9 +1821,12 @@ private struct ExamPlayerView: View {
                 switch phase {
                 case .success(let image):
                     questionInkBlock(block, question: question) {
-                        Button {
-                            imagePreview = ImagePreview(url: url)
-                        } label: {
+                        ExamQuestionImageButton(
+                            url: url,
+                            questionId: question.id,
+                            block: block,
+                            onOpen: { imagePreview = $0 }
+                        ) {
                             image.resizable().scaledToFit()
                                 .overlay(alignment: .bottomTrailing) {
                                     Image(systemName: "arrow.up.left.and.arrow.down.right")

@@ -99,6 +99,7 @@
 
 | 日期 | 更新 |
 |---|---|
+| 2026-12-18 | iPad 题图支持放大涂写：点击答题栏放大按钮或题图进入可双指缩放 / 拖动的放大页，直接用 Apple Pencil 在 1×–5× 缩放的题图上书写、擦除；笔迹自动换算并同步回题面涂写 |
 | 2026-12-18 | 费用页新增「按角色」统计并展示 DSH 独立渠道：DeepSeek Harness 对话/阶段报告的 token 用量和费用按「DeepSeek Harness」角色与实际渠道计入，OpenCode Go 订阅按包月处理 |
 | 2026-12-18 | 设置页模型接入新增 DeepSeek Harness（DSH）独立 LLM 配置：可单独设置 Base URL / API Key / 模型并测试连通性；支持 OpenCode Go 订阅模型（自动走 OpenAI 兼容网关并附带 x-opencode-session 请求头；Key 可单独填写或沿用全局 OpenCode Go Key），留空 Base URL 沿用 DeepSeek 官方配置 |
 | 2026-12-18 | 聊天输入框支持 @资料：输入 @ 或点「@资料」选择一份或多份资料，助手回答时会按问题检索被 @ 资料的相关片段，需要时再读取原页、套卷或资料状态，并注明资料名和页码；Web 与 iPad 同步 |

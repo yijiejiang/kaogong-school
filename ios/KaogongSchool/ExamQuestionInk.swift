@@ -9,6 +9,7 @@ final class ExamQuestionInkStore: ObservableObject {
         .appending(path: "ExamQuestionInk", directoryHint: .isDirectory)
     private let log = Logger(subsystem: "KaogongSchool", category: "ExamQuestionInk")
     private var pending: [URL: PKDrawing] = [:]
+    private var cache: [URL: PKDrawing] = [:]
     private var saveTask: Task<Void, Never>?
 
     func file(attemptId: String, questionId: String, block: String) -> URL {
@@ -19,13 +20,16 @@ final class ExamQuestionInkStore: ObservableObject {
 
     func load(_ file: URL) -> PKDrawing {
         if let drawing = pending[file] { return drawing }
+        if let drawing = cache[file] { return drawing }
         guard let data = try? Data(contentsOf: file),
               let drawing = try? PKDrawing(data: data) else { return PKDrawing() }
+        cache[file] = drawing
         return drawing
     }
 
     func update(_ drawing: PKDrawing, at file: URL) {
         pending[file] = drawing
+        cache[file] = drawing
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(350))
@@ -51,6 +55,64 @@ final class ExamQuestionInkStore: ObservableObject {
     }
 }
 
+struct ExamImagePreviewRequest: Identifiable {
+    let url: URL
+    let questionId: String
+    let block: String
+    /// 图片在“整张题面”坐标里的显示区域（尚未应用外层缩放）。
+    let imageRect: CGRect
+    /// 整张题面画布里保存笔迹时使用的偏移。
+    let drawingOrigin: CGPoint
+
+    var id: String { "\(questionId)|\(block)|\(url.absoluteString)" }
+}
+
+private struct ExamImageFramesKey: EnvironmentKey {
+    static let defaultValue: [URL: CGRect] = [:]
+}
+
+private struct ExamPaperDrawingOriginKey: EnvironmentKey {
+    static let defaultValue: CGPoint = .zero
+}
+
+extension EnvironmentValues {
+    var examImageFrames: [URL: CGRect] {
+        get { self[ExamImageFramesKey.self] }
+        set { self[ExamImageFramesKey.self] = newValue }
+    }
+
+    var examPaperDrawingOrigin: CGPoint {
+        get { self[ExamPaperDrawingOriginKey.self] }
+        set { self[ExamPaperDrawingOriginKey.self] = newValue }
+    }
+}
+
+/// 题面里的图片按钮：在实际渲染位置读取题面坐标，再把图片位置一起交给放大涂写页。
+struct ExamQuestionImageButton<Label: View>: View {
+    let url: URL
+    let questionId: String
+    let block: String
+    let onOpen: (ExamImagePreviewRequest) -> Void
+    @ViewBuilder let label: () -> Label
+
+    @Environment(\.examImageFrames) private var imageFrames
+    @Environment(\.examPaperDrawingOrigin) private var drawingOrigin
+
+    var body: some View {
+        Button {
+            onOpen(ExamImagePreviewRequest(
+                url: url,
+                questionId: questionId,
+                block: block,
+                imageRect: imageFrames[url] ?? .zero,
+                drawingOrigin: drawingOrigin
+            ))
+        } label: {
+            label()
+        }
+    }
+}
+
 /// Render paper and ink in the same coordinates even when the enclosing pane shrinks.
 struct ExamQuestionPaper<Content: View>: View {
     let availableWidth: CGFloat
@@ -61,12 +123,13 @@ struct ExamQuestionPaper<Content: View>: View {
     let writing: Bool
     let tool: PKTool
     let acceptsPencilTap: Bool
+    let revision: Int
     let onPencilTap: (UIPencilPreferredAction) -> Void
     let onBeginDrawing: () -> Void
-    let onOpenImage: (URL) -> Void
+    let onOpenImage: (URL, CGRect, CGPoint) -> Void
+    let onLayout: (([URL: CGRect], CGPoint) -> Void)?
     @ViewBuilder let content: () -> Content
     @State private var contentHeight: CGFloat?
-    @State private var drawing: PKDrawing?
     @State private var imageFrames: [URL: CGRect] = [:]
 
     private let contentWidth: CGFloat = 644
@@ -75,36 +138,41 @@ struct ExamQuestionPaper<Content: View>: View {
         let width = max(1, availableWidth)
         let scale = min(1, width / contentWidth)
         let paperWidth = width / scale
+        let origin = CGPoint(x: (paperWidth - contentWidth) / 2, y: drawingOriginY)
+        let drawing = store.load(file)
         content()
             .frame(width: contentWidth)
             .frame(width: paperWidth)
             .frame(minHeight: max(0, availableHeight) / scale, alignment: .top)
             .coordinateSpace(name: "exam-question-paper")
-            .onPreferenceChange(ExamImageFrames.self) { imageFrames = $0 }
+            .environment(\.examImageFrames, imageFrames)
+            .environment(\.examPaperDrawingOrigin, origin)
+            .onPreferenceChange(ExamImageFrames.self) { frames in
+                imageFrames = frames
+                onLayout?(frames, origin)
+            }
             .overlay {
-                if let drawing {
-                    ScratchCanvas(
-                        questionId: file.path, revision: 0, initialDrawing: drawing, tool: tool,
-                        onChanged: { _, value in store.update(value, at: file) },
-                        onPencilTap: onPencilTap, acceptsPencilTap: writing && acceptsPencilTap,
-                        onBeginDrawing: onBeginDrawing, pencilOverlay: true,
-                        drawingOrigin: CGPoint(x: (paperWidth - contentWidth) / 2, y: drawingOriginY),
-                        onFingerTap: { point in
-                            if let url = imageFrames.first(where: { $0.value.contains(point) })?.key {
-                                onOpenImage(url)
-                            }
+                ScratchCanvas(
+                    questionId: file.path, revision: revision, initialDrawing: drawing, tool: tool,
+                    onChanged: { _, value in store.update(value, at: file) },
+                    onPencilTap: onPencilTap, acceptsPencilTap: writing && acceptsPencilTap,
+                    onBeginDrawing: onBeginDrawing, pencilOverlay: true,
+                    drawingOrigin: origin,
+                    onFingerTap: { point in
+                        if let url = imageFrames.first(where: { $0.value.contains(point) })?.key,
+                           let rect = imageFrames[url] {
+                            onOpenImage(url, rect, origin)
                         }
-                    )
-                    .allowsHitTesting(writing)
-                    .accessibilityHidden(true)
-                }
+                    }
+                )
+                .allowsHitTesting(writing)
+                .accessibilityHidden(true)
             }
             .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
                 contentHeight = height
             }
             .scaleEffect(scale, anchor: .topLeading)
             .frame(width: width, height: contentHeight.map { $0 * scale }, alignment: .topLeading)
-            .task(id: file) { drawing = store.load(file) }
     }
 }
 
@@ -147,16 +215,43 @@ struct LegacyExamInk<Content: View>: View {
 }
 
 struct ExamImagePreview: View {
-    let url: URL
+    let request: ExamImagePreviewRequest
+    let inkFile: URL
+    let store: ExamQuestionInkStore
+    @Binding var toolState: ScratchToolState
     @Environment(\.dismiss) private var dismiss
     @State private var image: UIImage?
     @State private var failed = false
+    @State private var drawing = PKDrawing()
+    @State private var revision = 0
+    @State private var hasInk = false
+    @State private var prepared = false
+
+    private var canAnnotate: Bool {
+        request.imageRect.width > 1 && request.imageRect.height > 1
+    }
 
     var body: some View {
         NavigationStack {
             Group {
                 if let image {
-                    ZoomableExamImage(image: image)
+                    if canAnnotate {
+                        VStack(spacing: 0) {
+                            ExamImageZoomCanvas(
+                                image: image,
+                                drawing: drawing,
+                                revision: revision,
+                                tool: toolState.tool,
+                                acceptsPencilTap: true,
+                                onChanged: handleDrawing,
+                                onPencilTap: { action in toolState.doubleTap(action) }
+                            )
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            annotationBar
+                        }
+                    } else {
+                        ZoomableExamImage(image: image)
+                    }
                 } else if failed {
                     ContentUnavailableView("图片加载失败", systemImage: "photo")
                 } else {
@@ -164,7 +259,7 @@ struct ExamImagePreview: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationTitle("题图")
+            .navigationTitle(canAnnotate ? "题图 · 放大涂写" : "题图")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
@@ -172,15 +267,379 @@ struct ExamImagePreview: View {
                 }
             }
         }
-        .task(id: url) {
+        .task(id: request.id) {
             do {
-                let (data, _) = try await URLSession.shared.data(from: url)
+                let (data, _) = try await URLSession.shared.data(from: request.url)
                 guard !Task.isCancelled else { return }
-                image = UIImage(data: data)
-                failed = image == nil
+                let loaded = UIImage(data: data)
+                image = loaded
+                failed = loaded == nil
+                if let loaded { prepareDrawing(for: loaded) }
             } catch {
                 if !Task.isCancelled { failed = true }
             }
+        }
+        .onDisappear {
+            store.flush()
+        }
+    }
+
+    private var annotationBar: some View {
+        VStack(spacing: 6) {
+            Text("双指缩放、单指拖动，Apple Pencil 涂写；笔迹会自动同步到题面涂写")
+                .font(.caption2)
+                .foregroundStyle(Theme.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            ScratchToolbar(
+                color: $toolState.color,
+                width: $toolState.width,
+                eraser: $toolState.eraser,
+                onToolChange: { toolState.apply() },
+                onClear: clearDrawing,
+                canClear: hasInk
+            )
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(Theme.paper)
+        .overlay(alignment: .top) {
+            Rectangle().fill(Theme.line).frame(height: 1)
+        }
+    }
+
+    private func prepareDrawing(for image: UIImage) {
+        guard canAnnotate, !prepared, image.size.width > 0, image.size.height > 0 else { return }
+        prepared = true
+        let paper = store.load(inkFile)
+        let localized = ExamImageInkBridge.localizedDrawing(
+            from: paper, imageRect: request.imageRect,
+            drawingOrigin: request.drawingOrigin, imageSize: image.size
+        )
+        drawing = localized
+        hasInk = !localized.strokes.isEmpty
+        revision += 1
+    }
+
+    private func handleDrawing(_ value: PKDrawing) {
+        guard canAnnotate, let image else { return }
+        drawing = value
+        hasInk = !value.strokes.isEmpty
+        persist(value, imageSize: image.size)
+    }
+
+    private func persist(_ value: PKDrawing, imageSize: CGSize) {
+        let paper = store.load(inkFile)
+        let merged = ExamImageInkBridge.mergedPaperDrawing(
+            paper: paper, imageDrawing: value,
+            imageRect: request.imageRect, drawingOrigin: request.drawingOrigin,
+            imageSize: imageSize
+        )
+        store.update(merged, at: inkFile)
+    }
+
+    private func clearDrawing() {
+        guard canAnnotate, let image else { return }
+        drawing = PKDrawing()
+        hasInk = false
+        revision += 1
+        persist(PKDrawing(), imageSize: image.size)
+    }
+}
+
+/// 放大题图里写下的笔迹与整张题面的 `paper` 笔迹互相换算。
+enum ExamImageInkBridge {
+    static func touchesImage(_ stroke: PKStroke, imageRect: CGRect, drawingOrigin: CGPoint) -> Bool {
+        let displayBounds = stroke.renderBounds.offsetBy(
+            dx: drawingOrigin.x, dy: drawingOrigin.y
+        )
+        return displayBounds.intersects(imageRect)
+    }
+
+    static func localizedDrawing(
+        from paper: PKDrawing, imageRect: CGRect,
+        drawingOrigin: CGPoint, imageSize: CGSize
+    ) -> PKDrawing {
+        guard imageRect.width > 0, imageRect.height > 0,
+              imageSize.width > 0, imageSize.height > 0 else { return PKDrawing() }
+        let strokes = paper.strokes.filter {
+            touchesImage($0, imageRect: imageRect, drawingOrigin: drawingOrigin)
+        }
+        guard !strokes.isEmpty else { return PKDrawing() }
+        let sx = imageSize.width / imageRect.width
+        let sy = imageSize.height / imageRect.height
+        let transform = CGAffineTransform(
+            a: sx, b: 0, c: 0, d: sy,
+            tx: (drawingOrigin.x - imageRect.minX) * sx,
+            ty: (drawingOrigin.y - imageRect.minY) * sy
+        )
+        return PKDrawing(strokes: strokes).transformed(using: transform)
+    }
+
+    static func mergedPaperDrawing(
+        paper: PKDrawing, imageDrawing: PKDrawing,
+        imageRect: CGRect, drawingOrigin: CGPoint, imageSize: CGSize
+    ) -> PKDrawing {
+        guard imageRect.width > 0, imageRect.height > 0,
+              imageSize.width > 0, imageSize.height > 0 else { return paper }
+        let kept = paper.strokes.filter {
+            !touchesImage($0, imageRect: imageRect, drawingOrigin: drawingOrigin)
+        }
+        let sx = imageRect.width / imageSize.width
+        let sy = imageRect.height / imageSize.height
+        let transform = CGAffineTransform(
+            a: sx, b: 0, c: 0, d: sy,
+            tx: imageRect.minX - drawingOrigin.x,
+            ty: imageRect.minY - drawingOrigin.y
+        )
+        let converted = imageDrawing.transformed(using: transform).strokes
+        return PKDrawing(strokes: kept + converted)
+    }
+}
+
+private struct ExamImageZoomCanvas: UIViewRepresentable {
+    let image: UIImage
+    let drawing: PKDrawing
+    let revision: Int
+    let tool: PKTool
+    let acceptsPencilTap: Bool
+    let onChanged: (PKDrawing) -> Void
+    let onPencilTap: (UIPencilPreferredAction) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> ExamImageInkView {
+        let view = ExamImageInkView()
+        view.onDrawingChanged = { [weak coordinator = context.coordinator] value in
+            coordinator?.parent.onChanged(value)
+        }
+        view.onPencilTap = { [weak coordinator = context.coordinator] action in
+            coordinator?.parent.onPencilTap(action)
+        }
+        view.apply(
+            image: image, drawing: drawing, tool: tool,
+            acceptsPencilTap: acceptsPencilTap
+        )
+        context.coordinator.lastRevision = revision
+        context.coordinator.lastImage = ObjectIdentifier(image)
+        return view
+    }
+
+    func updateUIView(_ view: ExamImageInkView, context: Context) {
+        context.coordinator.parent = self
+        view.setTool(tool)
+        view.setPencilTapEnabled(acceptsPencilTap)
+        let imageIdentity = ObjectIdentifier(image)
+        let imageChanged = context.coordinator.lastImage != imageIdentity
+        if imageChanged || context.coordinator.lastRevision != revision {
+            context.coordinator.lastImage = imageIdentity
+            context.coordinator.lastRevision = revision
+            if imageChanged { view.setImage(image) }
+            view.setDrawing(drawing)
+        }
+    }
+
+    final class Coordinator {
+        var parent: ExamImageZoomCanvas
+        var lastRevision = -1
+        var lastImage: ObjectIdentifier?
+
+        init(_ parent: ExamImageZoomCanvas) {
+            self.parent = parent
+        }
+    }
+}
+
+@MainActor
+private final class ExamImageInkView: UIView, UIScrollViewDelegate,
+    PKCanvasViewDelegate, UIPencilInteractionDelegate
+{
+    private let scrollView = UIScrollView()
+    private let contentView = UIView()
+    private let imageView = UIImageView()
+    private let canvasView = PKCanvasView()
+    private let pencilInteraction = UIPencilInteraction()
+    private var imageSize = CGSize.zero
+    private var lastViewport = CGSize.zero
+    private var fitted = false
+    private var suppressChanges = false
+
+    var onDrawingChanged: ((PKDrawing) -> Void)?
+    var onPencilTap: ((UIPencilPreferredAction) -> Void)?
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        configure()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configure()
+    }
+
+    private func configure() {
+        backgroundColor = .systemBackground
+        scrollView.delegate = self
+        scrollView.backgroundColor = .systemBackground
+        scrollView.contentInsetAdjustmentBehavior = .never
+        scrollView.showsHorizontalScrollIndicator = false
+        scrollView.showsVerticalScrollIndicator = false
+        scrollView.bouncesZoom = true
+        scrollView.delaysContentTouches = false
+        scrollView.canCancelContentTouches = true
+        scrollView.panGestureRecognizer.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue)
+        ]
+        scrollView.pinchGestureRecognizer?.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue)
+        ]
+        addSubview(scrollView)
+        scrollView.addSubview(contentView)
+
+        imageView.contentMode = .scaleAspectFit
+        imageView.isUserInteractionEnabled = false
+        contentView.addSubview(imageView)
+
+        canvasView.drawingPolicy = .pencilOnly
+        canvasView.isScrollEnabled = false
+        canvasView.backgroundColor = .clear
+        canvasView.isOpaque = false
+        canvasView.delegate = self
+        canvasView.isMultipleTouchEnabled = true
+        canvasView.contentInsetAdjustmentBehavior = .never
+        contentView.addSubview(canvasView)
+
+        pencilInteraction.delegate = self
+        pencilInteraction.isEnabled = true
+        canvasView.addInteraction(pencilInteraction)
+
+        let doubleTap = UITapGestureRecognizer(
+            target: self, action: #selector(handleDoubleTap(_:))
+        )
+        doubleTap.numberOfTapsRequired = 2
+        doubleTap.allowedTouchTypes = [
+            NSNumber(value: UITouch.TouchType.direct.rawValue)
+        ]
+        scrollView.addGestureRecognizer(doubleTap)
+    }
+
+    func apply(
+        image: UIImage, drawing: PKDrawing, tool: PKTool, acceptsPencilTap: Bool
+    ) {
+        setImage(image)
+        setDrawing(drawing)
+        setTool(tool)
+        setPencilTapEnabled(acceptsPencilTap)
+    }
+
+    func setImage(_ image: UIImage) {
+        imageView.image = image
+        let size = image.size
+        guard size.width > 0, size.height > 0 else { return }
+        imageSize = size
+        contentView.transform = .identity
+        contentView.frame = CGRect(origin: .zero, size: size)
+        imageView.frame = contentView.bounds
+        canvasView.frame = contentView.bounds
+        scrollView.contentSize = size
+        scrollView.minimumZoomScale = 1
+        scrollView.maximumZoomScale = 1
+        scrollView.zoomScale = 1
+        fitted = false
+        lastViewport = .zero
+        setNeedsLayout()
+    }
+
+    func setDrawing(_ drawing: PKDrawing) {
+        suppressChanges = true
+        canvasView.drawing = drawing
+        suppressChanges = false
+    }
+
+    func setTool(_ tool: PKTool) {
+        canvasView.tool = tool
+    }
+
+    func setPencilTapEnabled(_ enabled: Bool) {
+        pencilInteraction.isEnabled = enabled
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        scrollView.frame = bounds
+        fitIfNeeded()
+    }
+
+    private func fitIfNeeded() {
+        let viewport = bounds.size
+        guard viewport.width > 1, viewport.height > 1,
+              imageSize.width > 0, imageSize.height > 0 else { return }
+        let fit = min(viewport.width / imageSize.width, viewport.height / imageSize.height)
+        guard fit > 0 else { return }
+        guard !fitted || lastViewport != viewport else { return }
+        let relative = fitted && scrollView.minimumZoomScale > 0
+            ? scrollView.zoomScale / scrollView.minimumZoomScale
+            : 1
+        lastViewport = viewport
+        scrollView.maximumZoomScale = max(fit * 5, 1)
+        scrollView.minimumZoomScale = fit
+        scrollView.zoomScale = min(max(fit * relative, fit), fit * 5)
+        fitted = true
+        centerContent()
+    }
+
+    private func centerContent() {
+        let viewport = scrollView.bounds.size
+        let content = scrollView.contentSize
+        let horizontal = max(0, (viewport.width - content.width) / 2)
+        let vertical = max(0, (viewport.height - content.height) / 2)
+        scrollView.contentInset = UIEdgeInsets(
+            top: vertical, left: horizontal, bottom: vertical, right: horizontal
+        )
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+        contentView
+    }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        centerContent()
+    }
+
+    func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+        guard !suppressChanges else { return }
+        onDrawingChanged?(canvasView.drawing)
+    }
+
+    func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
+        guard interaction.isEnabled else { return }
+        onPencilTap?(UIPencilInteraction.preferredTapAction)
+    }
+
+    @available(iOS 17.5, *)
+    func pencilInteraction(
+        _ interaction: UIPencilInteraction, didReceiveTap tap: UIPencilInteraction.Tap
+    ) {
+        guard interaction.isEnabled else { return }
+        onPencilTap?(UIPencilInteraction.preferredTapAction)
+    }
+
+    @objc private func handleDoubleTap(_ gesture: UITapGestureRecognizer) {
+        let minScale = scrollView.minimumZoomScale
+        guard minScale > 0 else { return }
+        if scrollView.zoomScale > minScale + 0.01 {
+            scrollView.setZoomScale(minScale, animated: true)
+        } else {
+            let target = min(minScale * 2.5, scrollView.maximumZoomScale)
+            let point = gesture.location(in: contentView)
+            let width = scrollView.bounds.width / target
+            let height = scrollView.bounds.height / target
+            scrollView.zoom(
+                to: CGRect(
+                    x: point.x - width / 2, y: point.y - height / 2,
+                    width: width, height: height
+                ),
+                animated: true
+            )
         }
     }
 }

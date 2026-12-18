@@ -689,10 +689,22 @@ export async function startAttempt(
   examId: string,
   userId = getUserId(),
 ): Promise<AttemptStart> {
-  return request(
-    `/api/exams/${encodeURIComponent(examId)}/start?user_id=${encodeURIComponent(userId)}`,
-    { method: "POST" },
-  );
+  const path = `/api/exams/${encodeURIComponent(examId)}/start?user_id=${encodeURIComponent(userId)}`;
+  let lastError: unknown;
+  // 开始考试是幂等的（已有进行中的作答会直接复用），浏览器偶发 Failed to fetch 时自动重试。
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await request<AttemptStart>(path, { method: "POST" });
+    } catch (error) {
+      lastError = error;
+      if (!(error instanceof TypeError) || attempt === 2) break;
+      await new Promise((resolve) => setTimeout(resolve, 300 * 2 ** attempt));
+    }
+  }
+  if (lastError instanceof TypeError) {
+    throw new Error("无法连接后端服务，请确认后端已启动后重试。");
+  }
+  throw lastError instanceof Error ? lastError : new Error("开始考试失败");
 }
 
 export function setAttemptTimer(attemptId: string, paused: boolean): Promise<AttemptTimer> {
