@@ -18,6 +18,7 @@ import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
+import { PageHeading } from "@/components/PageHeading";
 import {
   API_BASE,
   commitPaper,
@@ -226,24 +227,31 @@ export default function PaperDetailPage() {
               <ArrowLeft className="h-3.5 w-3.5" />
               返回纸卷列表
             </Link>
-            <h1 className="mt-3 flex flex-wrap items-center gap-2 font-serif text-2xl font-semibold">
-              <ScanLine className="h-5 w-5 text-[#b08244]" />
-              {paper.title}
-              <span
-                className={cn(
-                  "rounded-full px-2 py-0.5 font-sans text-[9px] font-medium",
-                  STATUS_STYLE[paper.status],
-                )}
-              >
-                {STATUS_LABEL[paper.status]}
-              </span>
-            </h1>
-            <p className="mt-1.5 text-xs text-[#6b6459]">
-              {paper.subject}
-              {paper.module ? ` · ${paper.module}` : ""} · {paper.page_count} 页
-              · {paper.question_count} 题
-              {paper.model ? ` · 识别模型 ${paper.model}` : ""}
-            </p>
+            <PageHeading
+              className="mt-3"
+              icon={<ScanLine className="h-5 w-5 text-[#b08244]" />}
+              title={
+                <>
+                  {paper.title}
+                  <span
+                    className={cn(
+                      "rounded-full px-2 py-0.5 font-sans text-[9px] font-medium",
+                      STATUS_STYLE[paper.status],
+                    )}
+                  >
+                    {STATUS_LABEL[paper.status]}
+                  </span>
+                </>
+              }
+              description={
+                <>
+                  {paper.subject}
+                  {paper.module ? ` · ${paper.module}` : ""} · {paper.page_count} 页
+                  · {paper.question_count} 题
+                  {paper.model ? ` · 识别模型 ${paper.model}` : ""}
+                </>
+              }
+            />
           </div>
           <div className="flex items-center gap-2">
             {paper.status === "committed" && result?.attempt_id && (
@@ -254,12 +262,6 @@ export default function PaperDetailPage() {
                 查看批改报告
               </Link>
             )}
-            <Link
-              href="/settings"
-              className="rounded-lg border border-[#d8d0c4] bg-white px-3 py-2 text-xs font-medium"
-            >
-              设置
-            </Link>
           </div>
         </div>
 

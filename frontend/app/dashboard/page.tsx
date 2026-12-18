@@ -20,6 +20,7 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import { PageHeading } from "@/components/PageHeading";
 import { StudyPeriodPanel } from "@/components/StudyPeriodPanel";
 import { NotificationBell } from "@/components/NotificationBell";
 import {
@@ -218,38 +219,33 @@ export default function DashboardPage() {
 
   return (
     <div className="min-h-dvh bg-[var(--background)] text-ink">
-      <header className="sticky top-0 z-10 border-b border-line bg-[#f7f4ee]/90 backdrop-blur">
-        <div className="mx-auto flex min-h-16 w-full max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="text-sm font-semibold">学情看板</div>
-          <NotificationBell />
-        </div>
-      </header>
-
-      <main className="mx-auto w-full max-w-6xl px-4 py-7 sm:px-6">
-        <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">学情看板</h1>
-            <p className="mt-1 text-sm text-muted">
-              所有数字来自真实作答记录；掌握度按难度、置信度和时间衰减计算。
-            </p>
-          </div>
-          <div className="rounded-2xl border border-line bg-paper px-4 py-3">
-            <div className="text-sm font-semibold text-ink">
-              {overview.profile.name || "同学"}
+      <main className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6">
+        <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+          <PageHeading
+            icon={<BarChart3 className="h-5 w-5 text-[#3f5f7f]" />}
+            title="学情看板"
+            description="所有数字来自真实作答记录；掌握度按难度、置信度和时间衰减计算。"
+          />
+          <div className="flex items-center gap-2">
+            <div className="rounded-2xl border border-line bg-paper px-4 py-3">
+              <div className="text-sm font-semibold text-ink">
+                {overview.profile.name || "同学"}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-muted">
+                <span>{overview.profile.target_exam || "国考"}</span>
+                <span>·</span>
+                <span>
+                  {overview.exam_countdown_days !== null
+                    ? overview.exam_countdown_days >= 0
+                      ? `距考试 ${overview.exam_countdown_days} 天`
+                      : "考试日期已过"
+                    : "未设置考试日期"}
+                </span>
+                <span>·</span>
+                <span>每天 {overview.profile.daily_minutes} 分钟</span>
+              </div>
             </div>
-            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[10px] text-muted">
-              <span>{overview.profile.target_exam || "国考"}</span>
-              <span>·</span>
-              <span>
-                {overview.exam_countdown_days !== null
-                  ? overview.exam_countdown_days >= 0
-                    ? `距考试 ${overview.exam_countdown_days} 天`
-                    : "考试日期已过"
-                  : "未设置考试日期"}
-              </span>
-              <span>·</span>
-              <span>每天 {overview.profile.daily_minutes} 分钟</span>
-            </div>
+            <NotificationBell />
           </div>
         </div>
 

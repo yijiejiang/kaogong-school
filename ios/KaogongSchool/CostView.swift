@@ -152,6 +152,7 @@ struct CostView: View {
                 }
             }
             .navigationTitle("费用")
+            .navigationBarTitleDisplayMode(.inline)
             .refreshable { await load() }
             .task { await load() }
         }

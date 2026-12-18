@@ -1,8 +1,10 @@
 "use client";
 
+import { ClipboardList } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import { PageHeading } from "@/components/PageHeading";
 import { fetchExamMistakes } from "@/lib/api";
 import type { ExamMistake } from "@/lib/types";
 
@@ -26,9 +28,12 @@ export default function ExamMistakesPage() {
   }, [retry]);
 
   return (
-    <main className="mx-auto max-w-3xl space-y-4 p-6">
+    <main className="mx-auto min-h-screen max-w-3xl space-y-4 px-4 py-8 text-ink sm:px-6">
       <Link href="/exams" className="text-sm text-muted">返回考试中心</Link>
-      <h1 className="text-2xl font-semibold text-ink">错题集</h1>
+      <PageHeading
+        icon={<ClipboardList className="h-5 w-5 text-[#3f5f7f]" />}
+        title="错题集"
+      />
       {error ? (
         <div role="alert" className="space-y-2 text-sm">
           <p>{error}</p>

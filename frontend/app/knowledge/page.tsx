@@ -1,6 +1,7 @@
 "use client";
 
 import { MathText } from "@/components/Markdown";
+import { PageHeading } from "@/components/PageHeading";
 import {
   BadgeCheck,
   Check,
@@ -291,16 +292,11 @@ export default function KnowledgeMiningPage() {
     <main className="min-h-screen bg-[#f7f4ee] text-ink">
       <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h1 className="flex items-center gap-2 font-serif text-2xl font-semibold">
-              <Sparkles className="h-5 w-5 text-[#b08244]" />
-              知识挖掘
-            </h1>
-            <p className="mt-1.5 max-w-2xl text-xs leading-5 text-[#6b6459]">
-              单题的深度分析存在这里。在对话里让答疑老师讲完一道题，说「保存到知识挖掘」就会出现在下面；也可以点右上角「手动新增」自己写。
-              技能地图是另一层：保存的是可反复套用的方法，不是单道题。
-            </p>
-          </div>
+          <PageHeading
+            icon={<Sparkles className="h-5 w-5 text-[#b08244]" />}
+            title="知识挖掘"
+            description="单题的深度分析存在这里。在对话里让答疑老师讲完一道题，说「保存到知识挖掘」就会出现在下面；也可以点右上角「手动新增」自己写。技能地图是另一层：保存的是可反复套用的方法，不是单道题。"
+          />
           <div className="flex items-center gap-2">
             <select
               value={materialId}

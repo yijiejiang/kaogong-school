@@ -20,9 +20,9 @@ import {
   XCircle,
   type LucideIcon,
 } from "lucide-react";
-import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { PageHeading } from "@/components/PageHeading";
 import { ROLE_OPTIONS } from "@/lib/agents";
 import {
   connectQrUrl,
@@ -901,21 +901,13 @@ export default function SettingsPage() {
 
   return (
     <div className="min-h-dvh bg-[var(--background)] text-ink">
-      <header className="sticky top-0 z-10 border-b border-line bg-[#f7f4ee]/90 backdrop-blur">
-        <div className="mx-auto flex h-16 w-full max-w-4xl items-center px-4 sm:px-6">
-          <div className="text-sm font-semibold">设置</div>
-        </div>
-      </header>
-
       <main className="mx-auto w-full max-w-5xl px-4 py-8 sm:px-6">
-        <div className="mb-7">
-          <h1 className="text-2xl font-semibold tracking-tight">
-            把私塾配成你的样子
-          </h1>
-          <p className="mt-2 text-sm leading-6 text-muted">
-            学习档案会影响督导老师的判断；LLM 配置决定每位老师用哪个模型、连哪个
-            API。
-          </p>
+        <div className="mb-6">
+          <PageHeading
+            icon={<SlidersHorizontal className="h-5 w-5 text-[#8a6a24]" />}
+            title="设置"
+            description="把私塾配成你的样子：学习档案会影响督导老师的判断；LLM 配置决定每位老师用哪个模型、连哪个 API。"
+          />
         </div>
 
         {loadError && (
@@ -925,7 +917,7 @@ export default function SettingsPage() {
         )}
 
         <div className="grid gap-5 lg:grid-cols-[190px_minmax(0,1fr)] lg:items-start">
-          <nav className="lg:sticky lg:top-20">
+          <nav className="lg:sticky lg:top-6">
             <div className="flex gap-1.5 overflow-x-auto rounded-2xl border border-line bg-paper p-1.5 lg:flex-col lg:overflow-visible">
               {SETTINGS_SECTIONS.map((item) => {
                 const Icon = item.icon;

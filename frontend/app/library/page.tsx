@@ -2,6 +2,7 @@
 
 import { useChatRecord } from "@/components/ChatWorkspace";
 import { MathText } from "@/components/Markdown";
+import { PageHeading } from "@/components/PageHeading";
 import {
   AlertTriangle,
   AudioLines,
@@ -364,20 +365,13 @@ export default function LibraryPage() {
 
   return (
     <div className="min-h-dvh bg-[var(--background)] text-ink">
-      <header className="sticky top-0 z-10 border-b border-line bg-[#f7f4ee]/90 backdrop-blur">
-        <div className="mx-auto flex h-16 w-full max-w-6xl items-center px-4 sm:px-6">
-          <div className="text-sm font-semibold">资料库</div>
-        </div>
-      </header>
-
-      <main className="mx-auto w-full max-w-6xl px-4 py-7 sm:px-6">
+      <main className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6">
         <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">资料库</h1>
-            <p className="mt-1 text-sm text-muted">
-              上传 PDF / Word / Markdown 或导入网页，系统会自动分块、打标签并建立检索索引。
-            </p>
-          </div>
+          <PageHeading
+            icon={<Layers3 className="h-5 w-5 text-[#3f5f7a]" />}
+            title="资料库"
+            description="上传 PDF / Word / Markdown 或导入网页，系统会自动分块、打标签并建立检索索引。"
+          />
           <div className="flex flex-wrap gap-2">
             <Stat label="资料" value={materials.length} />
             <Stat label="已就绪" value={readyCount} />

@@ -2084,6 +2084,7 @@ private struct ExamMistakesView: View {
             }
         }
         .navigationTitle("错题集")
+        .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
         .refreshable { await load() }
     }

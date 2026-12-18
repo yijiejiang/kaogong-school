@@ -1,6 +1,7 @@
 "use client";
 
 import { MathText } from "@/components/Markdown";
+import { PageHeading } from "@/components/PageHeading";
 import {
   BookOpenCheck,
   Boxes,
@@ -156,15 +157,11 @@ export default function SkillMapPage() {
     <main className="min-h-screen bg-[#f7f4ee] text-ink">
       <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h1 className="flex items-center gap-2 font-serif text-2xl font-semibold">
-              <MapIcon className="h-5 w-5 text-[#3f5f7a]" />
-              技能地图
-            </h1>
-            <p className="mt-1.5 max-w-2xl text-xs leading-5 text-[#6b6459]">
-              技能按花生十三体系分类。先看哪个模块最弱，再逐项点开；颜色越深越熟练，灰块表示还没练过。
-            </p>
-          </div>
+          <PageHeading
+            icon={<MapIcon className="h-5 w-5 text-[#3f5f7a]" />}
+            title="技能地图"
+            description="技能按花生十三体系分类。先看哪个模块最弱，再逐项点开；颜色越深越熟练，灰块表示还没练过。"
+          />
           <div className="flex gap-2">
             <Link
               href="/skills/sources"

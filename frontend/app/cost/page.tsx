@@ -1,5 +1,6 @@
 "use client";
 
+import { PageHeading } from "@/components/PageHeading";
 import {
   BadgeDollarSign,
   Loader2,
@@ -100,15 +101,11 @@ export default function CostPage() {
     <main className="min-h-screen bg-[#f7f4ee] text-ink">
       <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
-          <div>
-            <h1 className="flex items-center gap-2 font-serif text-2xl font-semibold">
-              <Wallet className="h-5 w-5 text-[#b08244]" />
-              费用
-            </h1>
-            <p className="mt-1.5 max-w-2xl text-xs leading-5 text-[#6b6459]">
-              平台接入默认按包月订阅，不计单次费用；DeepSeek 等按量服务按官方价格结算。DeepSeek Harness 的对话与报告解读会按「DeepSeek Harness」角色和实际渠道计入。所有金额都是估算，以供应商账单为准。
-            </p>
-          </div>
+          <PageHeading
+            icon={<Wallet className="h-5 w-5 text-[#b08244]" />}
+            title="费用"
+            description="平台接入默认按包月订阅，不计单次费用；DeepSeek 等按量服务按官方价格结算。DeepSeek Harness 的对话与报告解读会按「DeepSeek Harness」角色和实际渠道计入。所有金额都是估算，以供应商账单为准。"
+          />
           <button
             type="button"
             onClick={() => void load()}

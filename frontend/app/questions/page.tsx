@@ -1,6 +1,7 @@
 "use client";
 
 import { Markdown, MathText } from "@/components/Markdown";
+import { PageHeading } from "@/components/PageHeading";
 import {
   ChevronDown,
   Crop,
@@ -238,13 +239,11 @@ export default function QuestionBankPage() {
       <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
-            <h1 className="flex items-center gap-2 font-serif text-2xl font-semibold">
-              <FileQuestion className="h-5 w-5 text-[#3f5f7f]" />
-              题库
-            </h1>
-            <p className="mt-1.5 max-w-2xl text-xs leading-5 text-[#6b6459]">
-              上传的题目会自动识别并打标签。出卷时可以直接按标签选题，比如「牛吃草」「概率问题」。
-            </p>
+            <PageHeading
+              icon={<FileQuestion className="h-5 w-5 text-[#3f5f7f]" />}
+              title="题库"
+              description="上传的题目会自动识别并打标签。出卷时可以直接按标签选题，比如「牛吃草」「概率问题」。"
+            />
           </div>
           <div className="flex items-center gap-2">
             <select

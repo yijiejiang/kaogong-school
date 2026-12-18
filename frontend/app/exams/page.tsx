@@ -16,6 +16,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
+import { PageHeading } from "@/components/PageHeading";
 import { API_BASE, fetchAttempts, deleteExam, fetchExams, fetchPaperSets, generateExam, generateExamFromSet } from "@/lib/api";
 import type { AttemptSummary, ExamSummary, PaperSet } from "@/lib/types";
 import { cn, formatRelative } from "@/lib/utils";
@@ -214,21 +215,13 @@ export default function ExamsPage() {
 
   return (
     <div className="min-h-dvh bg-[var(--background)] text-ink">
-      <header className="sticky top-0 z-10 border-b border-line bg-[#f7f4ee]/90 backdrop-blur">
-        <div className="mx-auto flex h-16 w-full max-w-6xl items-center px-4 sm:px-6">
-          <div className="text-sm font-semibold">考试中心</div>
-        </div>
-      </header>
-
-      <main className="mx-auto w-full max-w-6xl px-4 py-7 sm:px-6">
+      <main className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-6">
         <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight">考试中心</h1>
-            <p className="mt-1 text-sm text-muted">
-              按条件或按套卷组卷、限时作答、交卷后自动判分。覆盖行测五模块与申论主观题，
-              可按需从网上搜集真实题目。
-            </p>
-          </div>
+          <PageHeading
+            icon={<FileText className="h-5 w-5 text-[#3f5f7f]" />}
+            title="考试中心"
+            description="按条件或按套卷组卷、限时作答、交卷后自动判分。覆盖行测五模块与申论主观题，可按需从网上搜集真实题目。"
+          />
           <div className="flex flex-wrap gap-2 text-xs">
             <Link href="/exams/mistakes" className="rounded-xl border border-line bg-paper px-3 py-2 text-sm font-medium">
               错题集

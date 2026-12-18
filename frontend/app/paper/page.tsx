@@ -15,6 +15,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import { PageHeading } from "@/components/PageHeading";
 import {
   createPaper,
   fetchPapers,
@@ -145,15 +146,11 @@ export default function PaperPage() {
   return (
     <main className="min-h-screen bg-[#f7f4ee] text-ink">
       <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6">
-        <div>
-          <h1 className="flex items-center gap-2 font-serif text-2xl font-semibold">
-            <ScanLine className="h-5 w-5 text-[#b08244]" />
-            纸质试卷批改
-          </h1>
-          <p className="mt-1.5 max-w-2xl text-xs leading-5 text-[#6b6459]">
-            拍下做完的纸质卷，多模态模型识别题目和你的作答。确认之后才写入题库、生成考试报告并更新学情。
-          </p>
-        </div>
+        <PageHeading
+          icon={<ScanLine className="h-5 w-5 text-[#b08244]" />}
+          title="纸质试卷批改"
+          description="拍下做完的纸质卷，多模态模型识别题目和你的作答。确认之后才写入题库、生成考试报告并更新学情。"
+        />
 
         {error && (
           <div className="mt-4 flex items-start gap-2 rounded-xl border border-[#ecc9c2] bg-[#fbe9e7] px-4 py-3 text-xs text-[#a33a2a]">

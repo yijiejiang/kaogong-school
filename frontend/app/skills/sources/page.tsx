@@ -12,6 +12,7 @@ import {
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
+import { PageHeading } from "@/components/PageHeading";
 import { fetchSkillSources, importSkillPack } from "@/lib/api";
 import type { SkillSourcesResponse } from "@/lib/types";
 import { cn, formatRelative } from "@/lib/utils";
@@ -77,14 +78,12 @@ export default function SkillSourcesPage() {
           <ArrowLeft className="h-3.5 w-3.5" />
           返回技能地图
         </Link>
-        <h1 className="mt-3 flex items-center gap-2 font-serif text-2xl font-semibold">
-          <Boxes className="h-5 w-5 text-[#b08244]" />
-          技能来源
-        </h1>
-        <p className="mt-1.5 max-w-2xl text-xs leading-5 text-[#6b6459]">
-          技能地图里的每一项都有来源。可以装内置花生十三体系，也可以从任意同结构的 git 仓库导入。
-          导入会整体替换该来源下的技能，对话中手动新增的技能不受影响。
-        </p>
+        <PageHeading
+          className="mt-3"
+          icon={<Boxes className="h-5 w-5 text-[#b08244]" />}
+          title="技能来源"
+          description="技能地图里的每一项都有来源。可以装内置花生十三体系，也可以从任意同结构的 git 仓库导入。导入会整体替换该来源下的技能，对话中手动新增的技能不受影响。"
+        />
 
         {notice && (
           <div
