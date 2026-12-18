@@ -1,6 +1,7 @@
 import json
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete
 
@@ -44,6 +45,7 @@ def test_agents_register_business_tools() -> None:
     collector = next(agent for agent in root.sub_agents if agent.name == "collector")
     organizer_tools = {tool.__name__ for tool in organizer.tools}
     assert {
+        "search_material_chunks",
         "list_materials", "reindex_material", "wait_for_material_ingest",
         "get_material_overview", "read_material_pages", "get_paper_set_detail",
         "read_answer_book_for_set", "save_paper_set_answers", "reverify_paper_set",
@@ -59,6 +61,7 @@ def test_agents_register_business_tools() -> None:
     )
     assistant_tools = {tool.__name__ for tool in assistant.tools}
     assert {
+        "search_material_chunks",
         "list_materials", "reindex_material", "wait_for_material_ingest",
         "get_material_overview", "list_review_questions", "lookup_question_answers",
         "review_questions_batch", "reverify_paper_set",
@@ -71,23 +74,115 @@ async def test_session_context_callback_sets_page_and_material() -> None:
     from app.schemas.settings import LlmSettings
 
     llm = LlmSettings(api_base="https://example.com/v1", api_key="k", default_model="t")
+    mentioned = [{
+        "material_id": "mat-mention-1", "title": "图推讲义", "status": "ready",
+        "chunk_count": 12, "pdf_pages": 30,
+    }]
     root = create_root_agent(
-        llm, page="library", material_id="mat-1", exam_id="exam-1"
+        llm, page="library", material_id="mat-1", exam_id="exam-1",
+        mentioned_materials=mentioned,
     )
     context = SimpleNamespace(state={})
     await root.before_agent_callback(context)
     assert context.state["active_page"] == "library"
     assert context.state["active_material_id"] == "mat-1"
     assert context.state["active_exam_id"] == "exam-1"
+    assert context.state["mentioned_material_ids"] == ["mat-mention-1"]
+    assert context.state["mentioned_material_titles"] == ["图推讲义"]
+    assert "《图推讲义》" in root.instruction
+    assert "search_material_chunks" in root.instruction
 
     assistant = create_study_assistant(
         llm, attempt_id="att-1", session_id="s",
         page="library", material_id="mat-2", exam_id="exam-2",
+        mentioned_materials=mentioned,
     )
     state = SimpleNamespace(state={})
     await assistant.before_agent_callback(state)
     assert state.state["active_material_id"] == "mat-2"
     assert state.state["active_attempt_id"] == "att-1"
+    assert state.state["mentioned_material_ids"] == ["mat-mention-1"]
+    assert "mat-mention-1" in assistant.instruction
+
+
+async def test_mentions_scope_search_and_build_harness_context() -> None:
+    from app.db.models import Chunk, Material
+    from app.db.session import SessionLocal
+    from app.services import dsh_tools
+    from app.services.harness_context import build_harness_context
+    from app.tools import business, library
+
+    first_id = "adk-mention-a"
+    second_id = "adk-mention-b"
+    with TestClient(app):
+        pass
+
+    async def cleanup() -> None:
+        async with SessionLocal() as db:
+            await db.execute(delete(Chunk).where(Chunk.material_id.in_([first_id, second_id])))
+            await db.execute(delete(Material).where(Material.id.in_([first_id, second_id])))
+            await db.commit()
+
+    await cleanup()
+    async with SessionLocal() as db:
+        db.add_all([
+            Material(id=first_id, title="速算讲义", status="ready", chunk_count=1),
+            Material(id=second_id, title="其他资料", status="ready", chunk_count=1),
+        ])
+        await db.flush()
+        db.add_all([
+            Chunk(
+                id="adk-mention-chunk-a", material_id=first_id, chunk_index=0,
+                content="资料分析速算技巧包括截位直除和假设分配。", content_hash="h-a",
+                page=1, chunk_type="text",
+            ),
+            Chunk(
+                id="adk-mention-chunk-b", material_id=second_id, chunk_index=0,
+                content="资料分析速算技巧在另一份资料里也提到。", content_hash="h-b",
+                page=2, chunk_type="text",
+            ),
+        ])
+        await db.commit()
+    try:
+        ctx = SimpleNamespace(state={
+            "mentioned_material_ids": [first_id], "active_material_id": second_id,
+        })
+        assert business.resolve_material_id(ctx) == first_id
+        assert business.resolve_material_id(ctx, second_id) == second_id
+        result = await business.search_material_chunks(ctx, "资料分析速算技巧")
+        assert result["status"] == "success"
+        assert result["chunks"]
+        assert all(chunk["material_id"] == first_id for chunk in result["chunks"])
+        assert "速算讲义" in result["citations"][0]
+        scoped = await library.search_materials("资料分析速算技巧", ctx)
+        assert scoped["status"] == "success"
+        assert scoped["chunks"]
+        assert all(chunk["material_id"] == first_id for chunk in scoped["chunks"])
+
+        async with SessionLocal() as db:
+            both = await dsh_tools.search_material_chunks(
+                db, "资料分析速算技巧", material_ids=[first_id, second_id]
+            )
+            assert {chunk["material_id"] for chunk in both["chunks"]} == {
+                first_id, second_id,
+            }
+            with pytest.raises(dsh_tools.DshToolError):
+                await dsh_tools.search_material_chunks(db, "速算", material_id="missing-id")
+            context = await build_harness_context(
+                db, user_id="local-user", message="这份讲义的速算技巧有哪些？",
+                previous_user_message="", page="", material_id="", exam_id="",
+                attempt_id="", material_ids=[first_id],
+            )
+            assert context["mentioned_materials"][0]["material_id"] == first_id
+            assert context["mentioned_materials"][0]["title"] == "速算讲义"
+            assert context["mentioned_excerpts"]
+            assert all(
+                item["material_id"] == first_id
+                for item in context["mentioned_excerpts"]
+            )
+            assert "search_material_chunks" in context["mention_note"]
+    finally:
+        await cleanup()
 
 
 async def test_business_tools_wrap_material_and_question_review() -> None:
@@ -239,3 +334,53 @@ def test_chat_request_context_reaches_single_assistant(monkeypatch) -> None:
     assert recorded["page"] == "library"
     assert recorded["material_id"] == "mat-context-1"
     assert recorded["exam_id"] == "exam-context-1"
+
+
+def test_chat_request_material_mentions_reach_single_assistant(monkeypatch) -> None:
+    from app.api import chat
+    from app.db.models import Material
+    from app.db.session import SessionLocal
+
+    material_id = "mat-mention-context"
+    recorded = {}
+    original = chat.create_study_assistant
+
+    def capture(llm, **kwargs):
+        recorded.update(kwargs)
+        return original(llm, **kwargs)
+
+    monkeypatch.setattr(chat, "create_study_assistant", capture)
+
+    async def seed() -> None:
+        async with SessionLocal() as db:
+            await db.execute(delete(Material).where(Material.id == material_id))
+            db.add(Material(id=material_id, title="图推讲义", status="ready"))
+            await db.commit()
+
+    async def cleanup() -> None:
+        async with SessionLocal() as db:
+            await db.execute(delete(Material).where(Material.id == material_id))
+            await db.commit()
+
+    with TestClient(app) as client:
+        client.portal.call(seed)
+        try:
+            response = client.post("/api/chat/stream", json={
+                "message": "@图推讲义 这一页讲了什么",
+                "user_id": "pytest-adk-mentions",
+                "material_ids": [material_id],
+            })
+        finally:
+            client.portal.call(cleanup)
+    assert response.status_code == 200
+    assert recorded["mentioned_materials"] == [{
+        "material_id": material_id,
+        "title": "图推讲义",
+        "status": "ready",
+        "kind": "file",
+        "doc_kind": "",
+        "chunk_count": 0,
+        "pdf_pages": 0,
+        "subject": "",
+        "module": "",
+    }]

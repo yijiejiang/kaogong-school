@@ -196,6 +196,7 @@ def test_dsh_mcp_server_protocol_lists_business_tools() -> None:
     assert responses[1]["result"]["capabilities"] == {"tools": {}}
     names = {tool["name"] for tool in responses[2]["result"]["tools"]}
     assert {
+        "search_material_chunks",
         "list_materials", "get_material_overview", "read_answer_book_for_set",
         "save_paper_set_answers", "list_review_questions", "get_question_detail",
         "lookup_question_answers", "review_question", "review_questions_batch",
@@ -564,7 +565,7 @@ def test_harness_stream_item_maps_reasoning_and_tool_events() -> None:
 def test_chat_harness_streams_reasoning_and_tool_events_live(monkeypatch) -> None:
     from app.api import chat
     from app.services.deepseek_harness_runner import HarnessReply
-    from app.services.deepseek_tools import DeepSeekConfig
+    from app.services.dsh_llm import DshLlmConfig
 
     async def run_harness(message, history, **kwargs):
         on_event = kwargs.get("on_event")
@@ -591,8 +592,9 @@ def test_chat_harness_streams_reasoning_and_tool_events_live(monkeypatch) -> Non
 
     monkeypatch.setattr(chat, "run_harness_chat", run_harness)
     monkeypatch.setattr(
-        chat, "resolve_deepseek",
-        lambda llm: DeepSeekConfig(
+        chat, "resolve_dsh_llm",
+        lambda llm: DshLlmConfig(
+            provider="deepseek-official", model="deepseek-flash",
             api_base="https://api.deepseek.com", api_key="test-key",
         ),
     )

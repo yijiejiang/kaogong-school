@@ -41,6 +41,10 @@ struct SettingsBundle: Decodable {
         let deepseekApiBase: String
         let deepseekApiKey: String
         let deepseekApiKeySet: Bool
+        let dshApiBase: String
+        let dshApiKey: String
+        let dshApiKeySet: Bool
+        let dshModel: String
         let inputPricePerM: Double
         let outputPricePerM: Double
         let roles: [String: RoleConfig]
@@ -65,6 +69,10 @@ struct SettingsBundle: Decodable {
             case deepseekApiBase = "deepseek_api_base"
             case deepseekApiKey = "deepseek_api_key"
             case deepseekApiKeySet = "deepseek_api_key_set"
+            case dshApiBase = "dsh_api_base"
+            case dshApiKey = "dsh_api_key"
+            case dshApiKeySet = "dsh_api_key_set"
+            case dshModel = "dsh_model"
             case inputPricePerM = "input_price_per_m"
             case outputPricePerM = "output_price_per_m"
             case roles
@@ -120,6 +128,9 @@ struct SettingsPayload: Encodable {
         let visionApiKey: String
         let deepseekApiBase: String
         let deepseekApiKey: String
+        let dshApiBase: String
+        let dshApiKey: String
+        let dshModel: String
         let inputPricePerM: Double
         let outputPricePerM: Double
         let roles: [String: RolePayload]
@@ -139,6 +150,9 @@ struct SettingsPayload: Encodable {
             case visionApiKey = "vision_api_key"
             case deepseekApiBase = "deepseek_api_base"
             case deepseekApiKey = "deepseek_api_key"
+            case dshApiBase = "dsh_api_base"
+            case dshApiKey = "dsh_api_key"
+            case dshModel = "dsh_model"
             case inputPricePerM = "input_price_per_m"
             case outputPricePerM = "output_price_per_m"
             case roles
@@ -876,6 +890,7 @@ struct UsageSummary: Decodable {
         let role: String
         let roleLabel: String
         let totalTokens: Int
+        let cost: Double
 
         var id: String { role }
 
@@ -883,6 +898,7 @@ struct UsageSummary: Decodable {
             case role
             case roleLabel = "role_label"
             case totalTokens = "total_tokens"
+            case cost
         }
     }
 

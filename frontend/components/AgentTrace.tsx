@@ -22,6 +22,7 @@ const TOOL_LABELS: Record<string, string> = {
   import_url: "导入网页",
   search_materials: "检索资料库",
   search_knowledge: "检索知识库",
+  search_material_chunks: "检索资料内容",
   list_materials: "查看资料",
   reindex_material: "重新索引",
   generate_exam: "生成试卷",
@@ -96,7 +97,13 @@ function StatusIcon({ status }: { status: TraceStep["status"] }) {
   return <Check className="h-3 w-3 shrink-0 text-[#2f5d50]" />;
 }
 
-function ThinkingStep({ step }: { step: TraceStep }) {
+function ThinkingStep({
+  step,
+  label = "思考过程",
+}: {
+  step: TraceStep;
+  label?: string;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <div className="rounded-lg border border-dashed border-[#e1d6c5] bg-white/70">
@@ -107,7 +114,7 @@ function ThinkingStep({ step }: { step: TraceStep }) {
         className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-left text-[10px] font-medium text-[#8a8475]"
       >
         <Sparkles className="h-3 w-3 shrink-0" />
-        <span>思考过程</span>
+        <span>{label}</span>
         <span className="ml-auto flex items-center gap-1.5">
           <Chevron open={open} />
         </span>
@@ -187,9 +194,47 @@ function ToolStep({ step }: { step: TraceStep }) {
   );
 }
 
-function Step({ step }: { step: TraceStep }) {
+type DisplayStep = { step: TraceStep; label?: string };
+
+function buildDisplaySteps(steps: TraceStep[]): DisplayStep[] {
+  const thinking = steps.filter((step) => step.kind === "thinking");
+  if (thinking.length <= 1) return steps.map((step) => ({ step }));
+  const latest = thinking[thinking.length - 1];
+  const older = thinking.slice(0, -1);
+  const combined = older
+    .map((step) => (step.detail ?? "").trim())
+    .filter(Boolean)
+    .join("\n\n————\n\n");
+  const history: TraceStep = {
+    id: "thinking-history",
+    kind: "thinking",
+    name: "thinking",
+    detail: combined,
+    status: "done",
+  };
+  const display: DisplayStep[] = [];
+  let inserted = false;
+  for (const step of steps) {
+    if (step.kind === "thinking") {
+      if (step.id === latest.id) {
+        display.push({ step, label: "最新思考过程" });
+      } else if (!inserted) {
+        inserted = true;
+        display.push({
+          step: history,
+          label: `历史思考过程 · ${older.length} 段`,
+        });
+      }
+      continue;
+    }
+    display.push({ step });
+  }
+  return display;
+}
+
+function Step({ step, label }: { step: TraceStep; label?: string }) {
   if (step.kind === "thinking") {
-    return <ThinkingStep step={step} />;
+    return <ThinkingStep step={step} label={label} />;
   }
   if (step.kind === "transfer") {
     return (
@@ -248,8 +293,8 @@ export function AgentTrace({
       </button>
       {open && (
         <div className="space-y-1.5 border-t border-line px-3 py-2">
-          {steps.map((step) => (
-            <Step key={step.id} step={step} />
+          {buildDisplaySteps(steps).map(({ step, label }) => (
+            <Step key={step.id} step={step} label={label} />
           ))}
         </div>
       )}

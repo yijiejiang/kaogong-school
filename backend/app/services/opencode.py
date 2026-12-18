@@ -66,6 +66,16 @@ def catalog_url(api_base: str) -> str:
     return GO_CATALOG_URL if is_go_base(api_base) else API_CATALOG_URL
 
 
+def openai_chat_base(api_base: str) -> str:
+    """Resolve an OpenCode base URL to its OpenAI-compatible chat endpoint."""
+    path = (urlparse(api_base or "").path or "").lower()
+    if "/inference/go" in path:
+        return GO_CHAT_BASE
+    if "/inference" in path:
+        return "https://opencode.ai/inference/openai/v1"
+    return GO_CHAT_BASE
+
+
 async def fetch_catalog(api_base: str) -> list[dict]:
     """读取 OpenCode 的公开模型目录，不需要 API Key。"""
     url = catalog_url(api_base)

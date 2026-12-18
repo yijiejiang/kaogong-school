@@ -69,6 +69,9 @@ class LlmSettings(BaseModel):
     vision_api_key: str = ""
     deepseek_api_base: str = ""
     deepseek_api_key: str = ""
+    dsh_api_base: str = ""
+    dsh_api_key: str = ""
+    dsh_model: str = ""
     input_price_per_m: float = 0.0
     output_price_per_m: float = 0.0
     billing: dict = Field(default_factory=dict)
@@ -95,6 +98,10 @@ class LlmSettingsPublic(BaseModel):
     deepseek_api_base: str = ""
     deepseek_api_key: str = ""
     deepseek_api_key_set: bool = False
+    dsh_api_base: str = ""
+    dsh_api_key: str = ""
+    dsh_api_key_set: bool = False
+    dsh_model: str = ""
     input_price_per_m: float = 0.0
     output_price_per_m: float = 0.0
     billing: dict = Field(default_factory=dict)

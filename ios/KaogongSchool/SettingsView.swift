@@ -29,6 +29,12 @@ struct SettingsView: View {
     @State private var deepseekApiBase = ""
     @State private var deepseekApiKey = ""
     @State private var deepseekKeySet = false
+    @State private var dshApiBase = ""
+    @State private var dshApiKey = ""
+    @State private var dshKeySet = false
+    @State private var dshModel = ""
+    @State private var dshModelOptions: [String] = []
+    @State private var dshModelLoading = false
     @State private var inputPrice = 0.0
     @State private var outputPrice = 0.0
     @State private var apiKey = ""
@@ -296,6 +302,41 @@ struct SettingsView: View {
                 }
 
                 if showLLMAdvanced {
+                    Section("DeepSeek Harness（DSH）") {
+                        TextField("DSH Base URL（留空沿用 DeepSeek 官方）", text: $dshApiBase)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        SecureField(
+                            dshKeySet ? "DSH Key 已配置（切换平台请重新填写）" : "DSH API Key（OpenCode Go 填 oc_sk_...）",
+                            text: $dshApiKey
+                        )
+                        TextField("DSH 模型（如 deepseek-v4.1-flash）", text: $dshModel)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        HStack {
+                            Button {
+                                Task { await fetchDshModels() }
+                            } label: {
+                                Label(
+                                    dshModelLoading ? "获取中…" : "获取 DSH 模型",
+                                    systemImage: "arrow.clockwise"
+                                )
+                            }
+                            .disabled(dshModelLoading)
+                            if !dshModelOptions.isEmpty {
+                                Menu("从列表选择") {
+                                    ForEach(dshModelOptions, id: \.self) { model in
+                                        Button(model) { dshModel = model }
+                                    }
+                                }
+                            }
+                        }
+                        Text("DSH 单独使用这里的 Base URL / Key / 模型；留空 Base URL 时沿用 DeepSeek 官方能力；Key 留空时 DeepSeek 地址沿用官方 Key，OpenCode Go 地址沿用全局默认模型的 OpenCode Go Key。OpenCode Go 填 https://opencode.ai/inference/go/openai/v1，会自动附带 x-opencode-session 请求头。")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.muted)
+                    }
+
                     Section("角色模型") {
                         ForEach(roleKeys, id: \.self) { key in
                             NavigationLink {
@@ -387,6 +428,10 @@ struct SettingsView: View {
             deepseekApiBase = bundle.llm.deepseekApiBase
             deepseekApiKey = ""
             deepseekKeySet = bundle.llm.deepseekApiKeySet
+            dshApiBase = bundle.llm.dshApiBase
+            dshApiKey = ""
+            dshKeySet = bundle.llm.dshApiKeySet
+            dshModel = bundle.llm.dshModel
             inputPrice = bundle.llm.inputPricePerM
             outputPrice = bundle.llm.outputPricePerM
             apiKeySet = bundle.llm.apiKeySet
@@ -438,6 +483,24 @@ struct SettingsView: View {
         }
     }
 
+    private func fetchDshModels() async {
+        dshModelLoading = true
+        defer { dshModelLoading = false }
+        do {
+            dshModelOptions = try await APIClient.shared.availableModels(
+                apiBase: dshApiBase,
+                apiKey: dshApiKey,
+                role: nil,
+                kind: "dsh"
+            )
+            notice = "已获取 \(dshModelOptions.count) 个 DSH 模型。"
+            noticeIsError = false
+        } catch {
+            notice = error.localizedDescription
+            noticeIsError = true
+        }
+    }
+
     private func save() async {
         guard loaded else {
             notice = "设置尚未从服务端加载完成，请稍后再保存。"
@@ -464,6 +527,9 @@ struct SettingsView: View {
                     visionApiKey: visionApiKey,
                     deepseekApiBase: deepseekApiBase,
                     deepseekApiKey: deepseekApiKey,
+                    dshApiBase: dshApiBase,
+                    dshApiKey: dshApiKey,
+                    dshModel: dshModel,
                     inputPricePerM: inputPrice,
                     outputPricePerM: outputPrice,
                     roles: Dictionary(
@@ -490,10 +556,12 @@ struct SettingsView: View {
             embeddingApiKey = ""
             asrApiKey = ""
             deepseekApiKey = ""
+            dshApiKey = ""
             apiKeySet = bundle.llm.apiKeySet
             embeddingKeySet = bundle.llm.embeddingApiKeySet
             asrKeySet = bundle.llm.asrApiKeySet
             deepseekKeySet = bundle.llm.deepseekApiKeySet
+            dshKeySet = bundle.llm.dshApiKeySet
             roles = bundle.llm.roles
             clearedRoles.removeAll()
             server = bundle.server

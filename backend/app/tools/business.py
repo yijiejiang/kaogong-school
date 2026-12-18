@@ -19,11 +19,27 @@ from app.services import dsh_tools
 logger = logging.getLogger(__name__)
 
 
+def _mentioned_ids(tool_context: ToolContext | None) -> list[str]:
+    state = getattr(tool_context, "state", None) or {}
+    raw = state.get("mentioned_material_ids") or []
+    if isinstance(raw, str):
+        raw = [raw]
+    result: list[str] = []
+    for item in raw:
+        value = str(item).strip()
+        if value and value not in result:
+            result.append(value)
+    return result
+
+
 def resolve_material_id(tool_context: ToolContext | None, material_id: str = "") -> str:
-    """Use an explicit material_id, otherwise the material selected in the UI."""
+    """Use an explicit material_id, otherwise a @-mentioned or UI-selected material."""
     if material_id and str(material_id).strip():
         return str(material_id).strip()
     state = getattr(tool_context, "state", None) or {}
+    mentioned = _mentioned_ids(tool_context)
+    if mentioned:
+        return mentioned[0]
     return str(state.get("active_material_id") or "").strip()
 
 
@@ -54,6 +70,44 @@ async def _run(operation: str, action):
     except Exception as exc:
         logger.exception("ADK business tool %s failed", operation)
         return _error(f"{type(exc).__name__}: {str(exc)[:200]}")
+
+
+async def search_material_chunks(
+    tool_context: ToolContext,
+    query: str,
+    material_id: str = "",
+    top_k: int = 5,
+) -> dict:
+    """按关键词检索资料分块内容（文档/网页/PDF 都适用），返回相关片段与页码出处。
+
+    用户用 @ 指定了资料或当前选中了资料时，默认在这些资料内检索；都没有时检索全部资料。
+    回答资料内容相关问题时按需调用，可换关键词多次检索；需要整页原文再用 read_material_pages。
+
+    Args:
+        query: 检索关键词或问题。
+        material_id: 可选；指定单份资料 ID。
+        top_k: 返回片段数（1-10，默认 5）。
+    """
+    explicit = str(material_id or "").strip()
+    if explicit:
+        ids: list[str] = [explicit]
+    else:
+        mentioned = _mentioned_ids(tool_context)
+        state = getattr(tool_context, "state", None) or {}
+        active = str(state.get("active_material_id") or "").strip()
+        ids = mentioned or ([active] if active else [])
+    result = await _run(
+        "search_material_chunks",
+        lambda db: dsh_tools.search_material_chunks(
+            db, query, material_ids=ids or None, top_k=top_k
+        ),
+    )
+    if isinstance(result, dict) and result.get("status") == "success":
+        result["message"] = result.get(
+            "message",
+            "下面是在相关资料中检索到的片段。" if result.get("chunks") else "没有找到相关片段。",
+        )
+    return result
 
 
 async def get_material_overview(
@@ -327,6 +381,7 @@ async def inspect_question_image(
 
 
 MATERIAL_TOOLS = [
+    search_material_chunks,
     get_material_overview,
     read_material_pages,
     get_paper_set_detail,

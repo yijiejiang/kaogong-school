@@ -351,6 +351,100 @@ async def list_materials(
     return result
 
 
+def _chunk_citation(hit: dict) -> str:
+    title = hit.get("material_title") or "资料"
+    start = hit.get("time_start")
+    if start is not None:
+        suffix = f"{int(start) // 60:02d}:{int(start) % 60:02d}"
+        end = hit.get("time_end")
+        if end is not None:
+            suffix += f"–{int(end) // 60:02d}:{int(end) % 60:02d}"
+        return f"《{title}》{suffix}"
+    page = hit.get("page")
+    return f"《{title}》" + (f"第 {page} 页" if page else "")
+
+
+async def search_material_chunks(
+    db: AsyncSession,
+    query: str,
+    material_id: str = "",
+    material_ids: list[str] | None = None,
+    top_k: int = 5,
+) -> dict:
+    text = str(query or "").strip()
+    if not text:
+        raise DshToolError("请输入检索关键词。")
+    try:
+        limit = max(1, min(int(top_k or 5), 10))
+    except (TypeError, ValueError):
+        limit = 5
+    requested: list[str] = []
+    single = str(material_id or "").strip()
+    if single:
+        requested.append(single)
+    raw_ids: list[Any] = []
+    if isinstance(material_ids, str):
+        raw_ids = [material_ids]
+    elif isinstance(material_ids, (list, tuple)):
+        raw_ids = list(material_ids)
+    for item in raw_ids:
+        value = str(item or "").strip()
+        if value and value not in requested:
+            requested.append(value)
+    requested = requested[:10]
+    materials: list[Material] = []
+    for mid in requested:
+        row = await db.get(Material, mid)
+        if row is None:
+            raise DshToolError(f"资料不存在：{mid}")
+        materials.append(row)
+
+    from app.rag.embeddings import get_embedding_service
+    from app.rag.index import search_chunks
+    from app.services.settings_service import load_llm_settings
+
+    llm = await load_llm_settings(db)
+    embedder = get_embedding_service(llm)
+    hits = await search_chunks(
+        db,
+        text,
+        embedder,
+        top_k=limit,
+        material_ids=[row.id for row in materials] or None,
+    )
+    chunks = []
+    for hit in hits:
+        item: dict[str, Any] = {
+            "material_id": hit.get("material_id", ""),
+            "material_title": hit.get("material_title", ""),
+            "page": hit.get("page"),
+            "heading": hit.get("heading", ""),
+            "heading_path": hit.get("heading_path", ""),
+            "content": hit.get("content", ""),
+            "score": hit.get("score", 0),
+        }
+        if hit.get("time_start") is not None:
+            item["time_start"] = hit.get("time_start")
+            item["time_end"] = hit.get("time_end")
+        chunks.append(item)
+    message = (
+        f"找到 {len(chunks)} 条相关片段，需要整页原文可调用 read_material_pages。"
+        if chunks
+        else "资料中没有检索到相关内容，可以换关键词或读取指定页。"
+    )
+    return {
+        "query": text,
+        "materials": [
+            {"material_id": row.id, "title": row.title, "status": row.status}
+            for row in materials
+        ],
+        "chunks": chunks,
+        "citations": [_chunk_citation(hit) for hit in hits],
+        "count": len(chunks),
+        "message": message,
+    }
+
+
 async def get_material_overview(db: AsyncSession, material_id: str) -> dict:
     material = await _get_material(db, material_id)
     sets = list(
@@ -1147,6 +1241,30 @@ TOOL_SPECS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "search_material_chunks",
+        "description": (
+            "按关键词检索一份或多份资料的分块内容（语义+关键词混合检索），返回相关片段、页码和出处。"
+            "用户用 @ 指定了资料、或问题依赖某份资料内容时，用它按需获取上下文，可多次换关键词检索。"
+            "content 是约 500 字摘录；需要整页原文再用 read_material_pages。"
+            "不传资料 ID 时在全部资料中检索。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "检索关键词或问题。"},
+                "material_id": {"type": "string", "description": "单份资料 ID，可留空。"},
+                "material_ids": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "maxItems": 10,
+                    "description": "多份资料 ID，可留空。",
+                },
+                "top_k": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5},
+            },
+            "required": ["query"],
+        },
+    },
+    {
         "name": "get_material_overview",
         "description": (
             "查看一份资料的套卷和答案状态。返回每套卷的 set_id、页码范围、已有答案、"
@@ -1445,6 +1563,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
 
 TOOL_HANDLERS = {
     "list_materials": list_materials,
+    "search_material_chunks": search_material_chunks,
     "get_material_overview": get_material_overview,
     "get_paper_set_detail": get_paper_set_detail,
     "read_material_pages": read_material_pages,

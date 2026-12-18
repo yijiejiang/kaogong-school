@@ -122,6 +122,11 @@ async def load_llm_settings(db: AsyncSession) -> LlmSettings:
         ),
         deepseek_api_key=_read_secret(data, "deepseek_api_key_enc")
         or os.getenv("DEEPSEEK_API_KEY", ""),
+        dsh_api_base=str(data.get("dsh_api_base") or ""),
+        dsh_api_key=_read_secret(data, "dsh_api_key_enc"),
+        dsh_model=str(
+            data.get("dsh_model") or get_settings().study_report_dsh_model or ""
+        ),
         input_price_per_m=float(data.get("input_price_per_m") or 0.0),
         output_price_per_m=float(data.get("output_price_per_m") or 0.0),
         billing=data.get("billing") or {},
@@ -165,6 +170,7 @@ async def save_llm_settings(db: AsyncSession, llm: LlmSettings) -> LlmSettings:
     deepseek_key = _merge_secret(
         llm.deepseek_api_key, current.deepseek_api_key
     )
+    dsh_key = _merge_secret(llm.dsh_api_key, current.dsh_api_key)
     deepseek_base = (
         llm.deepseek_api_base.strip() or current.deepseek_api_base
     )
@@ -209,6 +215,9 @@ async def save_llm_settings(db: AsyncSession, llm: LlmSettings) -> LlmSettings:
         "vision_api_key_enc": encrypt_secret(vision_key),
         "deepseek_api_base": deepseek_base,
         "deepseek_api_key_enc": encrypt_secret(deepseek_key),
+        "dsh_api_base": llm.dsh_api_base.strip(),
+        "dsh_api_key_enc": encrypt_secret(dsh_key),
+        "dsh_model": llm.dsh_model.strip(),
         "input_price_per_m": llm.input_price_per_m,
         "output_price_per_m": llm.output_price_per_m,
         "billing": llm.billing or {},
@@ -230,6 +239,9 @@ async def save_llm_settings(db: AsyncSession, llm: LlmSettings) -> LlmSettings:
         vision_api_key=vision_key,
         deepseek_api_base=payload["deepseek_api_base"],
         deepseek_api_key=deepseek_key,
+        dsh_api_base=payload["dsh_api_base"],
+        dsh_api_key=dsh_key,
+        dsh_model=payload["dsh_model"],
         input_price_per_m=payload["input_price_per_m"],
         output_price_per_m=payload["output_price_per_m"],
         billing=payload["billing"],
@@ -290,6 +302,10 @@ def to_public(llm: LlmSettings) -> LlmSettingsPublic:
         deepseek_api_base=llm.deepseek_api_base,
         deepseek_api_key=mask_secret(llm.deepseek_api_key),
         deepseek_api_key_set=bool(llm.deepseek_api_key),
+        dsh_api_base=llm.dsh_api_base,
+        dsh_api_key=mask_secret(llm.dsh_api_key),
+        dsh_api_key_set=bool(llm.dsh_api_key),
+        dsh_model=llm.dsh_model,
         input_price_per_m=llm.input_price_per_m,
         output_price_per_m=llm.output_price_per_m,
         billing=llm.billing or {},

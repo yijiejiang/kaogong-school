@@ -121,6 +121,10 @@ struct ChatView: View {
     @State private var uploading = false
     @State private var uploadError: String?
     @State private var voiceError: String?
+    @State private var mentions: [MaterialItem] = []
+    @State private var showMentionPicker = false
+    @State private var mentionPickerQuery = ""
+    @State private var suppressedMentionPosition: Int?
 
     private let quickPrompts = [
         "我最近学得怎么样？帮我看看学情。",
@@ -149,6 +153,13 @@ struct ChatView: View {
                 }
                 messages
                 inputBar
+                    .sheet(isPresented: $showMentionPicker, onDismiss: {
+                        suppressedMentionPosition = trailingMentionOffset(input)
+                    }) {
+                        MaterialMentionPicker(query: $mentionPickerQuery) { item in
+                            applyMention(item)
+                        }
+                    }
             }
             .onChange(of: store.activeSessionId) { _, _ in useHarness = false }
             .background(Theme.background.ignoresSafeArea())
@@ -365,22 +376,71 @@ struct ChatView: View {
 
     private var inputBar: some View {
         VStack(spacing: 6) {
-            Button {
-                useHarness.toggle()
-            } label: {
-                Text(useHarness ? "已选 @DeepSeek Harness" : "@DeepSeek Harness")
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 10)
-                    .frame(minHeight: 32)
-                    .foregroundStyle(useHarness ? Theme.onAccent : Theme.muted)
-                    .background(useHarness ? Theme.accent : Theme.background, in: Capsule())
+            HStack(spacing: 8) {
+                Button {
+                    mentionPickerQuery = ""
+                    suppressedMentionPosition = nil
+                    showMentionPicker = true
+                } label: {
+                    Text(mentions.isEmpty ? "@资料" : "@资料 \(mentions.count)")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 32)
+                        .foregroundStyle(mentions.isEmpty ? Theme.muted : Theme.accent)
+                        .background(
+                            mentions.isEmpty ? Theme.background : Theme.accentSoft,
+                            in: Capsule()
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("选择要引用的资料，提问时按需检索资料内容")
+
+                Button {
+                    useHarness.toggle()
+                } label: {
+                    Text(useHarness ? "已选 @DeepSeek Harness" : "@DeepSeek Harness")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 32)
+                        .foregroundStyle(useHarness ? Theme.onAccent : Theme.muted)
+                        .background(useHarness ? Theme.accent : Theme.background, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(store.isStreaming)
+                .accessibilityAddTraits(useHarness ? .isSelected : [])
+                .accessibilityHint("将下一条消息和相关业务数据交给 DeepSeek Harness")
+
+                Spacer(minLength: 0)
             }
-            .buttonStyle(.plain)
-            .disabled(store.isStreaming)
-            .accessibilityAddTraits(useHarness ? .isSelected : [])
-            .accessibilityHint("将下一条消息和相关业务数据交给 DeepSeek Harness")
-            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal)
+
+            if !mentions.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(mentions) { item in
+                            HStack(spacing: 4) {
+                                Text("@\(item.title)")
+                                    .font(.caption2)
+                                    .lineLimit(1)
+                                Button {
+                                    removeMention(item)
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(Theme.muted)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("移除 \(item.title)")
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Theme.paper, in: Capsule())
+                            .overlay(Capsule().stroke(Theme.line))
+                        }
+                    }
+                    .padding(.horizontal)
+                }
+            }
 
             if voice.isRecording {
                 HStack(spacing: 6) {
@@ -432,7 +492,7 @@ struct ChatView: View {
                 .disabled(voice.isTranscribing)
 
                 TextField(
-                    useHarness ? "交给 DeepSeek Harness 的问题…" : "问辅导员，或者说出你想做的事…",
+                    useHarness ? "交给 DeepSeek Harness 的问题…" : "问辅导员，或者输入 @ 引用资料…",
                     text: $input, axis: .vertical
                 )
                     .lineLimit(1...4)
@@ -443,6 +503,9 @@ struct ChatView: View {
                     .overlay(
                         RoundedRectangle(cornerRadius: 16).stroke(Theme.line)
                     )
+                    .onChange(of: input) { _, newValue in
+                        handleInputChange(newValue)
+                    }
 
                 if store.isStreaming {
                     Button {
@@ -457,8 +520,17 @@ struct ChatView: View {
                 } else {
                     Button {
                         let text = input
+                        let activeMentions = mentions.filter { text.contains("@\($0.title)") }
                         input = ""
-                        store.send(text, attemptId: nil, useHarness: useHarness)
+                        mentions = []
+                        suppressedMentionPosition = nil
+                        mentionPickerQuery = ""
+                        store.send(
+                            text,
+                            attemptId: nil,
+                            useHarness: useHarness,
+                            materialIds: activeMentions.map(\.id)
+                        )
                         useHarness = false
                     } label: {
                         Image(systemName: "arrow.up")
@@ -480,6 +552,54 @@ struct ChatView: View {
             .padding(.vertical, 8)
         }
         .background(Theme.paper)
+    }
+
+    private func trailingMentionRange(_ text: String) -> Range<String.Index>? {
+        guard let at = text.lastIndex(of: "@") else { return nil }
+        let tail = text[text.index(after: at)...]
+        guard !tail.contains(where: { $0.isWhitespace }) else { return nil }
+        return at..<text.endIndex
+    }
+
+    private func trailingMentionOffset(_ text: String) -> Int? {
+        guard let range = trailingMentionRange(text) else { return nil }
+        return text.distance(from: text.startIndex, to: range.lowerBound)
+    }
+
+    private func handleInputChange(_ text: String) {
+        guard let range = trailingMentionRange(text) else {
+            suppressedMentionPosition = nil
+            return
+        }
+        let position = text.distance(from: text.startIndex, to: range.lowerBound)
+        if position == suppressedMentionPosition { return }
+        suppressedMentionPosition = nil
+        mentionPickerQuery = String(text[range].dropFirst())
+        if !showMentionPicker {
+            showMentionPicker = true
+        }
+    }
+
+    private func applyMention(_ item: MaterialItem) {
+        if let range = trailingMentionRange(input) {
+            input.replaceSubrange(range, with: "@\(item.title) ")
+        } else {
+            let prefix = input.isEmpty || input.hasSuffix(" ") || input.hasSuffix("\n") ? "" : " "
+            input += "\(prefix)@\(item.title) "
+        }
+        if !mentions.contains(where: { $0.id == item.id }) {
+            mentions.append(item)
+        }
+        suppressedMentionPosition = nil
+        mentionPickerQuery = ""
+    }
+
+    private func removeMention(_ item: MaterialItem) {
+        mentions.removeAll { $0.id == item.id }
+        let token = "@\(item.title)"
+        input = input
+            .replacingOccurrences(of: "\(token) ", with: "")
+            .replacingOccurrences(of: token, with: "")
     }
 
     private func toggleVoice() async {
@@ -629,6 +749,52 @@ private struct TraceCardView: View {
     let message: ChatMessage
     @State private var expanded = true
 
+    private struct DisplayStep: Identifiable {
+        let id: String
+        let step: TraceStep
+        let thinkingLabel: String
+    }
+
+    private var displaySteps: [DisplayStep] {
+        let thinking = message.trace.filter { $0.kind == .thinking }
+        guard thinking.count > 1, let latest = thinking.last else {
+            return message.trace.map {
+                DisplayStep(id: $0.id, step: $0, thinkingLabel: "思考过程")
+            }
+        }
+        let older = thinking.dropLast()
+        let combined = older
+            .map { $0.detail.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n————\n\n")
+        var history = TraceStep(id: "thinking-history", kind: .thinking)
+        history.detail = combined
+        history.status = .done
+        var inserted = false
+        var result: [DisplayStep] = []
+        for step in message.trace {
+            if step.kind == .thinking {
+                if step.id == latest.id {
+                    result.append(DisplayStep(
+                        id: step.id, step: step, thinkingLabel: "最新思考过程"
+                    ))
+                } else if !inserted {
+                    inserted = true
+                    result.append(DisplayStep(
+                        id: history.id,
+                        step: history,
+                        thinkingLabel: "历史思考过程 · \(older.count) 段"
+                    ))
+                }
+                continue
+            }
+            result.append(DisplayStep(
+                id: step.id, step: step, thinkingLabel: "思考过程"
+            ))
+        }
+        return result
+    }
+
     private var traceTitle: String {
         let hasThinking = message.trace.contains { $0.kind == .thinking }
         let hasAction = message.trace.contains { $0.kind != .thinking }
@@ -640,8 +806,8 @@ private struct TraceCardView: View {
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(message.trace) { step in
-                    TraceStepRow(step: step)
+                ForEach(displaySteps) { item in
+                    TraceStepRow(step: item.step, thinkingLabel: item.thinkingLabel)
                 }
             }
             .padding(.top, 6)
@@ -677,6 +843,7 @@ private struct TraceCardView: View {
 
 private struct TraceStepRow: View {
     let step: TraceStep
+    var thinkingLabel: String = "思考过程"
     @State private var expanded = false
 
     private static let labels: [String: String] = [
@@ -685,6 +852,7 @@ private struct TraceStepRow: View {
         "import_url": "导入网页",
         "search_materials": "检索资料库",
         "search_knowledge": "检索知识库",
+        "search_material_chunks": "检索资料内容",
         "list_materials": "查看资料",
         "reindex_material": "重新索引",
         "generate_exam": "生成试卷",
@@ -746,7 +914,7 @@ private struct TraceStepRow: View {
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "sparkles")
-                        Text("思考过程").font(.caption2.bold())
+                        Text(thinkingLabel).font(.caption2.bold())
                         Spacer(minLength: 4)
                         Image(systemName: "chevron.down")
                             .font(.system(size: 9, weight: .semibold))
@@ -1073,6 +1241,95 @@ private struct SessionsSheet: View {
                     systemImage: "archivebox"
                 )
             }
+        }
+    }
+}
+
+private struct MaterialMentionPicker: View {
+    @Binding var query: String
+    let onSelect: (MaterialItem) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var materials: [MaterialItem] = []
+    @State private var loading = true
+    @State private var error: String?
+
+    private var filtered: [MaterialItem] {
+        let key = query
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: " ", with: "")
+        guard !key.isEmpty else { return materials }
+        return materials.filter {
+            $0.title.lowercased().replacingOccurrences(of: " ", with: "").contains(key)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if loading {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("正在加载资料…")
+                            .foregroundStyle(Theme.muted)
+                    }
+                } else if let error {
+                    Text(error)
+                        .foregroundStyle(.red)
+                } else if filtered.isEmpty {
+                    Text(materials.isEmpty ? "资料库还是空的" : "没有匹配的资料，换个关键词试试")
+                        .foregroundStyle(Theme.muted)
+                } else {
+                    ForEach(filtered) { item in
+                        Button {
+                            onSelect(item)
+                            dismiss()
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(item.title)
+                                    .lineLimit(1)
+                                    .multilineTextAlignment(.leading)
+                                Spacer()
+                                Text(statusText(item.status))
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.muted)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            .navigationTitle("引用资料")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(
+                text: $query,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "搜索资料标题"
+            )
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+            }
+            .task {
+                do {
+                    materials = try await APIClient.shared.materials()
+                } catch {
+                    self.error = AppStore.friendlyError(error)
+                }
+                loading = false
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func statusText(_ status: String) -> String {
+        switch status {
+        case "ready": return "已就绪"
+        case "failed": return "失败"
+        case "pending": return "等待中"
+        case "processing": return "处理中"
+        default: return status
         }
     }
 }

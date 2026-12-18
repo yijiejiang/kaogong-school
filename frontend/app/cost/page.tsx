@@ -109,7 +109,7 @@ export default function CostPage() {
               费用
             </h1>
             <p className="mt-1.5 max-w-2xl text-xs leading-5 text-[#6b6459]">
-              平台接入默认按包月订阅，不计单次费用；DeepSeek 等按量服务按官方价格结算。所有金额都是估算，以供应商账单为准。
+              平台接入默认按包月订阅，不计单次费用；DeepSeek 等按量服务按官方价格结算。DeepSeek Harness 的对话与报告解读会按「DeepSeek Harness」角色和实际渠道计入。所有金额都是估算，以供应商账单为准。
             </p>
           </div>
           <button
@@ -210,7 +210,9 @@ export default function CostPage() {
                         <span className="text-[10px] text-muted">
                           {source.service === "llm"
                             ? source.model || "对话"
-                            : SERVICE_LABEL[source.service] ?? source.service}
+                            : source.service === "dsh"
+                              ? `DeepSeek Harness · ${source.model || "默认模型"}`
+                              : SERVICE_LABEL[source.service] ?? source.service}
                         </span>
                         <span className="truncate text-[10px] text-[#a59d90]">
                           {source.base}
@@ -246,25 +248,24 @@ export default function CostPage() {
                   )}
                 </Panel>
 
-                <Panel title="按服务" icon={<Sparkles className="h-4 w-4" />}>
-                  {usage.by_service.length === 0 ? (
+                <Panel title="按角色" icon={<Sparkles className="h-4 w-4" />}>
+                  {usage.by_role.length === 0 ? (
                     <Empty text="还没有调用记录。" />
                   ) : (
                     <div className="space-y-2">
-                      {usage.by_service.map((item) => (
+                      {usage.by_role.map((item) => (
                         <div
-                          key={item.service}
+                          key={item.role}
                           className="flex items-center justify-between gap-3 rounded-lg border border-[#ece6da] bg-white px-3 py-2"
                         >
                           <div className="min-w-0">
                             <div className="text-xs font-medium">
-                              {item.label || SERVICE_LABEL[item.service]}
+                              {item.role_label}
                             </div>
                             <div className="text-[10px] text-muted">
-                              {item.requests} 次
-                              {item.units > 0
-                                ? ` · ${formatUnits(item.service, item.units)}`
-                                : ""}
+                              {item.total_tokens > 0
+                                ? `${tokens(item.total_tokens)} tokens`
+                                : "—"}
                             </div>
                           </div>
                           <div className="text-xs font-medium">
@@ -275,6 +276,42 @@ export default function CostPage() {
                     </div>
                   )}
                 </Panel>
+
+                <div className="sm:col-span-2">
+                  <Panel
+                    title="按服务"
+                    icon={<BadgeDollarSign className="h-4 w-4" />}
+                  >
+                    {usage.by_service.length === 0 ? (
+                      <Empty text="还没有调用记录。" />
+                    ) : (
+                      <div className="space-y-2">
+                        {usage.by_service.map((item) => (
+                          <div
+                            key={item.service}
+                            className="flex items-center justify-between gap-3 rounded-lg border border-[#ece6da] bg-white px-3 py-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-medium">
+                                {item.label ||
+                                  SERVICE_LABEL[item.service]}
+                              </div>
+                              <div className="text-[10px] text-muted">
+                                {item.requests} 次
+                                {item.units > 0
+                                  ? ` · ${formatUnits(item.service, item.units)}`
+                                  : ""}
+                              </div>
+                            </div>
+                            <div className="text-xs font-medium">
+                              {currency(item.cost)}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </Panel>
+                </div>
               </section>
 
               <section className="mt-6 rounded-2xl border border-[#e5ded1] bg-white/70 p-4">

@@ -136,6 +136,7 @@ final class AppStore: ObservableObject {
         useHarness: Bool = false,
         page: String? = nil,
         materialId: String? = nil,
+        materialIds: [String] = [],
         examId: String? = nil
     ) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -174,6 +175,7 @@ final class AppStore: ObservableObject {
                     useHarness: useHarness,
                     page: page,
                     materialId: materialId,
+                    materialIds: materialIds,
                     examId: examId
                 )
                 for try await event in stream {

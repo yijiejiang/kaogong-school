@@ -104,21 +104,24 @@ actor APIClient {
     func availableModels(
         apiBase: String,
         apiKey: String,
-        role: String?
+        role: String?,
+        kind: String? = nil
     ) async throws -> [String] {
         struct ModelItem: Decodable { let id: String }
         struct Response: Decodable {
             let models: [ModelItem]
             let count: Int
         }
+        var payload: [String: Any] = [
+            "api_base": apiBase,
+            "api_key": apiKey,
+            "role": role ?? NSNull(),
+        ]
+        if let kind { payload["kind"] = kind }
         let response: Response = try await send(
             "/api/settings/models",
             method: "POST",
-            json: [
-                "api_base": apiBase,
-                "api_key": apiKey,
-                "role": role ?? NSNull(),
-            ]
+            json: payload
         )
         return response.models.map(\.id)
     }
@@ -237,6 +240,7 @@ actor APIClient {
         useHarness: Bool = false,
         page: String? = nil,
         materialId: String? = nil,
+        materialIds: [String] = [],
         examId: String? = nil,
         requestId: String = UUID().uuidString
     ) -> AsyncThrowingStream<ChatEvent, Error> {
@@ -260,6 +264,7 @@ actor APIClient {
                     }
                     if let page { payload["page"] = page }
                     if let materialId { payload["material_id"] = materialId }
+                    if !materialIds.isEmpty { payload["material_ids"] = materialIds }
                     if let examId { payload["exam_id"] = examId }
                     if useHarness { payload["assistant_mode"] = "dsh" }
                     request.httpBody = try JSONSerialization.data(withJSONObject: payload)

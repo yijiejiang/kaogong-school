@@ -93,8 +93,25 @@ def _citations(chunks: list[dict]) -> list[str]:
     return citations
 
 
+def _mentioned_material_ids(tool_context: ToolContext) -> list[str]:
+    state = getattr(tool_context, "state", None) or {}
+    raw = state.get("mentioned_material_ids") or []
+    if isinstance(raw, str):
+        raw = [raw]
+    result: list[str] = []
+    for item in raw:
+        value = str(item).strip()
+        if value and value not in result:
+            result.append(value)
+    return result
+
+
 async def _run_search(
-    query: str, subject: str, module: str, top_k: int
+    query: str,
+    subject: str,
+    module: str,
+    top_k: int,
+    material_ids: list[str] | None = None,
 ) -> dict:
     async with SessionLocal() as db:
         llm = await load_llm_settings(db)
@@ -106,6 +123,7 @@ async def _run_search(
             top_k=top_k,
             subject=subject,
             module=module,
+            material_ids=material_ids,
         )
     chunks = data["chunks"]
     return {
@@ -164,19 +182,32 @@ async def search_knowledge(
         module: A module name such as "资料分析", or an empty string.
 
     Returns cards, chunks and citation strings. Only answer from this result.
+    When the student @-mentioned materials, chunks are scoped to those materials.
     """
-    return await _run_search(query, subject, module, top_k=8)
+    mentioned = _mentioned_material_ids(tool_context)
+    return await _run_search(
+        query, subject, module, top_k=8, material_ids=mentioned or None
+    )
 
 
-async def search_materials(query: str, tool_context: ToolContext) -> dict:
+async def search_materials(
+    query: str, tool_context: ToolContext, material_id: str = ""
+) -> dict:
     """Search indexed material chunks without the knowledge-card layer.
 
     Args:
         query: What to look for in the uploaded materials.
+        material_id: Optional material ID to restrict the search to one material.
+            When omitted, @-mentioned materials in the current message are used as the scope.
 
     Returns matching chunks and citation strings.
     """
-    return await _run_search(query, "", "", top_k=8)
+    explicit = str(material_id or "").strip()
+    if explicit:
+        scoped = [explicit]
+    else:
+        scoped = _mentioned_material_ids(tool_context)
+    return await _run_search(query, "", "", top_k=8, material_ids=scoped or None)
 
 
 async def get_knowledge_card(kp_id: str, tool_context: ToolContext) -> dict:

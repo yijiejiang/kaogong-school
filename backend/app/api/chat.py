@@ -27,8 +27,12 @@ from app.services.deepseek_harness_runner import (
     HarnessReportError,
     run_harness_chat,
 )
-from app.services.deepseek_tools import resolve_config as resolve_deepseek
-from app.services.harness_context import build_harness_context
+from app.services.dsh_llm import resolve_dsh_llm
+from app.services.harness_context import (
+    build_harness_context,
+    load_mentioned_materials,
+    mention_summary,
+)
 from app.services.llm import resolve_role_model, role_model_config
 from app.services.settings_service import llm_configured, load_chat_settings, load_llm_settings
 from app.services.usage import record_harness_usage, record_usage
@@ -58,6 +62,8 @@ class ChatRequest(BaseModel):
     page: Literal["", "library", "exams", "dashboard", "settings"] = ""
     material_id: str = Field(default="", max_length=64)
     exam_id: str = Field(default="", max_length=64)
+    # 用户在输入框里 @ 的资料，作为本轮回答的上下文并按需检索
+    material_ids: list[str] = Field(default_factory=list, max_length=10)
     request_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
@@ -85,8 +91,9 @@ _TOOL_ARG_KEYS: dict[str, tuple[str, ...]] = {
     "web_search": ("query",),
     "read_web_page": ("url",),
     "import_url": ("url",),
-    "search_materials": ("query",),
+    "search_materials": ("query", "material_id"),
     "search_knowledge": ("query",),
+    "search_material_chunks": ("query", "material_id"),
     "find_skills": ("query",),
     "get_skill_detail": ("skill_id_or_name",),
     "load_module_skills": ("module",),
@@ -163,6 +170,7 @@ def _tool_summary(response: object) -> tuple[str, str]:
         return status, f"共 {response.get('pdf_pages', 0)} 页，{response['incomplete_page_count']} 页待处理"
     for key, label in (
         ("results", "条结果"),
+        ("chunks", "条片段"),
         ("materials", "份资料"),
         ("skills", "个技能"),
         ("questions", "道题"),
@@ -459,7 +467,7 @@ async def _stream_harness(
     req: ChatRequest, llm: LlmSettings, user_id: str, session_id: str,
 ) -> AsyncGenerator[str, None]:
     yield _sse({"type": "session", "session_id": session_id})
-    endpoint = resolve_deepseek(llm)
+    endpoint = resolve_dsh_llm(llm)
     service = get_session_service()
     session_args = {"app_name": APP_NAME, "user_id": user_id, "session_id": session_id}
     invocation_id = uuid.uuid4().hex
@@ -482,7 +490,9 @@ async def _stream_harness(
             content=types.Content(role="user", parts=[types.Part.from_text(text=req.message)]),
         ))
         if not endpoint.ready:
-            raise HarnessReportError("请先在设置的模型接入中配置 DeepSeek API Key。")
+            raise HarnessReportError(
+                "请先在设置的模型接入中配置 DeepSeek Harness 的 API Key（或对应平台的 API Key）。"
+            )
         settings = get_settings()
         queue: asyncio.Queue[tuple[str, object]] = asyncio.Queue()
 
@@ -496,6 +506,7 @@ async def _stream_harness(
                         attempt_id=req.attempt_id or (
                             session.state.get("active_attempt_id", "") if not req.page else ""
                         ),
+                        material_ids=req.material_ids,
                     )
 
                 def on_event(event: dict) -> None:
@@ -503,8 +514,9 @@ async def _stream_harness(
 
                 reply = await run_harness_chat(
                     req.message, history[-8:], context=context, python=settings.study_report_dsh_python,
-                    model=settings.study_report_dsh_model,
+                    model=endpoint.model,
                     api_key=endpoint.api_key, api_base=endpoint.api_base,
+                    provider=endpoint.provider,
                     user_id=user_id,
                     selection={
                         "page": req.page, "material_id": req.material_id,
@@ -599,7 +611,7 @@ async def _stream_harness(
                         session_id=session_id,
                         llm=llm,
                         api_base=endpoint.api_base,
-                        model=settings.study_report_dsh_model,
+                        model=endpoint.model,
                         usage=usage,
                     )
                     await db.commit()
@@ -646,6 +658,10 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
     async with SessionLocal() as db:
         llm = await load_llm_settings(db)
         chat = await load_chat_settings(db, user_id)
+        mentioned_materials = [
+            mention_summary(row)
+            for row in await load_mentioned_materials(db, req.material_ids)
+        ]
 
     if req.assistant_mode != "dsh" and not llm_configured(llm):
         async def not_configured() -> AsyncGenerator[str, None]:
@@ -682,6 +698,7 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
                 llm, attempt_id=req.attempt_id or "", session_id=session_id,
                 write_key=(req.request_id or uuid.uuid4().hex) if cfg.assistant_exam_writes else "",
                 page=req.page, material_id=req.material_id, exam_id=req.exam_id,
+                mentioned_materials=mentioned_materials,
             )
         else:
             root_agent = create_root_agent(
@@ -692,6 +709,7 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
                 page=req.page,
                 material_id=req.material_id,
                 exam_id=req.exam_id,
+                mentioned_materials=mentioned_materials,
             )
         runner = RootFirstRunner(
             agent=root_agent, app_name=APP_NAME, session_service=session_service

@@ -71,6 +71,10 @@ export type SettingsBundle = {
     deepseek_api_base: string;
     deepseek_api_key: string;
     deepseek_api_key_set: boolean;
+    dsh_api_base: string;
+    dsh_api_key: string;
+    dsh_api_key_set: boolean;
+    dsh_model: string;
     input_price_per_m: number;
     output_price_per_m: number;
     roles: Record<string, RoleModelConfig>;
@@ -105,6 +109,9 @@ export type SettingsPayload = {
     vision_api_key: string;
     deepseek_api_base: string;
     deepseek_api_key: string;
+    dsh_api_base: string;
+    dsh_api_key: string;
+    dsh_model: string;
     input_price_per_m: number;
     output_price_per_m: number;
     roles: Record<string, RoleModelConfig>;

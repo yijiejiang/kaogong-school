@@ -413,6 +413,22 @@ async def build_billing_overview(db: AsyncSession, user_id: str) -> dict:
             }
         )
 
+    from app.services.dsh_llm import resolve_dsh_llm
+
+    dsh = resolve_dsh_llm(llm)
+    if dsh.ready:
+        dsh_provider = provider_from_base(dsh.api_base)
+        sources.append(
+            {
+                "provider": dsh_provider,
+                "label": provider_label(dsh_provider),
+                "base": dsh.api_base,
+                "service": "dsh",
+                "model": dsh.model,
+                "billing_mode": resolve_mode(dsh_provider, billing),
+            }
+        )
+
     for item in sources:
         item["billing_label"] = MODES.get(item["billing_mode"], item["billing_mode"])
 

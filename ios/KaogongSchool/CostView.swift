@@ -61,6 +61,10 @@ struct CostView: View {
                                             .foregroundStyle(modeColor(source.billingMode))
                                             .clipShape(Capsule())
                                     }
+                                    Text(sourceDetail(source))
+                                        .font(.caption2)
+                                        .foregroundStyle(Theme.muted)
+                                        .lineLimit(1)
                                     Text(source.base)
                                         .font(.caption2)
                                         .foregroundStyle(Theme.muted)
@@ -89,6 +93,26 @@ struct CostView: View {
                                             .font(.caption2)
                                             .foregroundStyle(modeColor(item.billingMode))
                                     }
+                                }
+                            }
+                        }
+                    }
+
+                    if !usage.byRole.isEmpty {
+                        Section("按角色") {
+                            ForEach(usage.byRole) { item in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.roleLabel).font(.subheadline)
+                                        if item.totalTokens > 0 {
+                                            Text(formatTokens(item.totalTokens))
+                                                .font(.caption2)
+                                                .foregroundStyle(Theme.muted)
+                                        }
+                                    }
+                                    Spacer()
+                                    Text(currency(item.cost))
+                                        .font(.subheadline.weight(.medium))
                                 }
                             }
                         }
@@ -151,6 +175,14 @@ struct CostView: View {
             Text(label).font(.caption)
             Spacer()
             Text(value).font(.caption.weight(.medium))
+        }
+    }
+
+    private func sourceDetail(_ source: BillingOverview.Source) -> String {
+        switch source.service {
+        case "llm": return source.model.isEmpty ? "对话" : source.model
+        case "dsh": return "DeepSeek Harness · \(source.model)"
+        default: return source.service
         }
     }
 

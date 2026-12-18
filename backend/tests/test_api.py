@@ -114,7 +114,7 @@ def test_chat_harness_is_opt_in_and_persists_reply(monkeypatch) -> None:
     from app.db.models import Attempt, Exam, Job, Material, MaterialPdfPage, PaperSet
     from app.db.session import SessionLocal
     from app.services.deepseek_harness_runner import HarnessReply
-    from app.services.deepseek_tools import DeepSeekConfig
+    from app.services.dsh_llm import DshLlmConfig
 
     inputs = []
 
@@ -163,7 +163,8 @@ def test_chat_harness_is_opt_in_and_persists_reply(monkeypatch) -> None:
             await db.commit()
 
     monkeypatch.setattr(chat, "run_harness_chat", run_harness)
-    monkeypatch.setattr(chat, "resolve_deepseek", lambda llm: DeepSeekConfig(
+    monkeypatch.setattr(chat, "resolve_dsh_llm", lambda llm: DshLlmConfig(
+        provider="deepseek-official", model="deepseek-flash",
         api_base="https://deepseek.invalid", api_key="test-key",
     ))
 

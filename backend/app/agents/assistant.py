@@ -1,6 +1,9 @@
 from google.adk.agents import Agent
 
-from app.agents.factory import create_root_agent
+from app.agents.factory import (
+    _mentioned_ids_and_titles,
+    create_root_agent,
+)
 from app.schemas.settings import LlmSettings
 from app.tools.business import ALL_BUSINESS_TOOLS
 from app.tools.exam import generate_exam, get_latest_attempt_report
@@ -28,12 +31,17 @@ def create_study_assistant(
     page: str = "",
     material_id: str = "",
     exam_id: str = "",
+    mentioned_materials: list[dict] | None = None,
 ) -> Agent:
+    mentioned_ids, mentioned_titles = _mentioned_ids_and_titles(mentioned_materials)
+
     async def set_context(context) -> None:
         state = context.state
         state["active_page"] = page
         state["active_material_id"] = material_id
         state["active_exam_id"] = exam_id
+        state["mentioned_material_ids"] = mentioned_ids
+        state["mentioned_material_titles"] = mentioned_titles
         if write_key:
             state["temp:exam_write_key"] = write_key
         if attempt_id:
@@ -45,6 +53,7 @@ def create_study_assistant(
         page=page,
         material_id=material_id,
         exam_id=exam_id,
+        mentioned_materials=mentioned_materials,
     )
     assistant.before_agent_callback = set_context
     assistant.tools = [
@@ -66,6 +75,8 @@ def create_study_assistant(
         "save_question_context/reverify_paper_set 等工具实际诊断并修复，不要只给建议或推给其他老师；"
         "先查看状态和证据，再修改，完成后复查并汇报成功、失败和未解决项。"
         "批量复核每批最多 50 道题，无法确认的答案不要猜。\n"
+        "用户用 @ 指定资料时，按指令末尾的资料上下文提示，按需调用 search_material_chunks、"
+        "search_materials 或 read_material_pages 检索资料内容后再回答，并注明资料名和页码。\n"
         "答卷：从报告页打开聊天时调用 get_latest_attempt_report 读取指定答卷；"
         "只在无指定答卷时读取最近一份。解释总分、得分构成和错题依据，不推测过往成绩。\n"
         "学情：调用 get_study_period，按学生指定的日期范围取数，未指定取近 30 天。"

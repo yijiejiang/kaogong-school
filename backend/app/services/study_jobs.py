@@ -18,7 +18,7 @@ from app.db.models import Answer, Attempt, Job, utcnow
 from app.db.session import SessionLocal
 from app.services.analytics import build_study_period
 from app.services.deepseek_harness_runner import HarnessReportError, run_harness_report
-from app.services.deepseek_tools import resolve_config as resolve_deepseek
+from app.services.dsh_llm import resolve_dsh_llm
 from app.services.llm import normalize_model, role_model_config
 from app.services.settings_service import load_llm_settings
 from app.services.usage import record_harness_usage
@@ -171,15 +171,19 @@ async def interpret_snapshot(
         for name in ("current", "previous")
     }
     if (engine or settings.study_report_engine) == "dsh":
-        endpoint = resolve_deepseek(llm)
+        endpoint = resolve_dsh_llm(llm)
         if not endpoint.ready:
-            return {"mode": "statistics", "text": "请在模型接入中配置 DeepSeek API Key，再重试解读。"}
+            return {
+                "mode": "statistics",
+                "text": "请在设置 → 模型接入 → DeepSeek Harness 中配置 API Key，再重试解读。",
+            }
         usage: dict[str, int] = {}
         try:
             text = await run_harness_report(
                 sample, python=settings.study_report_dsh_python,
-                model=settings.study_report_dsh_model, api_key=endpoint.api_key,
-                api_base=endpoint.api_base, usage_out=usage,
+                model=endpoint.model, api_key=endpoint.api_key,
+                api_base=endpoint.api_base, provider=endpoint.provider,
+                usage_out=usage,
             )
             if usage:
                 try:
@@ -190,7 +194,7 @@ async def interpret_snapshot(
                             session_id="study-report",
                             llm=llm,
                             api_base=endpoint.api_base,
-                            model=settings.study_report_dsh_model,
+                            model=endpoint.model,
                             usage=usage,
                         )
                         await db.commit()

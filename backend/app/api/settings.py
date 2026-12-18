@@ -21,6 +21,8 @@ from app.schemas.settings import (
     SettingsBundle,
     SettingsUpdate,
 )
+from app.services.deepseek_harness_runner import run_harness_probe
+from app.services.dsh_llm import resolve_dsh_llm
 from app.services.llm import role_model_config
 from app.services.opencode import catalog_url, extra_headers, fetch_catalog, is_opencode_base
 from app.services.settings_service import (
@@ -220,6 +222,17 @@ async def list_models(
             api_key = stored.deepseek_api_key
         if not api_key:
             api_key = stored.api_key
+    elif payload.kind == "dsh":
+        api_base = payload.api_base.strip() or stored.dsh_api_base.strip()
+        if not api_base:
+            api_base = (
+                stored.deepseek_api_base or "https://api.deepseek.com"
+            ).strip()
+        api_key = payload.api_key.strip() or stored.dsh_api_key
+        if (not api_key or "••••" in api_key) and "deepseek.com" in api_base.lower():
+            api_key = stored.deepseek_api_key
+        if not api_key or "••••" in api_key:
+            api_key = stored.api_key
     elif payload.role:
         endpoint = role_model_config(stored, payload.role)
         api_base = payload.api_base.strip() or endpoint.api_base
@@ -314,6 +327,61 @@ async def test_llm(
 ) -> dict:
     stored = await load_llm_settings(db)
     candidate = payload.llm if payload and payload.llm else stored
+    if payload and payload.kind == "dsh":
+        effective = stored
+        if payload.llm is not None:
+            incoming_key = payload.llm.dsh_api_key.strip()
+            key = stored.dsh_api_key
+            if incoming_key and "••••" not in incoming_key:
+                key = incoming_key
+            effective = stored.model_copy(update={
+                "dsh_api_base": payload.llm.dsh_api_base.strip(),
+                "dsh_api_key": key,
+                "dsh_model": payload.llm.dsh_model.strip(),
+            })
+        dsh = resolve_dsh_llm(effective)
+        if not dsh.model:
+            return {"ok": False, "error": "请先填写 DeepSeek Harness 模型。"}
+        if not dsh.ready:
+            return {
+                "ok": False,
+                "error": (
+                    "当前 DSH 使用 OpenCode Go，请在 DSH 板块填写 API Key，"
+                    "或先在全局默认模型中配置 OpenCode Go API Key。"
+                    if dsh.opencode
+                    else "请先填写 DeepSeek Harness 的 API Key，或配置 DeepSeek 官方 API Key。"
+                ),
+            }
+        started = time.perf_counter()
+        try:
+            sample = await asyncio.wait_for(
+                run_harness_probe(
+                    python=get_settings().study_report_dsh_python,
+                    model=dsh.model,
+                    api_key=dsh.api_key,
+                    api_base=dsh.api_base,
+                    provider=dsh.provider,
+                ),
+                timeout=60,
+            )
+            return {
+                "ok": True,
+                "model": dsh.model,
+                "latency_ms": int((time.perf_counter() - started) * 1000),
+                "sample": (sample or "").strip()[:120],
+            }
+        except TimeoutError:
+            return {
+                "ok": False,
+                "model": dsh.model,
+                "error": "DeepSeek Harness 测试超时，请检查网络或模型服务。",
+            }
+        except Exception as exc:  # noqa: BLE001 - surface provider errors to the UI
+            return {
+                "ok": False,
+                "model": dsh.model,
+                "error": _friendly_error(exc, dsh.api_key),
+            }
     vision = bool(payload and payload.kind == "vision")
     messages: list[dict] = [{"role": "user", "content": "只回复：OK"}]
     if vision:

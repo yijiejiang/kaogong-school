@@ -165,6 +165,7 @@ async def search_chunks(
     module: str = "",
     top_k: int = 8,
     material_id: str = "",
+    material_ids: list[str] | None = None,
 ) -> list[dict]:
     try:
         vectors = await embedder.embed([query])
@@ -185,6 +186,10 @@ async def search_chunks(
         statement = statement.where(Chunk.module == module)
     if material_id:
         statement = statement.where(Chunk.material_id == material_id)
+    if material_ids:
+        ids = [str(item).strip() for item in material_ids if str(item).strip()]
+        if ids:
+            statement = statement.where(Chunk.material_id.in_(ids))
 
     rows = (await db.execute(statement)).all()
     hits: list[tuple[float, Chunk, Material]] = []
@@ -247,6 +252,7 @@ async def search_knowledge(
     top_k: int = 5,
     subject: str = "",
     module: str = "",
+    material_ids: list[str] | None = None,
 ) -> dict:
     chunks = await search_chunks(
         db,
@@ -255,6 +261,7 @@ async def search_knowledge(
         subject=subject,
         module=module,
         top_k=top_k * 2,
+        material_ids=material_ids,
     )
     chunk_point_ids: set[str] = set()
     for chunk in chunks:

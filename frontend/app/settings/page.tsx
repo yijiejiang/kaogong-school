@@ -85,6 +85,15 @@ const PROVIDER_PRESETS = [
   { label: "LM Studio 本地", base: "http://localhost:1234/v1" },
 ];
 
+const DSH_PRESETS = [
+  { label: "自定义 / 留空沿用 DeepSeek 官方", base: "" },
+  { label: "DeepSeek 官方", base: "https://api.deepseek.com" },
+  {
+    label: "OpenCode Go（订阅制）",
+    base: "https://opencode.ai/inference/go/openai/v1",
+  },
+];
+
 const fieldClass =
   "w-full rounded-xl border border-line bg-white px-3 py-2.5 text-sm text-ink outline-none transition placeholder:text-[#b3aa9c] focus:border-[#cfc4b5] focus:ring-2 focus:ring-[#efe7da]";
 
@@ -298,6 +307,37 @@ function ModelUsageOverview({
     Boolean(llm.deepseek_api_key.trim());
   const globalModel = llm.default_model.trim() || "未配置";
   const globalKey = bundle?.llm.api_key_set || llm.api_key ? "Key 已配置" : "Key 未配置";
+  const dshBase = llm.dsh_api_base.trim();
+  const dshOpenCode = dshBase.includes("opencode.ai");
+  const dshKeySet = Boolean(bundle?.llm.dsh_api_key_set || llm.dsh_api_key.trim());
+  const sharedOpenCodeKey = Boolean(
+    llm.api_base.includes("opencode.ai") &&
+      (bundle?.llm.api_key_set || llm.api_key.trim()),
+  );
+  const dshKeyLabel = dshKeySet
+    ? "独立 Key"
+    : dshOpenCode
+      ? sharedOpenCodeKey
+        ? "全局 OpenCode Key"
+        : "Key 未配置"
+      : deepseekReady
+        ? "DeepSeek 官方 Key"
+        : "Key 未配置";
+  const dshSource = dshBase
+    ? `${dshOpenCode ? "OpenCode Go" : "独立端点"} · ${dshKeyLabel}`
+    : `沿用 DeepSeek 官方 · ${dshKeyLabel}`;
+  const dshBadge = dshOpenCode
+    ? "OpenCode Go"
+    : dshBase || dshKeySet
+      ? "独立配置"
+      : deepseekReady
+        ? "DeepSeek"
+        : "未配置";
+  const dshTone = dshOpenCode || dshBase || dshKeySet
+    ? "config"
+    : deepseekReady
+      ? "deepseek"
+      : "missing";
 
   const roleRow = (roleKey: string) => {
     const role = roleByKey[roleKey];
@@ -512,6 +552,15 @@ function ModelUsageOverview({
             deepseekReady ? "deepseek" : "missing",
             "deepseek",
           )}
+          {featureRow(
+            "DeepSeek Harness（DSH）",
+            "手动 @ 的兜底 Agent · 阶段报告解读",
+            llm.dsh_model.trim() || "deepseek-flash",
+            dshSource,
+            dshBadge,
+            dshTone,
+            "dsh",
+          )}
         </div>
       </div>
 
@@ -551,6 +600,9 @@ export default function SettingsPage() {
     vision_api_key: "",
     deepseek_api_base: "",
     deepseek_api_key: "",
+    dsh_api_base: "",
+    dsh_api_key: "",
+    dsh_model: "",
     input_price_per_m: 0,
     output_price_per_m: 0,
     roles: emptyRoles,
@@ -599,7 +651,7 @@ export default function SettingsPage() {
   };
 
   const navigateToFeature = (anchor: string) => {
-    const inModelTab = ["embedding", "asr", "vision", "deepseek"].includes(
+    const inModelTab = ["embedding", "asr", "vision", "deepseek", "dsh"].includes(
       anchor,
     );
     setActiveSection(inModelTab ? "model" : "features");
@@ -630,6 +682,9 @@ export default function SettingsPage() {
       vision_api_key: "",
       deepseek_api_base: data.llm.deepseek_api_base ?? "",
       deepseek_api_key: "",
+      dsh_api_base: data.llm.dsh_api_base ?? "",
+      dsh_api_key: "",
+      dsh_model: data.llm.dsh_model ?? "",
       input_price_per_m: data.llm.input_price_per_m ?? 0,
       output_price_per_m: data.llm.output_price_per_m ?? 0,
       roles: Object.fromEntries(
@@ -768,9 +823,11 @@ export default function SettingsPage() {
     const who =
       kind === "vision"
         ? "多模态模型"
-        : role
-          ? ROLE_OPTIONS.find((item) => item.key === role)?.label ?? role
-          : "全局默认";
+        : kind === "dsh"
+          ? "DeepSeek Harness"
+          : role
+            ? ROLE_OPTIONS.find((item) => item.key === role)?.label ?? role
+            : "全局默认";
     try {
       const result = await testLlm(llm, role, kind);
       if (result.ok) {
@@ -822,6 +879,17 @@ export default function SettingsPage() {
       setModelLoading(null);
     }
   };
+
+  const dshBase = llm.dsh_api_base.trim();
+  const dshOpenCode = dshBase.includes("opencode.ai");
+  const dshKeySet = Boolean(bundle?.llm.dsh_api_key_set || llm.dsh_api_key.trim());
+  const sharedOpenCodeKey = Boolean(
+    llm.api_base.includes("opencode.ai") &&
+      (bundle?.llm.api_key_set || llm.api_key.trim()),
+  );
+  const deepseekReady = Boolean(
+    bundle?.llm.deepseek_api_key_set || llm.deepseek_api_key.trim(),
+  );
 
   if (loading) {
     return (
@@ -1555,6 +1623,169 @@ export default function SettingsPage() {
                     autoComplete="off"
                   />
                 </label>
+              </div>
+            </div>
+
+            <div
+              id="feature-dsh"
+              className="mt-4 scroll-mt-24 rounded-xl border border-[#d8c39a] bg-[#fffaf0] p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-ink">
+                  DeepSeek Harness（DSH）模型接入
+                </span>
+                <span
+                  className={cn(
+                    "rounded-full px-2 py-0.5 text-[9px] font-medium",
+                    dshOpenCode
+                      ? "bg-[#e1efe8] text-[#2f5d50]"
+                      : dshBase || dshKeySet
+                        ? "bg-[#fff4dd] text-[#8a6a24]"
+                        : "bg-[#f0ebe1] text-[#6b6459]",
+                  )}
+                >
+                  {dshOpenCode
+                    ? "OpenCode Go"
+                    : dshBase || dshKeySet
+                      ? "独立配置"
+                      : "沿用 DeepSeek 官方"}
+                </span>
+              </div>
+              <p className="mt-1 text-[10px] leading-4 text-[#6b6459]">
+                手动 @ 的兜底 Agent 和阶段报告解读单独使用的 LLM API。Base URL
+                留空时沿用 DeepSeek 官方能力；选择 OpenCode Go 预设并填写{" "}
+                <code>oc_sk_</code> Key 后，DSH 会通过 OpenCode Go 的 OpenAI
+                兼容网关调用模型，并自动附带 <code>x-opencode-session</code>{" "}
+                请求头。其它自定义地址按 Anthropic Messages 兼容端点处理。
+              </p>
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <label className="block sm:col-span-2">
+                  <span className="mb-1.5 block text-xs font-medium text-ink">
+                    DSH 平台预设
+                  </span>
+                  <select
+                    className={fieldClass}
+                    value={
+                      DSH_PRESETS.find(
+                        (item) => item.base === llm.dsh_api_base,
+                      )?.base ?? ""
+                    }
+                    onChange={(event) =>
+                      setLlm({ ...llm, dsh_api_base: event.target.value })
+                    }
+                  >
+                    {DSH_PRESETS.map((item) => (
+                      <option key={item.label} value={item.base}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-xs font-medium text-ink">
+                    DSH Base URL
+                  </span>
+                  <input
+                    className={fieldClass}
+                    value={llm.dsh_api_base}
+                    onChange={(event) =>
+                      setLlm({ ...llm, dsh_api_base: event.target.value })
+                    }
+                    placeholder="留空沿用 DeepSeek 官方；OpenCode Go 填 https://opencode.ai/inference/go/openai/v1"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-xs font-medium text-ink">
+                    DSH API Key
+                  </span>
+                  <input
+                    type="password"
+                    className={fieldClass}
+                    value={llm.dsh_api_key}
+                    onChange={(event) =>
+                      setLlm({ ...llm, dsh_api_key: event.target.value })
+                    }
+                    placeholder={
+                      bundle?.llm.dsh_api_key_set
+                        ? "已配置，留空保持不变；切换平台请重新填写"
+                        : dshOpenCode
+                          ? sharedOpenCodeKey
+                            ? "留空沿用全局 OpenCode Go Key"
+                            : "填写 OpenCode Go API Key（oc_sk_...）"
+                          : "DeepSeek 官方 sk-... / OpenCode Go oc_sk_..."
+                    }
+                    autoComplete="off"
+                  />
+                </label>
+                <div className="block sm:col-span-2">
+                  <span className="mb-1.5 block text-xs font-medium text-ink">
+                    DSH 模型
+                  </span>
+                  <ModelPicker
+                    value={llm.dsh_model}
+                    placeholder="deepseek-flash / deepseek-v4.1-flash"
+                    options={modelOptions.dsh ?? []}
+                    loading={modelLoading === "dsh"}
+                    onChange={(value) => setLlm({ ...llm, dsh_model: value })}
+                    onFetch={() =>
+                      void handleFetchModels("dsh", {
+                        api_base: llm.dsh_api_base,
+                        api_key: llm.dsh_api_key,
+                        kind: "dsh",
+                      })
+                    }
+                    fetchTitle="获取 DSH 模型列表（OpenCode Go 会读取 Go 模型目录）"
+                  />
+                </div>
+              </div>
+              {dshOpenCode && (
+                <div className="mt-3 rounded-xl border border-[#d9e4e0] bg-[#eef5f2] px-3 py-2.5 text-[11px] leading-5 text-[#2f5d50]">
+                  OpenCode Go：Key 以 <code>oc_sk_</code> 开头，在{" "}
+                  <a
+                    href="https://opencode.ai/console"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="underline"
+                  >
+                    opencode.ai/console
+                  </a>{" "}
+                  订阅后创建。点 DSH 模型右侧的「获取」可直接拉取 Go
+                  模型目录（如 deepseek-v4.1-flash）。
+                </div>
+              )}
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10px] text-muted">
+                  当前生效：{llm.dsh_model.trim() || "deepseek-flash"}
+                  {" · "}
+                  {dshBase
+                    ? dshOpenCode
+                      ? "OpenCode Go"
+                      : "独立端点"
+                    : "沿用 DeepSeek 官方"}
+                  {" · "}
+                  {dshKeySet
+                    ? "DSH 独立 Key"
+                    : dshOpenCode && sharedOpenCodeKey
+                      ? "沿用全局 OpenCode Key"
+                      : dshOpenCode
+                        ? "需填写 DSH Key"
+                        : deepseekReady
+                          ? "沿用 DeepSeek 官方 Key"
+                          : "需填写 Key"}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void handleTest(undefined, "dsh")}
+                  disabled={testing || saving}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#d8c39a] bg-white px-3 py-2 text-[11px] font-medium text-[#8a6a24] transition hover:border-[#bfa77a] disabled:opacity-60"
+                >
+                  {testing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Wifi className="h-3.5 w-3.5" />
+                  )}
+                  测试 DSH
+                </button>
               </div>
             </div>
 

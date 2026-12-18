@@ -60,6 +60,7 @@ const QUICK_PROMPTS = [
 ];
 
 type ChatRecord = { kind: "material" | "attempt"; id: string };
+type MentionMaterial = { id: string; title: string };
 const EMPTY_MESSAGES: ChatMessage[] = [];
 const ChatRecordContext = createContext<(record: ChatRecord | null) => void>(() => {});
 
@@ -110,6 +111,7 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
   const messages = (activeSessionId && threads[activeSessionId]) || EMPTY_MESSAGES;
   const streaming = Boolean(activeSessionId && busySessions[activeSessionId]);
   const [input, setInput] = useState("");
+  const [mentions, setMentions] = useState<MentionMaterial[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [settings, setSettings] = useState<SettingsBundle | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -249,6 +251,9 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
       const text = (raw ?? input).trim();
       const currentKey = activeSessionIdRef.current;
       if (!text || (currentKey ? busyRef.current[currentKey] : false)) return;
+      const activeMentions = mentions.filter((item) =>
+        text.includes(`@${item.title}`),
+      );
       // 显式传入的优先；否则用「点了续问按钮」记下的意图
       const target = useHarness ? undefined : (explicitTarget ?? continueWith ?? undefined);
       const targetAttempt = (useHarness && pageAttempt) || attemptId;
@@ -453,6 +458,7 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
       };
 
       setInput("");
+      setMentions([]);
       setError(null);
       markBusy(sessionKey, true);
       setHeaderAuthor(useHarness ? "deepseek_harness" : (target ?? "counselor"));
@@ -478,6 +484,9 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
             ...(target ? { continue_with: target } : {}),
             page: page ?? "",
             material_id: materialId ?? "",
+            ...(activeMentions.length
+              ? { material_ids: activeMentions.map((item) => item.id) }
+              : {}),
             exam_id: examId ?? "",
             ...(useHarness ? { assistant_mode: "dsh" } : {}),
           },
@@ -612,6 +621,7 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
       input,
       markBusy,
       materialId,
+      mentions,
       moveThread,
       page,
       pageAttempt,
@@ -724,6 +734,7 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
     setViewedSession(null);
     setError(null);
     setInput("");
+    setMentions([]);
     setHeaderAuthor("counselor");
   }, [setViewedSession]);
 
@@ -903,6 +914,8 @@ function Chat({ userId, record }: { userId: string; record: ChatRecord | null })
             streaming={streaming}
             disabled={composerDisabled}
             compact={compact}
+            mentions={mentions}
+            onMentionsChange={setMentions}
           />
         </div>
 

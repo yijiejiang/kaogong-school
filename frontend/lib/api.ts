@@ -905,6 +905,7 @@ export async function streamChat(
     assistant_mode?: "legacy" | "default" | "dsh";
     page?: "library" | "exams" | "dashboard" | "settings" | "";
     material_id?: string;
+    material_ids?: string[];
     exam_id?: string;
   },
   onEvent: (event: StreamEvent) => void,
