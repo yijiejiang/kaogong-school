@@ -259,20 +259,43 @@ def test_opencode_patch_builds_pi_ai_provider(monkeypatch) -> None:
         if isinstance(entry, dict) and isinstance(entry.get("insert"), list)
     ]
     ids = [item["id"] for item in inserts]
-    assert "llm-pi-ai" in ids and "mcp-manager" in ids
-    insert = next(item for item in inserts if item["id"] == "llm-pi-ai")
-    assert insert["name"] == "@deepseek-ai/dsh-llm-pi-ai"
-    provider = insert["config"]["providers"]["opencode-go"]
+    assert "mcp-manager" in ids
+    override = next(
+        entry for entry in patches
+        if isinstance(entry, dict) and entry.get("id") == "llm-pi-ai"
+    )
+    assert override["name"] == "@deepseek-ai/dsh-llm-pi-ai"
+    provider = override["config"]["providers"]["opencode-go"]
     assert provider["api"] == "openai-completions"
     assert provider["baseURL"] == "https://opencode.ai/inference/go/openai/v1"
     assert provider["headers"] == {"x-opencode-session": "ses_test"}
     assert provider["apiKeyEnv"] == "KAOGONG_DSH_OPENCODE_KEY"
     assert provider["models"][0]["id"] == "deepseek-v4.1-flash"
+    assert provider["models"][0]["maxTokens"] == 384000
     assert provider["compat"] == {"thinkingFormat": "deepseek"}
 
     monkeypatch.setenv("KAOGONG_DSH_PROVIDER", "deepseek-official")
     assert runner._opencode_patch() == []
     assert runner._profile_patches(chat=False) == runner.PROFILE_PATCH
+
+
+def test_dsh_full_profile_keeps_harness_tools_and_persona(monkeypatch) -> None:
+    from app.services import deepseek_harness_runner as runner
+
+    monkeypatch.setenv("DSH_SYSTEM_PROMPT", "你是测试人格。")
+    monkeypatch.delenv("KAOGONG_DSH_PROVIDER", raising=False)
+    patches = runner._profile_patches(chat=True)
+    assert runner.CHAT_PROFILE == "sdk"
+    assert not any(
+        entry.get("id") in {"tool-fs", "tool-bash", "web"}
+        and entry.get("disabled")
+        for entry in patches
+    )
+    system_prompt = next(
+        entry for entry in patches
+        if isinstance(entry, dict) and entry.get("id") == "system-prompt"
+    )
+    assert system_prompt["config"]["personaPrefix"] == "你是测试人格。"
 
 
 async def test_dsh_cost_summary_and_billing_source(monkeypatch) -> None:

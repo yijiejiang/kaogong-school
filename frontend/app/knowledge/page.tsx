@@ -1,9 +1,10 @@
 "use client";
 
-import { MathText } from "@/components/Markdown";
+import { Markdown, MathText } from "@/components/Markdown";
 import { PageHeading } from "@/components/PageHeading";
 import {
   BadgeCheck,
+  Bookmark,
   Check,
   ChevronDown,
   ChevronRight,
@@ -13,7 +14,9 @@ import {
   Plus,
   Presentation,
   RefreshCw,
+  Search,
   Sparkles,
+  Trash2,
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -23,7 +26,9 @@ import { KnowledgeDeck } from "@/components/KnowledgeDeck";
 import {
   createKnowledgeUnit,
   createPointFromUnit,
+  deleteFavoriteKnowledge,
   extractMaterialUnits,
+  fetchFavoriteKnowledge,
   fetchKnowledgeExtractJob,
   fetchKnowledgePresentation,
   fetchKnowledgeUnits,
@@ -33,13 +38,16 @@ import {
   updateKnowledgeUnit,
   updateSkill,
 } from "@/lib/api";
+import { agentMeta } from "@/lib/agents";
 import type {
+  FavoriteKnowledge,
   KnowledgePresentation,
   KnowledgeUnit,
   Material,
   Skill,
 } from "@/lib/types";
 import { cn, formatRelative } from "@/lib/utils";
+import { useUserId } from "@/lib/user";
 
 const CHUNK_TYPE_LABEL: Record<string, string> = {
   method: "方法",
@@ -69,11 +77,14 @@ type StatusFilter =
   | "presentation";
 
 export default function KnowledgeMiningPage() {
+  const userId = useUserId();
   const [units, setUnits] = useState<KnowledgeUnit[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
+  const [favorites, setFavorites] = useState<FavoriteKnowledge[]>([]);
   const [materials, setMaterials] = useState<Material[]>([]);
-  const [tab, setTab] = useState<"units" | "skills">("units");
+  const [tab, setTab] = useState<"units" | "skills" | "favorites">("units");
   const [status, setStatus] = useState<StatusFilter>("draft");
+  const [favoriteQuery, setFavoriteQuery] = useState("");
   const [materialId, setMaterialId] = useState("");
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState("");
@@ -91,15 +102,17 @@ export default function KnowledgeMiningPage() {
 
   const load = useCallback(async () => {
     try {
-      const [unitList, skillList] = await Promise.all([
+      const [unitList, skillList, favoriteList] = await Promise.all([
         fetchKnowledgeUnits({
           materialId,
           limit: 200,
         }),
         fetchSkills({ limit: 200 }),
+        fetchFavoriteKnowledge({ userId, limit: 300 }),
       ]);
       setUnits(unitList);
       setSkills(skillList);
+      setFavorites(favoriteList);
     } catch (error) {
       setNotice({
         kind: "error",
@@ -108,7 +121,7 @@ export default function KnowledgeMiningPage() {
     } finally {
       setLoading(false);
     }
-  }, [materialId]);
+  }, [materialId, userId]);
 
   useEffect(() => {
     void load();
@@ -126,8 +139,9 @@ export default function KnowledgeMiningPage() {
       approved: units.filter((unit) => unit.status === "approved").length,
       rejected: units.filter((unit) => unit.status === "rejected").length,
       skills: skills.length,
+      favorites: favorites.length,
     }),
-    [skills, units],
+    [favorites, skills, units],
   );
 
   const visibleUnits = useMemo(() => {
@@ -148,6 +162,33 @@ export default function KnowledgeMiningPage() {
         : skills.filter((skill) => skill.status === status),
     [skills, status],
   );
+
+  const visibleFavorites = useMemo(() => {
+    const keyword = favoriteQuery.trim().toLowerCase();
+    if (!keyword) return favorites;
+    return favorites.filter(
+      (item) =>
+        item.title.toLowerCase().includes(keyword) ||
+        item.content.toLowerCase().includes(keyword),
+    );
+  }, [favorites, favoriteQuery]);
+
+  const handleDeleteFavorite = async (item: FavoriteKnowledge) => {
+    if (!window.confirm(`删除收藏知识《${item.title}》？`)) return;
+    setBusyId(item.id);
+    try {
+      await deleteFavoriteKnowledge(item.id, userId);
+      setFavorites((current) => current.filter((row) => row.id !== item.id));
+      setNotice({ kind: "success", text: "已删除收藏知识" });
+    } catch (error) {
+      setNotice({
+        kind: "error",
+        text: error instanceof Error ? error.message : "删除失败",
+      });
+    } finally {
+      setBusyId("");
+    }
+  };
 
   const openDeck = async (unit: KnowledgeUnit) => {
     if (deckLoadingId) return;
@@ -355,7 +396,7 @@ export default function KnowledgeMiningPage() {
           </div>
         )}
 
-        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-5">
           {[
             { label: "待审核单元", value: counts.draft, accent: "text-[#8a6a24]" },
             {
@@ -369,6 +410,11 @@ export default function KnowledgeMiningPage() {
               accent: "text-[#a33a2a]",
             },
             { label: "技能", value: counts.skills, accent: "text-[#3f5f7a]" },
+            {
+              label: "收藏知识",
+              value: counts.favorites,
+              accent: "text-[#b08244]",
+            },
           ].map((item) => (
             <div
               key={item.label}
@@ -390,6 +436,7 @@ export default function KnowledgeMiningPage() {
               [
                 ["units", "知识单元"],
                 ["skills", "技能"],
+                ["favorites", "收藏知识"],
               ] as const
             ).map(([value, label]) => (
               <button
@@ -412,6 +459,17 @@ export default function KnowledgeMiningPage() {
               </button>
             ))}
           </div>
+          {tab === "favorites" ? (
+            <div className="relative w-full sm:w-64">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8a8475]" />
+              <input
+                value={favoriteQuery}
+                onChange={(event) => setFavoriteQuery(event.target.value)}
+                placeholder="搜索收藏知识…"
+                className="h-8 w-full rounded-lg border border-[#d8d0c4] bg-white pl-8 pr-2.5 text-xs outline-none focus:border-ink"
+              />
+            </div>
+          ) : (
           <div className="flex flex-wrap gap-1.5">
             {(
               [
@@ -442,6 +500,7 @@ export default function KnowledgeMiningPage() {
               </button>
             ))}
           </div>
+          )}
         </div>
 
         {loading ? (
@@ -471,6 +530,27 @@ export default function KnowledgeMiningPage() {
                   onSave={(payload) => patchUnit(unit, payload)}
                   onCreatePoint={() => void handleCreatePoint(unit)}
                   onPresent={() => void openDeck(unit)}
+                />
+              ))
+            )}
+          </div>
+        ) : tab === "favorites" ? (
+          <div className="mt-4 space-y-3">
+            {visibleFavorites.length === 0 ? (
+              <EmptyState
+                text={
+                  favoriteQuery.trim()
+                    ? "没有匹配的收藏知识。"
+                    : "还没有收藏知识。在对话里让 agent 整理完知识后，点回答下方的「收藏知识」，或者直接说「把这个结果收藏到收藏知识」。"
+                }
+              />
+            ) : (
+              visibleFavorites.map((item) => (
+                <FavoriteCard
+                  key={item.id}
+                  item={item}
+                  busy={busyId === item.id}
+                  onDelete={() => void handleDeleteFavorite(item)}
                 />
               ))
             )}
@@ -521,6 +601,86 @@ export default function KnowledgeMiningPage() {
         />
       )}
     </main>
+  );
+}
+
+function FavoriteCard({
+  item,
+  busy,
+  onDelete,
+}: {
+  item: FavoriteKnowledge;
+  busy: boolean;
+  onDelete: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const sourceLabel =
+    item.source === "agent"
+      ? "Agent 收藏"
+      : item.source === "chat"
+        ? "对话收藏"
+        : "手动收藏";
+  const authorName = item.author ? agentMeta(item.author).name : "";
+  const long = item.content.length > 360;
+  return (
+    <article className="rounded-xl border border-[#e5ded1] bg-white/85 px-4 py-4">
+      <div className="flex items-start gap-3">
+        <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#fbf1df] text-[#b08244]">
+          <Bookmark className="h-3.5 w-3.5" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-semibold leading-6">{item.title}</h3>
+            <span className="rounded-full bg-[#f1ece2] px-2 py-0.5 text-[9px] text-[#6b6459]">
+              {sourceLabel}
+            </span>
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#8a8475]">
+            {authorName && <span>{authorName}</span>}
+            <span>{formatRelative(item.created_at)}</span>
+          </div>
+        </div>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={onDelete}
+          title="删除收藏知识"
+          aria-label={`删除收藏知识 ${item.title}`}
+          className="rounded-lg p-1.5 text-[#a33a2a] transition hover:bg-[#fbe9e7] disabled:opacity-40"
+        >
+          {busy ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+          ) : (
+            <Trash2 className="h-3.5 w-3.5" />
+          )}
+        </button>
+      </div>
+      <div
+        className={cn(
+          "mt-3 text-xs leading-5 text-[#5f5a4d]",
+          !expanded && "relative max-h-56 overflow-hidden",
+        )}
+      >
+        <Markdown>{item.content}</Markdown>
+        {!expanded && long && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-white to-transparent" />
+        )}
+      </div>
+      {long && (
+        <button
+          type="button"
+          onClick={() => setExpanded((value) => !value)}
+          className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-[#8a6a24] hover:text-ink"
+        >
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5" />
+          )}
+          {expanded ? "收起" : "展开全部"}
+        </button>
+      )}
+    </article>
   );
 }
 

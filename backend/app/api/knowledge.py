@@ -23,6 +23,10 @@ from app.db.models import (
 )
 from app.db.session import get_db
 from app.rag.index import get_knowledge_card, list_knowledge_tree
+from app.schemas.favorites import (
+    FavoriteKnowledgeCreate,
+    FavoriteKnowledgeOut,
+)
 from app.schemas.materials import (
     KnowledgeCardOut,
     KnowledgeNode,
@@ -34,6 +38,12 @@ from app.schemas.materials import (
     SkillUpdate,
 )
 from app.services.analytics import load_mastery_items
+from app.services.favorite_knowledge import (
+    FavoriteKnowledgeError,
+    delete_favorite,
+    list_favorites,
+    save_favorite,
+)
 from app.services.knowledge_deck import (
     DeckNotConfigured,
     generate_unit_deck,
@@ -180,6 +190,53 @@ def _skill_out(skill: Skill) -> SkillOut:
         created_at=skill.created_at,
         updated_at=skill.updated_at,
     )
+
+
+@router.get("/favorites", response_model=list[FavoriteKnowledgeOut])
+async def knowledge_favorites(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user_id: str = "local-user",
+    query: str = "",
+    limit: int = 100,
+) -> list[FavoriteKnowledgeOut]:
+    rows = await list_favorites(
+        db, user_id=user_id, query=query, limit=limit
+    )
+    return [FavoriteKnowledgeOut.model_validate(row) for row in rows]
+
+
+@router.post("/favorites", response_model=FavoriteKnowledgeOut)
+async def create_favorite_knowledge(
+    payload: FavoriteKnowledgeCreate,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> FavoriteKnowledgeOut:
+    try:
+        row, created = await save_favorite(
+            db,
+            content=payload.content,
+            title=payload.title,
+            source=payload.source,
+            author=payload.author,
+            session_id=payload.session_id,
+            message_id=payload.message_id,
+            user_id=payload.user_id,
+        )
+    except FavoriteKnowledgeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    out = FavoriteKnowledgeOut.model_validate(row)
+    out.duplicate = not created
+    return out
+
+
+@router.delete("/favorites/{favorite_id}")
+async def remove_favorite_knowledge(
+    favorite_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user_id: str = "local-user",
+) -> dict:
+    if not await delete_favorite(db, favorite_id, user_id=user_id):
+        raise HTTPException(status_code=404, detail="收藏知识不存在。")
+    return {"ok": True}
 
 
 @router.get("/tree", response_model=list[KnowledgeNode])

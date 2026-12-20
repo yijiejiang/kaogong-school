@@ -38,6 +38,7 @@ const TOOL_LABELS: Record<string, string> = {
   get_knowledge_card: "查看知识卡片",
   list_knowledge_tree: "查看知识树",
   save_knowledge: "保存知识",
+  save_favorite_knowledge: "收藏知识",
   save_skill: "保存技能",
   get_material_overview: "查看资料状态",
   get_paper_set_detail: "查看套卷详情",

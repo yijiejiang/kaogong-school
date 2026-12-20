@@ -284,6 +284,19 @@ export type SkillConnection = {
   knowledge_point_id: string;
 };
 
+export type FavoriteKnowledge = {
+  id: string;
+  title: string;
+  content: string;
+  source: string;
+  author: string;
+  session_id: string;
+  message_id: string;
+  created_at: string;
+  updated_at: string;
+  duplicate?: boolean;
+};
+
 export type KnowledgeUnit = {
   id: string;
   material_id: string | null;

@@ -19,6 +19,7 @@ import type {
   ExamSummary,
   ExamTake,
   ExtractionResult,
+  FavoriteKnowledge,
   KnowledgeNode,
   KnowledgePresentation,
   KnowledgeUnit,
@@ -351,6 +352,48 @@ export async function searchMaterials(
 
 export async function fetchKnowledgeTree(): Promise<KnowledgeNode[]> {
   return request("/api/knowledge/tree");
+}
+
+export async function fetchFavoriteKnowledge(options?: {
+  query?: string;
+  limit?: number;
+  userId?: string;
+}): Promise<FavoriteKnowledge[]> {
+  const params = new URLSearchParams();
+  params.set("user_id", options?.userId ?? getUserId());
+  if (options?.query?.trim()) params.set("query", options.query.trim());
+  params.set("limit", String(options?.limit ?? 200));
+  return request(`/api/knowledge/favorites?${params.toString()}`);
+}
+
+export async function createFavoriteKnowledge(payload: {
+  title?: string;
+  content: string;
+  source?: string;
+  author?: string;
+  session_id?: string;
+  message_id?: string;
+  user_id?: string;
+}): Promise<FavoriteKnowledge> {
+  return withNetworkRetry(() =>
+    requestOnce("/api/knowledge/favorites", {
+      method: "POST",
+      body: JSON.stringify({
+        ...payload,
+        user_id: payload.user_id ?? getUserId(),
+      }),
+    }),
+  );
+}
+
+export async function deleteFavoriteKnowledge(
+  id: string,
+  userId = getUserId(),
+): Promise<{ ok: boolean }> {
+  return request(
+    `/api/knowledge/favorites/${encodeURIComponent(id)}?user_id=${encodeURIComponent(userId)}`,
+    { method: "DELETE" },
+  );
 }
 
 export async function fetchKnowledgeUnits(options?: {

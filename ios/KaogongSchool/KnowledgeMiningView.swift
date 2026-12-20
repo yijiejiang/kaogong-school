@@ -4,12 +4,14 @@ struct KnowledgeMiningView: View {
     private enum Tab: String, CaseIterable {
         case units = "知识单元"
         case skills = "技能"
+        case favorites = "收藏知识"
     }
 
     @State private var tab: Tab = .units
     @State private var filter = "draft"
     @State private var units: [KnowledgeUnitItem] = []
     @State private var skills: [SkillItem] = []
+    @State private var favorites: [FavoriteKnowledgeItem] = []
     @State private var materials: [MaterialItem] = []
     @State private var loading = true
     @State private var busy = false
@@ -17,6 +19,7 @@ struct KnowledgeMiningView: View {
     @State private var notice: String?
     @State private var selectedUnit: KnowledgeUnitItem?
     @State private var selectedSkill: SkillItem?
+    @State private var selectedFavorite: FavoriteKnowledgeItem?
     @State private var creating = false
     @State private var presentationUnit: KnowledgeUnitItem?
     @State private var presentingId: String?
@@ -57,22 +60,24 @@ struct KnowledgeMiningView: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(filters) { item in
-                            Button {
-                                filter = item.value
-                                Task { await load() }
-                            } label: {
-                                Text(item.label)
-                                    .font(.caption.weight(.medium))
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 5)
-                                    .background(filter == item.value ? Theme.solid : Theme.paper)
-                                    .foregroundStyle(filter == item.value ? Theme.onSolid : Theme.muted)
-                                    .clipShape(Capsule())
+                if tab != .favorites {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(filters) { item in
+                                Button {
+                                    filter = item.value
+                                    Task { await load() }
+                                } label: {
+                                    Text(item.label)
+                                        .font(.caption.weight(.medium))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(filter == item.value ? Theme.solid : Theme.paper)
+                                        .foregroundStyle(filter == item.value ? Theme.onSolid : Theme.muted)
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -150,7 +155,7 @@ struct KnowledgeMiningView: View {
                         }
                     }
                 }
-            } else {
+            } else if tab == .skills {
                 if skills.isEmpty {
                     ContentUnavailableView(
                         "暂无技能",
@@ -176,6 +181,28 @@ struct KnowledgeMiningView: View {
                                 Button("驳回", role: .destructive) {
                                     Task { await setSkill(skill, "rejected") }
                                 }
+                            }
+                        }
+                    }
+                }
+            } else {
+                if favorites.isEmpty {
+                    ContentUnavailableView(
+                        "暂无收藏知识",
+                        systemImage: "bookmark",
+                        description: Text("在对话里让 agent 整理完知识后，点回答下方的「收藏知识」，或直接说「把结果收藏到收藏知识」。")
+                    )
+                } else {
+                    ForEach(favorites) { item in
+                        Button {
+                            selectedFavorite = item
+                        } label: {
+                            favoriteRow(item)
+                        }
+                        .buttonStyle(.plain)
+                        .swipeActions(edge: .trailing) {
+                            Button("删除", role: .destructive) {
+                                Task { await removeFavorite(item) }
                             }
                         }
                     }
@@ -206,30 +233,32 @@ struct KnowledgeMiningView: View {
             }
         }
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button {
-                    creating = true
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .disabled(busy)
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Text("从整份资料批量抽取")
-                        .font(.caption2)
-                    if materials.isEmpty {
-                        Text("没有可抽取的资料")
+            if tab != .favorites {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        creating = true
+                    } label: {
+                        Image(systemName: "plus")
                     }
-                    ForEach(materials) { material in
-                        Button(material.title) {
-                            Task { await extract(material) }
+                    .disabled(busy)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Text("从整份资料批量抽取")
+                            .font(.caption2)
+                        if materials.isEmpty {
+                            Text("没有可抽取的资料")
                         }
+                        ForEach(materials) { material in
+                            Button(material.title) {
+                                Task { await extract(material) }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "arrow.triangle.2.circlepath")
                     }
-                } label: {
-                    Image(systemName: "arrow.triangle.2.circlepath")
+                    .disabled(busy)
                 }
-                .disabled(busy)
             }
         }
         .task { await load() }
@@ -261,6 +290,12 @@ struct KnowledgeMiningView: View {
             SkillDetailSheet(skill: skill) {
                 selectedSkill = nil
                 Task { await load() }
+            }
+        }
+        .sheet(item: $selectedFavorite) { item in
+            FavoriteKnowledgeSheet(item: item) {
+                selectedFavorite = nil
+                Task { await removeFavorite(item) }
             }
         }
         .alert("完成", isPresented: Binding(
@@ -368,13 +403,64 @@ struct KnowledgeMiningView: View {
                 hasProposal: filter == "proposal"
             )
             async let skillTask = APIClient.shared.skills(status: skillStatus)
+            async let favoriteTask = APIClient.shared.favoriteKnowledge()
             async let materialTask = APIClient.shared.materials()
             units = try await unitTask
             skills = try await skillTask
+            favorites = try await favoriteTask
             materials = try await materialTask
             error = nil
         } catch {
             self.error = error.localizedDescription
+        }
+    }
+
+    private func removeFavorite(_ item: FavoriteKnowledgeItem) async {
+        do {
+            try await APIClient.shared.deleteFavoriteKnowledge(id: item.id)
+            favorites.removeAll { $0.id == item.id }
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func favoriteRow(_ item: FavoriteKnowledgeItem) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Image(systemName: "bookmark.fill")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.accent)
+                Text(item.title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(2)
+                Spacer()
+                Text(sourceLabel(item.source))
+                    .font(.caption2)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Theme.accentSoft)
+                    .foregroundStyle(Theme.accent)
+                    .clipShape(Capsule())
+            }
+            Text(item.content)
+                .font(.caption)
+                .foregroundStyle(Theme.muted)
+                .lineLimit(2)
+            if !item.author.isEmpty {
+                Text(AppStore.agentName(item.author))
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func sourceLabel(_ source: String) -> String {
+        switch source {
+        case "agent": return "Agent 收藏"
+        case "chat": return "对话收藏"
+        default: return "手动收藏"
         }
     }
 
@@ -781,6 +867,75 @@ struct CreateKnowledgeUnitSheet: View {
                     }
                     .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
+            }
+        }
+    }
+}
+
+private struct FavoriteKnowledgeSheet: View {
+    let item: FavoriteKnowledgeItem
+    let onDelete: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmingDelete = false
+
+    private var sourceLabel: String {
+        switch item.source {
+        case "agent": return "Agent 收藏"
+        case "chat": return "对话收藏"
+        default: return "手动收藏"
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(item.title)
+                        .font(.title3.bold())
+                    HStack(spacing: 8) {
+                        Text(sourceLabel)
+                            .font(.caption2)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Theme.accentSoft)
+                            .foregroundStyle(Theme.accent)
+                            .clipShape(Capsule())
+                        if !item.author.isEmpty {
+                            Text(AppStore.agentName(item.author))
+                                .font(.caption2)
+                                .foregroundStyle(Theme.muted)
+                        }
+                    }
+                    MathText(content: item.content)
+                        .font(.subheadline)
+                }
+                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .background(Theme.background.ignoresSafeArea())
+            .navigationTitle("收藏知识")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(role: .destructive) {
+                        confirmingDelete = true
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                }
+            }
+            .confirmationDialog(
+                "删除这条收藏知识？",
+                isPresented: $confirmingDelete,
+                titleVisibility: .visible
+            ) {
+                Button("删除", role: .destructive) { onDelete() }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("删除后不可恢复。")
             }
         }
     }

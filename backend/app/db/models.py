@@ -248,6 +248,31 @@ class KnowledgeUnit(Base):
     )
 
 
+class FavoriteKnowledge(Base):
+    """知识挖掘里单独收藏的重要知识记录。"""
+
+    __tablename__ = "favorite_knowledge"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(
+        String(64), default="local-user", index=True
+    )
+    title: Mapped[str] = mapped_column(String(255), default="")
+    content: Mapped[str] = mapped_column(Text, default="")
+    # chat | agent | knowledge_unit | manual
+    source: Mapped[str] = mapped_column(String(32), default="chat")
+    author: Mapped[str] = mapped_column(String(64), default="")
+    session_id: Mapped[str] = mapped_column(String(128), default="")
+    message_id: Mapped[str] = mapped_column(String(128), default="")
+    content_hash: Mapped[str] = mapped_column(String(64), default="", index=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
 class Skill(Base):
     __tablename__ = "skills"
 

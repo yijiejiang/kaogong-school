@@ -20,6 +20,7 @@ import { Sidebar } from "@/components/Sidebar";
 import { StatusPanel } from "@/components/StatusPanel";
 import { agentMeta, AGENT_ROLE_OPTIONS } from "@/lib/agents";
 import {
+  createFavoriteKnowledge,
   fetchMessages,
   fetchSessions,
   fetchSettings,
@@ -812,6 +813,21 @@ function Chat({
     );
   }, []);
 
+  const handleFavorite = useCallback(
+    async (message: ChatMessage) => {
+      await createFavoriteKnowledge({
+        title: "",
+        content: message.content,
+        source: "chat",
+        author: message.author,
+        session_id: activeSessionIdRef.current ?? "",
+        message_id: message.id,
+        user_id: userId,
+      });
+    },
+    [userId],
+  );
+
   const composerDisabled = settings ? !settings.server.llm_configured : false;
 
   const prompt = useCallback(
@@ -966,6 +982,7 @@ function Chat({
                     key={message.id}
                     message={message}
                     onQuote={handleQuote}
+                    onFavorite={handleFavorite}
                   />
                 ))
               )}

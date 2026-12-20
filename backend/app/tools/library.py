@@ -36,6 +36,10 @@ from app.services.deepseek_tools import (
 from app.services.deepseek_tools import (
     search as deepseek_search,
 )
+from app.services.favorite_knowledge import (
+    FavoriteKnowledgeError,
+    save_favorite as store_favorite,
+)
 from app.services.ingestion import create_url_material
 from app.services.ingestion import reindex_material as reindex_service
 from app.services.knowledge_deck import generate_unit_deck
@@ -124,6 +128,7 @@ async def _run_search(
             subject=subject,
             module=module,
             material_ids=material_ids,
+            content_limit=1200,
         )
     chunks = data["chunks"]
     return {
@@ -605,6 +610,48 @@ async def save_skill(
         "status": "success",
         "message": f"已保存技能「{name}」到 {module}。",
         "skill": payload,
+    }
+
+
+async def save_favorite_knowledge(
+    content: str,
+    title: str = "",
+    tool_context: ToolContext | None = None,
+) -> dict:
+    """Save the current organized knowledge result into 收藏知识.
+
+    Use this when the student explicitly asks to 收藏 / 收藏知识 / 把结果收起来.
+    Pass the complete knowledge result in Markdown; do not drop details.
+    Args:
+        content: The complete knowledge result to keep, as Markdown text.
+        title: Optional short title; the backend derives one from the first line when empty.
+    """
+    user_id = "local-user"
+    if tool_context is not None:
+        state = getattr(tool_context, "state", None) or {}
+        user_id = str(state.get("user_id") or "local-user")
+    try:
+        async with SessionLocal() as db:
+            row, created = await store_favorite(
+                db,
+                content=content,
+                title=title,
+                source="agent",
+                author="",
+                user_id=user_id,
+            )
+    except FavoriteKnowledgeError as exc:
+        return {"status": "error", "message": str(exc)}
+    return {
+        "status": "success",
+        "favorite_id": row.id,
+        "title": row.title,
+        "duplicate": not created,
+        "message": (
+            f"已收藏知识「{row.title}」到收藏知识。"
+            if created
+            else f"「{row.title}」已经在收藏知识里了。"
+        ),
     }
 
 

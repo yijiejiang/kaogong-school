@@ -1,6 +1,14 @@
 "use client";
 
-import { Check, Copy, Quote, Volume2, VolumeX } from "lucide-react";
+import {
+  Bookmark,
+  Check,
+  Copy,
+  Loader2,
+  Quote,
+  Volume2,
+  VolumeX,
+} from "lucide-react";
 import { useState } from "react";
 
 import { agentMeta } from "@/lib/agents";
@@ -14,12 +22,17 @@ import { MaterialCard } from "./MaterialCard";
 export function MessageBubble({
   message,
   onQuote,
+  onFavorite,
 }: {
   message: ChatMessage;
   onQuote?: (text: string) => void;
+  onFavorite?: (message: ChatMessage) => Promise<void>;
 }) {
   const [speaking, setSpeaking] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [favoriteState, setFavoriteState] = useState<
+    "idle" | "saving" | "done" | "error"
+  >("idle");
 
   const copyText = async () => {
     try {
@@ -135,6 +148,47 @@ export function MessageBubble({
                 >
                   <Quote className="h-3 w-3" />
                   引用
+                </button>
+              )}
+              {onFavorite && favoriteState !== "error" && (
+                <button
+                  type="button"
+                  disabled={favoriteState === "saving" || favoriteState === "done"}
+                  onClick={async () => {
+                    setFavoriteState("saving");
+                    try {
+                      await onFavorite(message);
+                      setFavoriteState("done");
+                    } catch {
+                      setFavoriteState("error");
+                    }
+                  }}
+                  title="把这条知识结果收藏到「知识挖掘 → 收藏知识」"
+                  className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] text-muted transition hover:bg-[#f1ece2] hover:text-ink disabled:cursor-default"
+                >
+                  {favoriteState === "saving" ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : favoriteState === "done" ? (
+                    <Check className="h-3 w-3 text-[#2f5d50]" />
+                  ) : (
+                    <Bookmark className="h-3 w-3" />
+                  )}
+                  {favoriteState === "saving"
+                    ? "收藏中"
+                    : favoriteState === "done"
+                      ? "已收藏"
+                      : "收藏知识"}
+                </button>
+              )}
+              {onFavorite && favoriteState === "error" && (
+                <button
+                  type="button"
+                  onClick={() => setFavoriteState("idle")}
+                  title="点击重新收藏"
+                  className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] text-[#a33a2a] transition hover:bg-[#fbe9e7]"
+                >
+                  <Bookmark className="h-3 w-3" />
+                  收藏失败，重试
                 </button>
               )}
             </>

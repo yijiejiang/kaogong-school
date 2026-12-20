@@ -684,6 +684,48 @@ actor APIClient {
         return try await get("/api/knowledge/units", query: query)
     }
 
+    func favoriteKnowledge(
+        query keyword: String = "",
+        limit: Int = 300
+    ) async throws -> [FavoriteKnowledgeItem] {
+        var query = ["user_id": userId, "limit": String(limit)]
+        if !keyword.isEmpty { query["query"] = keyword }
+        return try await get("/api/knowledge/favorites", query: query)
+    }
+
+    func createFavoriteKnowledge(
+        content: String,
+        title: String = "",
+        source: String = "chat",
+        author: String = "",
+        sessionId: String = "",
+        messageId: String = ""
+    ) async throws -> FavoriteKnowledgeItem {
+        try await sendRetry(
+            "/api/knowledge/favorites",
+            method: "POST",
+            json: [
+                "user_id": userId,
+                "title": title,
+                "content": content,
+                "source": source,
+                "author": author,
+                "session_id": sessionId,
+                "message_id": messageId,
+            ]
+        )
+    }
+
+    func deleteFavoriteKnowledge(id: String) async throws {
+        struct Response: Decodable { let ok: Bool }
+        let _: Response = try await perform(
+            "/api/knowledge/favorites/\(id)",
+            method: "DELETE",
+            query: ["user_id": userId],
+            retryNetwork: true
+        )
+    }
+
     func createKnowledgeUnit(
         title: String,
         summary: String,

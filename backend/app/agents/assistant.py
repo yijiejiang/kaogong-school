@@ -12,6 +12,7 @@ from app.tools.library import (
     get_skill_detail,
     list_materials,
     reindex_material,
+    save_favorite_knowledge,
     wait_for_material_ingest,
 )
 from app.tools.student import (
@@ -64,6 +65,7 @@ def create_study_assistant(
         *ALL_BUSINESS_TOOLS,
         get_study_period, get_current_mastery,
         get_latest_attempt_report, list_student_mistakes, find_skills, get_skill_detail,
+        save_favorite_knowledge,
         start_study_report, *([generate_exam] if write_key else []),
     ]
     assistant.instruction = (
@@ -88,6 +90,9 @@ def create_study_assistant(
         "学生明确要求题库组卷且你的工具中有 generate_exam 时，由你直接组卷。按用户指定的科目、模块及题型组卷，"
         "将题型放入 tags，未指定的参数按行测资料分析 30 题 35 分钟中等难度处理，ai_count 为零。"
         "网上选题、你的工具不支持的组卷请求，交给出卷老师。"
+        "学生明确要求“收藏知识 / 收藏到收藏知识 / 把整理结果收起来”时，直接调用 "
+        "save_favorite_knowledge(content, title)，content 传完整知识结果（Markdown，不删细节），"
+        "不要只说已收藏；完成后再简短告知收藏标题。"
         "基于资料库问答、保存知识、制定学习计划等需求按下方分工处理。\n\n"
         f"{assistant.instruction}"
     )

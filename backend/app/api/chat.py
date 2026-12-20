@@ -41,6 +41,9 @@ logger = logging.getLogger(__name__)
 
 APP_NAME = "kaogong"
 HARNESS_AUTHOR = "deepseek_harness"
+HARNESS_HISTORY_EVENTS = 80
+HARNESS_HISTORY_MESSAGES = 16
+HARNESS_HISTORY_CHARS = 12000
 router = APIRouter(prefix="/api/chat", tags=["chat"])
 
 SSE_HEADERS = {
@@ -99,6 +102,7 @@ _TOOL_ARG_KEYS: dict[str, tuple[str, ...]] = {
     "load_module_skills": ("module",),
     "get_skill_overview": ("subject", "module"),
     "save_knowledge": ("title",),
+    "save_favorite_knowledge": ("title",),
     "save_skill": ("name",),
     "generate_exam": ("subject", "module", "question_count"),
     "reindex_material": ("material_id", "pages", "pdf_mode"),
@@ -475,7 +479,8 @@ async def _stream_harness(
     usage_payload: dict[str, int] = {}
     try:
         session = await service.get_session(
-            **session_args, config=GetSessionConfig(num_recent_events=32),
+            **session_args,
+            config=GetSessionConfig(num_recent_events=HARNESS_HISTORY_EVENTS),
         )
         if session is None:
             raise HarnessReportError("会话已不存在，请新建对话后重试。")
@@ -484,7 +489,10 @@ async def _stream_harness(
             if event.partial or not (content := _event_text(event).strip()):
                 continue
             role = "user" if event.author == "user" else "assistant"
-            history.append({"role": role, "content": content[:3000]})
+            history.append({
+                "role": role,
+                "content": content[:HARNESS_HISTORY_CHARS],
+            })
         await service.append_event(session, Event(
             invocation_id=invocation_id, author="user",
             content=types.Content(role="user", parts=[types.Part.from_text(text=req.message)]),
@@ -513,7 +521,7 @@ async def _stream_harness(
                     queue.put_nowait(("event", event))
 
                 reply = await run_harness_chat(
-                    req.message, history[-8:], context=context, python=settings.study_report_dsh_python,
+                    req.message, history[-HARNESS_HISTORY_MESSAGES:], context=context, python=settings.study_report_dsh_python,
                     model=endpoint.model,
                     api_key=endpoint.api_key, api_base=endpoint.api_base,
                     provider=endpoint.provider,

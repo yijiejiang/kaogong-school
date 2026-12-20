@@ -293,7 +293,11 @@ struct ChatView: View {
                         emptyState
                     }
                     ForEach(store.messages) { message in
-                        MessageRow(message: message, speech: speech)
+                        MessageRow(
+                            message: message,
+                            speech: speech,
+                            sessionId: store.activeSessionId ?? ""
+                        )
                             .id(message.id)
                     }
                     if let teacher = lastSpecialist {
@@ -660,8 +664,14 @@ struct ChatView: View {
 }
 
 private struct MessageRow: View {
+    private enum FavoriteState: Equatable {
+        case idle, saving, done, failed
+    }
+
     let message: ChatMessage
     @ObservedObject var speech: SpeechReader
+    let sessionId: String
+    @State private var favoriteState: FavoriteState = .idle
 
     var body: some View {
         switch message.role {
@@ -719,6 +729,21 @@ private struct MessageRow: View {
                                 .font(.caption2)
                                 .foregroundStyle(Theme.muted)
                             }
+                            Button {
+                                Task { await favorite() }
+                            } label: {
+                                Label(
+                                    favoriteLabel,
+                                    systemImage: favoriteState == .done
+                                        ? "bookmark.fill" : "bookmark"
+                                )
+                                .font(.caption2)
+                                .foregroundStyle(
+                                    favoriteState == .failed ? .red
+                                        : favoriteState == .done ? Theme.accent : Theme.muted
+                                )
+                            }
+                            .disabled(favoriteState == .saving || favoriteState == .done)
                         }
                     }
 
@@ -741,6 +766,32 @@ private struct MessageRow: View {
                     }
                 }
             }
+        }
+    }
+
+    private var favoriteLabel: String {
+        switch favoriteState {
+        case .idle: return "收藏知识"
+        case .saving: return "收藏中"
+        case .done: return "已收藏"
+        case .failed: return "收藏失败"
+        }
+    }
+
+    private func favorite() async {
+        guard !message.content.isEmpty, favoriteState != .saving else { return }
+        favoriteState = .saving
+        do {
+            _ = try await APIClient.shared.createFavoriteKnowledge(
+                content: message.content,
+                source: "chat",
+                author: message.author,
+                sessionId: sessionId,
+                messageId: message.id
+            )
+            favoriteState = .done
+        } catch {
+            favoriteState = .failed
         }
     }
 }
@@ -853,6 +904,7 @@ private struct TraceStepRow: View {
         "search_materials": "检索资料库",
         "search_knowledge": "检索知识库",
         "search_material_chunks": "检索资料内容",
+        "save_favorite_knowledge": "收藏知识",
         "list_materials": "查看资料",
         "reindex_material": "重新索引",
         "generate_exam": "生成试卷",

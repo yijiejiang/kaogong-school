@@ -76,7 +76,7 @@ async def search_material_chunks(
     tool_context: ToolContext,
     query: str,
     material_id: str = "",
-    top_k: int = 5,
+    top_k: int = 8,
 ) -> dict:
     """按关键词检索资料分块内容（文档/网页/PDF 都适用），返回相关片段与页码出处。
 
@@ -86,7 +86,7 @@ async def search_material_chunks(
     Args:
         query: 检索关键词或问题。
         material_id: 可选；指定单份资料 ID。
-        top_k: 返回片段数（1-10，默认 5）。
+        top_k: 返回片段数（1-20，默认 8）。
     """
     explicit = str(material_id or "").strip()
     if explicit:
@@ -130,7 +130,7 @@ async def get_material_overview(
 async def read_material_pages(
     tool_context: ToolContext, pages: list[int], material_id: str = ""
 ) -> dict:
-    """读取题本/资料 PDF 指定页的已识别文字（OCR 或文字层），一次最多 8 页。
+    """读取题本/资料 PDF 指定页的已识别文字（OCR 或文字层），一次最多 16 页。
 
     Args:
         pages: 页码数组，例如 [5, 6]。

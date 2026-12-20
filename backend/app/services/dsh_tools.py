@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import unicodedata
 from collections import Counter
@@ -28,6 +29,10 @@ from app.services.answer_key import (
     find_answer_pdf_page,
     load_set_answers,
     missing_answer_numbers,
+)
+from app.services.favorite_knowledge import (
+    FavoriteKnowledgeError,
+    save_favorite as store_favorite,
 )
 from app.services.paper_set_answers import PaperAnswerError
 from app.services.paper_set_answers import save_paper_set_answers as store_answers
@@ -54,8 +59,8 @@ from app.services.question_review import (
 
 logger = logging.getLogger(__name__)
 
-MAX_PAGE_CHARS = 7000
-MAX_PAGES_PER_READ = 8
+MAX_PAGE_CHARS = 12000
+MAX_PAGES_PER_READ = 16
 
 _TAG = re.compile(r"<[^<>]{0,200}>")
 _BBOX = re.compile(r"\[\[\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*\d+\s*\]\]")
@@ -369,15 +374,15 @@ async def search_material_chunks(
     query: str,
     material_id: str = "",
     material_ids: list[str] | None = None,
-    top_k: int = 5,
+    top_k: int = 8,
 ) -> dict:
     text = str(query or "").strip()
     if not text:
         raise DshToolError("请输入检索关键词。")
     try:
-        limit = max(1, min(int(top_k or 5), 10))
+        limit = max(1, min(int(top_k or 8), 20))
     except (TypeError, ValueError):
-        limit = 5
+        limit = 8
     requested: list[str] = []
     single = str(material_id or "").strip()
     if single:
@@ -411,6 +416,7 @@ async def search_material_chunks(
         embedder,
         top_k=limit,
         material_ids=[row.id for row in materials] or None,
+        content_limit=1200,
     )
     chunks = []
     for hit in hits:
@@ -827,6 +833,36 @@ async def read_answer_book_for_set(
     }
 
 
+async def save_favorite_knowledge(
+    db: AsyncSession,
+    content: str,
+    title: str = "",
+    source: str = "agent",
+) -> dict:
+    user_id = os.getenv("KAOGONG_DSH_USER_ID", "local-user").strip() or "local-user"
+    try:
+        row, created = await store_favorite(
+            db,
+            content=content,
+            title=title,
+            source=source or "agent",
+            user_id=user_id,
+        )
+    except FavoriteKnowledgeError as exc:
+        raise DshToolError(str(exc)) from exc
+    return {
+        "status": "success",
+        "favorite_id": row.id,
+        "title": row.title,
+        "duplicate": not created,
+        "message": (
+            f"已收藏知识「{row.title}」到收藏知识。"
+            if created
+            else f"「{row.title}」已经在收藏知识里了。"
+        ),
+    }
+
+
 async def save_answers(
     db: AsyncSession,
     set_id: str,
@@ -1226,6 +1262,28 @@ _REVIEW_ITEM_PROPERTIES: dict[str, Any] = {
 
 TOOL_SPECS: list[dict[str, Any]] = [
     {
+        "name": "save_favorite_knowledge",
+        "description": (
+            "把整理好的知识结果收藏到「知识挖掘 → 收藏知识」，之后可在收藏知识里随时查看。"
+            "只有学生明确要求收藏、收藏知识或把当前结果收起来时调用。"
+            "content 必须传完整的知识内容（Markdown），不要省略关键细节；title 可留空自动取首行。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "content": {
+                    "type": "string",
+                    "description": "要收藏的完整知识内容（Markdown）。",
+                },
+                "title": {
+                    "type": "string",
+                    "description": "可选短标题；留空时自动取内容第一行。",
+                },
+            },
+            "required": ["content"],
+        },
+    },
+    {
         "name": "list_materials",
         "description": (
             "按标题关键词查找资料库里的资料（忽略空格、标点和全半角差异）。"
@@ -1244,8 +1302,9 @@ TOOL_SPECS: list[dict[str, Any]] = [
         "name": "search_material_chunks",
         "description": (
             "按关键词检索一份或多份资料的分块内容（语义+关键词混合检索），返回相关片段、页码和出处。"
-            "用户用 @ 指定了资料、或问题依赖某份资料内容时，用它按需获取上下文，可多次换关键词检索。"
-            "content 是约 500 字摘录；需要整页原文再用 read_material_pages。"
+            "用户用 @ 指定了资料、或问题依赖某份资料内容时，用它按需获取上下文，可多次换关键词检索；"
+            "做多篇对比或深度分析时把 top_k 调大（最多 20），并把相关页读全。"
+            "content 是约 1200 字摘录；需要整页原文再用 read_material_pages。"
             "不传资料 ID 时在全部资料中检索。"
         ),
         "inputSchema": {
@@ -1259,7 +1318,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
                     "maxItems": 10,
                     "description": "多份资料 ID，可留空。",
                 },
-                "top_k": {"type": "integer", "minimum": 1, "maximum": 10, "default": 5},
+                "top_k": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8},
             },
             "required": ["query"],
         },
@@ -1562,6 +1621,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
 ]
 
 TOOL_HANDLERS = {
+    "save_favorite_knowledge": save_favorite_knowledge,
     "list_materials": list_materials,
     "search_material_chunks": search_material_chunks,
     "get_material_overview": get_material_overview,

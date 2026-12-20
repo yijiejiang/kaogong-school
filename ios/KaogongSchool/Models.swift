@@ -1245,6 +1245,27 @@ struct SkillConnection: Decodable, Identifiable {
     }
 }
 
+struct FavoriteKnowledgeItem: Decodable, Identifiable {
+    let id: String
+    let title: String
+    let content: String
+    let source: String
+    let author: String
+    let sessionId: String
+    let messageId: String
+    let createdAt: String
+    let updatedAt: String
+    let duplicate: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, content, source, author, duplicate
+        case sessionId = "session_id"
+        case messageId = "message_id"
+        case createdAt = "created_at"
+        case updatedAt = "updated_at"
+    }
+}
+
 struct KnowledgeUnitItem: Decodable, Identifiable {
     let id: String
     let materialId: String?

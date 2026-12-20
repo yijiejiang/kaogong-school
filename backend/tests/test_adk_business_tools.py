@@ -384,3 +384,68 @@ def test_chat_request_material_mentions_reach_single_assistant(monkeypatch) -> N
         "subject": "",
         "module": "",
     }]
+
+
+async def test_harness_context_collects_excerpts_from_every_mentioned_material() -> None:
+    from app.db.models import Chunk, Material
+    from app.db.session import SessionLocal
+    from app.services.harness_context import build_harness_context
+
+    ids = [f"ctx-four-{index}" for index in range(1, 5)]
+    with TestClient(app):
+        pass
+
+    async def cleanup() -> None:
+        async with SessionLocal() as db:
+            await db.execute(delete(Chunk).where(Chunk.material_id.in_(ids)))
+            await db.execute(delete(Material).where(Material.id.in_(ids)))
+            await db.commit()
+
+    await cleanup()
+    try:
+        async with SessionLocal() as db:
+            for index, material_id in enumerate(ids, start=1):
+                db.add(
+                    Material(
+                        id=material_id,
+                        title=f"对比资料{index}",
+                        status="ready",
+                        chunk_count=1,
+                    )
+                )
+            await db.flush()
+            for index, material_id in enumerate(ids, start=1):
+                db.add(
+                    Chunk(
+                        id=f"{material_id}-chunk",
+                        material_id=material_id,
+                        chunk_index=0,
+                        content=(
+                            f"第{index}篇资料分析速算技巧：截位直除与假设分配。"
+                            + "这是用于验证长上下文片段的补充说明。" * 30
+                            + f" 独特标记{index}。"
+                        ),
+                        content_hash=f"hash-{index}",
+                        page=index,
+                        chunk_type="text",
+                    )
+                )
+            await db.commit()
+            context = await build_harness_context(
+                db,
+                user_id="local-user",
+                message="请对比这四篇资料分析速算技巧",
+                previous_user_message="",
+                page="",
+                material_id="",
+                exam_id="",
+                attempt_id="",
+                material_ids=ids,
+            )
+        excerpts = context["mentioned_excerpts"]
+        assert {item["material_id"] for item in excerpts} == set(ids)
+        assert any(len(item["content"]) > 500 for item in excerpts)
+        assert "top_k" in context["mention_note"]
+        assert "read_material_pages" in context["mention_note"]
+    finally:
+        await cleanup()

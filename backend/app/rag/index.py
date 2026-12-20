@@ -117,7 +117,9 @@ async def replace_chunks(
     return inserted
 
 
-def _chunk_hit(chunk: Chunk, material: Material, score: float) -> dict:
+def _chunk_hit(
+    chunk: Chunk, material: Material, score: float, *, content_limit: int = 500
+) -> dict:
     try:
         tags = json.loads(chunk.tags_json or "[]")
     except json.JSONDecodeError:
@@ -146,7 +148,7 @@ def _chunk_hit(chunk: Chunk, material: Material, score: float) -> dict:
         "heading": chunk.heading,
         "heading_path": chunk.heading_path,
         "chunk_type": chunk.chunk_type,
-        "content": truncate(chunk.content, 500),
+        "content": truncate(chunk.content, content_limit),
         "score": round(score, 4),
         "subject": chunk.subject,
         "module": chunk.module,
@@ -166,12 +168,15 @@ async def search_chunks(
     top_k: int = 8,
     material_id: str = "",
     material_ids: list[str] | None = None,
+    content_limit: int = 500,
+    query_vector: list[float] | None = None,
 ) -> list[dict]:
-    try:
-        vectors = await embedder.embed([query])
-    except EmbeddingError:
-        vectors = []
-    query_vector = vectors[0] if vectors else []
+    if query_vector is None:
+        try:
+            vectors = await embedder.embed([query])
+        except EmbeddingError:
+            vectors = []
+        query_vector = vectors[0] if vectors else []
     literal = unicodedata.normalize("NFKC", query).casefold().strip()
     number_pattern = r"[+−-]?\d[\d,]*(?:\.\d+)?%?"
     numbers = set(re.findall(number_pattern, literal))
@@ -234,7 +239,7 @@ async def search_chunks(
 
     results = []
     for score, chunk, material in selected:
-        hit = _chunk_hit(chunk, material, score)
+        hit = _chunk_hit(chunk, material, score, content_limit=content_limit)
         hit["adjacent_pages"] = [
             {"page": page, "content": edges[(chunk.material_id, page)][edge],
              "page_url": f"/api/materials/{chunk.material_id}/page-images/{page}"}
@@ -253,6 +258,7 @@ async def search_knowledge(
     subject: str = "",
     module: str = "",
     material_ids: list[str] | None = None,
+    content_limit: int = 500,
 ) -> dict:
     chunks = await search_chunks(
         db,
@@ -262,6 +268,7 @@ async def search_knowledge(
         module=module,
         top_k=top_k * 2,
         material_ids=material_ids,
+        content_limit=content_limit,
     )
     chunk_point_ids: set[str] = set()
     for chunk in chunks:
