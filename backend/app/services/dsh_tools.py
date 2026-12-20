@@ -32,6 +32,8 @@ from app.services.answer_key import (
 )
 from app.services.favorite_knowledge import (
     FavoriteKnowledgeError,
+)
+from app.services.favorite_knowledge import (
     save_favorite as store_favorite,
 )
 from app.services.paper_set_answers import PaperAnswerError

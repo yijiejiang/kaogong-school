@@ -38,6 +38,8 @@ from app.services.deepseek_tools import (
 )
 from app.services.favorite_knowledge import (
     FavoriteKnowledgeError,
+)
+from app.services.favorite_knowledge import (
     save_favorite as store_favorite,
 )
 from app.services.ingestion import create_url_material

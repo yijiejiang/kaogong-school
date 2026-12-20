@@ -81,7 +81,7 @@ def _is_retryable_call_error(exc: Exception) -> bool:
         )
     ):
         return True
-    if any(
+    return not any(
         token in text
         for token in (
             "authentication",
@@ -97,9 +97,7 @@ def _is_retryable_call_error(exc: Exception) -> bool:
             "bad request",
             "validation",
         )
-    ):
-        return False
-    return True
+    )
 
 
 @dataclass(frozen=True)

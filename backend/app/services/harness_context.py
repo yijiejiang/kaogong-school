@@ -212,7 +212,7 @@ async def build_harness_context(
         try:
             vectors = await embedder.embed([query])
             query_vector = vectors[0] if vectors else []
-        except Exception:
+        except Exception:  # noqa: BLE001 - embedding failure falls back to lexical search
             query_vector = []
         per_material = max(4, min(8, 24 // max(1, len(mentioned))))
         excerpts: list[dict] = []

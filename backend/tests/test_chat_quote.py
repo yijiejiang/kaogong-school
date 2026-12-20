@@ -1,4 +1,3 @@
-import contextlib
 import json
 
 from fastapi.testclient import TestClient
@@ -142,7 +141,7 @@ def test_harness_chat_quote_reaches_runner_and_history(monkeypatch) -> None:
     )
 
     user_id = "pytest-quote-dsh"
-    with TestClient(app) as client, contextlib.ExitStack() as cleanup:
+    with TestClient(app) as client:
         first = client.post(
             "/api/chat/stream",
             json={"message": "先开个会话", "user_id": user_id},
