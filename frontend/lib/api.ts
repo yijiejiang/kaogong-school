@@ -54,7 +54,28 @@ const API_BASE =
 
 export { API_BASE };
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function withNetworkRetry<T>(
+  operation: () => Promise<T>,
+  attempts = 3,
+  message = "无法连接后端服务，请检查网络后重试。",
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt < attempts; attempt += 1) {
+    try {
+      return await operation();
+    } catch (error) {
+      lastError = error;
+      if (!(error instanceof TypeError) || attempt === attempts - 1) break;
+      await new Promise((resolve) => setTimeout(resolve, 300 * 2 ** attempt));
+    }
+  }
+  if (lastError instanceof TypeError) {
+    throw new Error(message);
+  }
+  throw lastError;
+}
+
+async function requestOnce<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`${API_BASE}${path}`, {
     ...init,
     headers: {
@@ -75,6 +96,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   return (await response.json()) as T;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method ?? "GET").toUpperCase();
+  // 查询、覆盖式写入和删除都是幂等的，瞬时断网时自动重试。
+  if (method === "GET" || method === "PUT" || method === "DELETE") {
+    return withNetworkRetry(() => requestOnce<T>(path, init));
+  }
+  return requestOnce<T>(path, init);
 }
 
 export async function fetchSessions(
@@ -690,21 +720,12 @@ export async function startAttempt(
   userId = getUserId(),
 ): Promise<AttemptStart> {
   const path = `/api/exams/${encodeURIComponent(examId)}/start?user_id=${encodeURIComponent(userId)}`;
-  let lastError: unknown;
-  // 开始考试是幂等的（已有进行中的作答会直接复用），浏览器偶发 Failed to fetch 时自动重试。
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      return await request<AttemptStart>(path, { method: "POST" });
-    } catch (error) {
-      lastError = error;
-      if (!(error instanceof TypeError) || attempt === 2) break;
-      await new Promise((resolve) => setTimeout(resolve, 300 * 2 ** attempt));
-    }
-  }
-  if (lastError instanceof TypeError) {
-    throw new Error("无法连接后端服务，请确认后端已启动后重试。");
-  }
-  throw lastError instanceof Error ? lastError : new Error("开始考试失败");
+  // 开始考试是幂等的（已有进行中的作答会直接复用），自动重试瞬时断网。
+  return withNetworkRetry(
+    () => requestOnce<AttemptStart>(path, { method: "POST" }),
+    3,
+    "无法连接后端服务，请确认后端已启动后重试。",
+  );
 }
 
 export function setAttemptTimer(attemptId: string, paused: boolean): Promise<AttemptTimer> {
@@ -718,20 +739,34 @@ export async function saveAttemptAnswers(
   attemptId: string,
   answers: AnswerItem[],
 ): Promise<{ ok: boolean; saved: number }> {
-  return request(`/api/attempts/${encodeURIComponent(attemptId)}/answers`, {
-    method: "POST",
-    body: JSON.stringify({ answers }),
-  });
+  return withNetworkRetry(() =>
+    requestOnce(`/api/attempts/${encodeURIComponent(attemptId)}/answers`, {
+      method: "POST",
+      body: JSON.stringify({ answers }),
+    }),
+  );
 }
 
 export async function submitAttempt(
   attemptId: string,
   answers: AnswerItem[],
 ): Promise<{ status: string; attempt_id: string }> {
-  return request(`/api/attempts/${encodeURIComponent(attemptId)}/submit`, {
-    method: "POST",
-    body: JSON.stringify({ answers }),
-  });
+  return withNetworkRetry(() =>
+    requestOnce(`/api/attempts/${encodeURIComponent(attemptId)}/submit`, {
+      method: "POST",
+      body: JSON.stringify({ answers }),
+    }),
+  );
+}
+
+export async function retryAttemptGrading(
+  attemptId: string,
+): Promise<{ status: string; attempt_id: string }> {
+  return withNetworkRetry(() =>
+    requestOnce(`/api/attempts/${encodeURIComponent(attemptId)}/grade`, {
+      method: "POST",
+    }),
+  );
 }
 
 export async function fetchAttemptStatus(
@@ -997,13 +1032,26 @@ export async function createPaper(
     subject: string;
     module: string;
     duration_minutes: number;
+    client_token?: string;
   },
   userId = getUserId(),
 ): Promise<PaperDetail> {
-  return request("/api/paper-gradings", {
-    method: "POST",
-    body: JSON.stringify({ ...payload, user_id: userId }),
-  });
+  return withNetworkRetry(() =>
+    request("/api/paper-gradings", {
+      method: "POST",
+      body: JSON.stringify({ ...payload, user_id: userId }),
+    }),
+  );
+}
+
+export async function deletePaper(
+  paperId: string,
+  userId = getUserId(),
+): Promise<void> {
+  await request(
+    `/api/paper-gradings/${encodeURIComponent(paperId)}?user_id=${encodeURIComponent(userId)}`,
+    { method: "DELETE" },
+  );
 }
 
 export async function fetchPaper(
@@ -1037,24 +1085,30 @@ export async function uploadPaperPage(
   orderIndex: number,
   userId = getUserId(),
 ): Promise<{ id: string; order_index: number; image_url: string }> {
-  const form = new FormData();
-  form.append("file", file);
-  form.append("order_index", String(orderIndex));
-  const response = await fetch(
-    `${API_BASE}/api/paper-gradings/${encodeURIComponent(paperId)}/pages?user_id=${encodeURIComponent(userId)}`,
-    { method: "POST", body: form },
+  return withNetworkRetry(
+    async () => {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("order_index", String(orderIndex));
+      const response = await fetch(
+        `${API_BASE}/api/paper-gradings/${encodeURIComponent(paperId)}/pages?user_id=${encodeURIComponent(userId)}`,
+        { method: "POST", body: form },
+      );
+      if (!response.ok) {
+        let detail = "";
+        try {
+          const data = await response.json();
+          detail = data.detail ?? JSON.stringify(data);
+        } catch {
+          detail = await response.text();
+        }
+        throw new Error(detail || `上传失败（${response.status}）`);
+      }
+      return response.json();
+    },
+    3,
+    "无法连接后端服务，请检查网络后重试，已上传的内容会保留。",
   );
-  if (!response.ok) {
-    let detail = "";
-    try {
-      const data = await response.json();
-      detail = data.detail ?? JSON.stringify(data);
-    } catch {
-      detail = await response.text();
-    }
-    throw new Error(detail || `上传失败（${response.status}）`);
-  }
-  return response.json();
 }
 
 export async function deletePaperPage(
@@ -1072,9 +1126,11 @@ export async function processPaper(
   paperId: string,
   userId = getUserId(),
 ): Promise<void> {
-  await request(
-    `/api/paper-gradings/${encodeURIComponent(paperId)}/process?user_id=${encodeURIComponent(userId)}`,
-    { method: "POST" },
+  await withNetworkRetry(() =>
+    request(
+      `/api/paper-gradings/${encodeURIComponent(paperId)}/process?user_id=${encodeURIComponent(userId)}`,
+      { method: "POST" },
+    ),
   );
 }
 

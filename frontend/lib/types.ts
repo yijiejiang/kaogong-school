@@ -1015,6 +1015,8 @@ export type PaperPage = {
   height: number;
   status: string;
   error: string;
+  attempts?: number;
+  error_kind?: string;
   image_url: string;
 };
 
@@ -1080,6 +1082,7 @@ export type PaperSummary = {
   page_count: number;
   question_count: number;
   result: PaperResult;
+  auto_retry?: boolean;
   created_at: string;
 };
 

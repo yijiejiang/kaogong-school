@@ -19,6 +19,13 @@ from app.db.models import Chunk, Job, Material, Question, Skill
 from app.db.session import SessionLocal
 from app.schemas.settings import LlmSettings
 from app.services.extract_scopes import build_scopes, scope_chunk_ids
+from app.services.job_recovery import (
+    begin_job_attempt,
+    job_should_retry,
+    mark_job_failed,
+    mark_job_retrying,
+    schedule_job,
+)
 from app.services.llm import normalize_model, role_model_config
 from app.services.material_classifier import detect_answer_key
 from app.services.opencode import extra_headers
@@ -1105,9 +1112,7 @@ async def start_question_extraction(
     await db.commit()
     await db.refresh(job)
 
-    task = asyncio.create_task(run_question_extraction_job(job.id))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    schedule_job(job.id, run_question_extraction_job(job.id))
     return job
 
 
@@ -1124,7 +1129,7 @@ async def run_question_extraction_job(job_id: str) -> None:
         force = bool(payload.get("force"))
         only_scope = str(payload.get("only_scope") or "")
 
-        job.status = "processing"
+        begin_job_attempt(job)
         job.progress = 0.0
         job.message = "正在识别题目"
         await db.commit()
@@ -1170,9 +1175,14 @@ async def run_question_extraction_job(job_id: str) -> None:
             await db.commit()
         except Exception as exc:
             logger.exception("question extraction job failed")
-            job.status = "failed"
-            job.error = str(exc)[:500]
-            job.message = "识别失败"
+            await db.rollback()
+            job = await db.get(Job, job_id)
+            if job is None:
+                return
+            if job_should_retry(job, exc):
+                mark_job_retrying(job, exc, "识别中断，稍后自动重试")
+            else:
+                mark_job_failed(job, exc, "识别失败")
             await db.commit()
 
 
@@ -1192,9 +1202,7 @@ async def start_knowledge_extraction(db: AsyncSession, material_id: str) -> Job:
     await db.commit()
     await db.refresh(job)
 
-    task = asyncio.create_task(run_knowledge_extraction_job(job.id))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    schedule_job(job.id, run_knowledge_extraction_job(job.id))
     return job
 
 
@@ -1209,7 +1217,7 @@ async def run_knowledge_extraction_job(job_id: str) -> None:
             payload = {}
         material_id = str(payload.get("material_id") or "")
 
-        job.status = "processing"
+        begin_job_attempt(job)
         job.message = "抽取知识单元并生成演示"
         await db.commit()
         try:
@@ -1228,7 +1236,12 @@ async def run_knowledge_extraction_job(job_id: str) -> None:
             await db.commit()
         except Exception as exc:
             logger.exception("knowledge extraction job failed")
-            job.status = "failed"
-            job.error = str(exc)[:500]
-            job.message = "抽取失败"
+            await db.rollback()
+            job = await db.get(Job, job_id)
+            if job is None:
+                return
+            if job_should_retry(job, exc):
+                mark_job_retrying(job, exc, "抽取中断，稍后自动重试")
+            else:
+                mark_job_failed(job, exc, "抽取失败")
             await db.commit()

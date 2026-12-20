@@ -27,6 +27,9 @@ from app.services.paper_grading import (
     add_page,
     create_paper,
     delete_page,
+    delete_paper,
+    ensure_unique_paper_title,
+    page_auto_retry_pending,
     retry_page,
     start_commit,
     start_processing,
@@ -38,6 +41,7 @@ router = APIRouter(prefix="/api/paper-gradings", tags=["paper-grading"])
 
 class PaperCreate(BaseModel):
     user_id: str = "local-user"
+    client_token: str = ""
     title: str = ""
     subject: str = "行测"
     module: str = ""
@@ -86,10 +90,13 @@ async def _get_paper(
     return paper
 
 
-async def _question_payload(question: PaperQuestion) -> dict:
+async def _question_payload(
+    question: PaperQuestion, page_order: int | None = None
+) -> dict:
     return {
         "id": question.id,
         "page_id": question.page_id,
+        "page_order": page_order or 0,
         "order_index": question.order_index,
         "number": question.number,
         "type": question.type,
@@ -167,6 +174,8 @@ async def _paper_payload(db: AsyncSession, paper: PaperGrading) -> dict:
                 "height": page.height,
                 "status": page.status,
                 "error": page.error,
+                "attempts": page.attempts or 0,
+                "error_kind": page.error_kind or "",
                 "image_url": (
                     f"/api/paper-gradings/{paper.id}/pages/"
                     f"{page.id}/image"
@@ -175,10 +184,9 @@ async def _paper_payload(db: AsyncSession, paper: PaperGrading) -> dict:
             for page in pages
         ],
         "questions": [
-            {
-                **await _question_payload(question),
-                "page_order": order_by_id.get(question.page_id, 0),
-            }
+            await _question_payload(
+                question, order_by_id.get(question.page_id, 0)
+            )
             for question in questions
         ],
     }
@@ -215,6 +223,13 @@ async def list_papers(
                 )
             )
         ).scalar_one()
+        pages = list(
+            (
+                await db.execute(
+                    select(PaperPage).where(PaperPage.paper_id == paper.id)
+                )
+            ).scalars()
+        )
         result.append(
             {
                 "id": paper.id,
@@ -227,6 +242,9 @@ async def list_papers(
                 "page_count": int(page_count or 0),
                 "question_count": int(question_count or 0),
                 "result": _loads(paper.result_json, {}),
+                "auto_retry": any(
+                    page_auto_retry_pending(page) for page in pages
+                ),
                 "created_at": paper.created_at.isoformat(),
             }
         )
@@ -238,14 +256,18 @@ async def create(
     payload: PaperCreate,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
-    paper = await create_paper(
-        db,
-        user_id=payload.user_id,
-        title=payload.title,
-        subject=payload.subject,
-        module=payload.module,
-        duration_minutes=payload.duration_minutes,
-    )
+    try:
+        paper = await create_paper(
+            db,
+            user_id=payload.user_id,
+            title=payload.title,
+            subject=payload.subject,
+            module=payload.module,
+            duration_minutes=payload.duration_minutes,
+            client_token=payload.client_token,
+        )
+    except PaperError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return await _paper_payload(db, paper)
 
 
@@ -259,6 +281,20 @@ async def get_paper(
     return await _paper_payload(db, paper)
 
 
+@router.delete("/{paper_id}")
+async def remove_paper(
+    paper_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user_id: str = Query("local-user"),
+) -> dict:
+    paper = await _get_paper(db, paper_id, user_id)
+    try:
+        await delete_paper(db, paper)
+    except PaperError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True}
+
+
 @router.patch("/{paper_id}")
 async def update_paper(
     paper_id: str,
@@ -270,7 +306,15 @@ async def update_paper(
     if paper.status in {"processing", "committing", "committed"}:
         raise HTTPException(status_code=400, detail="当前状态不能修改纸卷信息。")
     if payload.title is not None:
-        paper.title = payload.title.strip()[:255] or paper.title
+        new_title = payload.title.strip()[:255] or paper.title
+        if new_title != paper.title:
+            try:
+                await ensure_unique_paper_title(
+                    db, paper.user_id, new_title, exclude_id=paper.id
+                )
+            except PaperError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        paper.title = new_title
     if payload.subject is not None:
         paper.subject = payload.subject.strip()[:32] or paper.subject
     if payload.module is not None:
@@ -301,6 +345,9 @@ async def upload_page(
         "width": page.width,
         "height": page.height,
         "status": page.status,
+        "error": page.error,
+        "attempts": page.attempts or 0,
+        "error_kind": page.error_kind or "",
         "image_url": (
             f"/api/paper-gradings/{paper.id}/pages/{page.id}/image"
         ),
@@ -366,7 +413,10 @@ async def patch_question(
         )
     except PaperError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return await _question_payload(question)
+    page = (
+        await db.get(PaperPage, question.page_id) if question.page_id else None
+    )
+    return await _question_payload(question, page.order_index if page else 0)
 
 
 @router.post("/{paper_id}/commit")

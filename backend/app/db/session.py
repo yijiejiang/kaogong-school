@@ -103,10 +103,22 @@ EXAM_COLUMNS = {
 ATTEMPT_COLUMNS = {
     "paused_at": "TIMESTAMP WITH TIME ZONE",
     "paused_seconds": "FLOAT NOT NULL DEFAULT 0",
+    "grading_attempts": "INTEGER NOT NULL DEFAULT 0",
+    "grading_error_kind": "VARCHAR(16) NOT NULL DEFAULT ''",
+    "grading_error": "TEXT NOT NULL DEFAULT ''",
 }
 
 PAPER_QUESTION_COLUMNS = {
     "comment": "TEXT NOT NULL DEFAULT ''",
+}
+
+PAPER_GRADING_COLUMNS = {
+    "client_token": "VARCHAR(64) NOT NULL DEFAULT ''",
+}
+
+PAPER_PAGE_COLUMNS = {
+    "attempts": "INTEGER NOT NULL DEFAULT 0",
+    "error_kind": "VARCHAR(16) NOT NULL DEFAULT ''",
 }
 
 PAPER_SET_COLUMNS = {
@@ -126,6 +138,11 @@ USAGE_COLUMNS = {
     "units": "FLOAT NOT NULL DEFAULT 0",
     "billing_mode": "VARCHAR(16) NOT NULL DEFAULT 'payg'",
     "note": "TEXT NOT NULL DEFAULT ''",
+}
+
+JOB_COLUMNS = {
+    "attempts": "INTEGER NOT NULL DEFAULT 0",
+    "error_kind": "VARCHAR(16) NOT NULL DEFAULT ''",
 }
 
 NOTIFICATION_COLUMNS = {
@@ -157,9 +174,12 @@ _TABLE_COLUMNS = {
     "questions": QUESTION_COLUMNS,
     "exams": EXAM_COLUMNS,
     "attempts": ATTEMPT_COLUMNS,
+    "paper_gradings": PAPER_GRADING_COLUMNS,
     "paper_questions": PAPER_QUESTION_COLUMNS,
+    "paper_pages": PAPER_PAGE_COLUMNS,
     "paper_sets": PAPER_SET_COLUMNS,
     "llm_usage": USAGE_COLUMNS,
+    "jobs": JOB_COLUMNS,
     "notifications": NOTIFICATION_COLUMNS,
     "materials": MATERIAL_COLUMNS,
 }

@@ -15,13 +15,14 @@ import {
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import { PageHeading } from "@/components/PageHeading";
 import {
   API_BASE,
   commitPaper,
+  deletePaper,
   fetchKnowledgeTree,
   fetchPaper,
   processPaper,
@@ -91,6 +92,7 @@ function parseTags(text: string): string[] {
 
 export default function PaperDetailPage() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
   const paperId = String(params.id);
   const userId = useUserId();
   const [paper, setPaper] = useState<PaperDetail | null>(null);
@@ -98,6 +100,7 @@ export default function PaperDetailPage() {
   const [loading, setLoading] = useState(true);
   const [committing, setCommitting] = useState(false);
   const [processing, setProcessing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
@@ -125,13 +128,21 @@ export default function PaperDetailPage() {
   }, []);
 
   const paperStatus = paper?.status;
+  const autoRetrying =
+    paper?.pages.some(
+      (page) => page.status === "failed" && page.error_kind === "transient",
+    ) ?? false;
   useEffect(() => {
-    if (paperStatus !== "processing" && paperStatus !== "committing") {
+    if (
+      paperStatus !== "processing" &&
+      paperStatus !== "committing" &&
+      !autoRetrying
+    ) {
       return;
     }
     const timer = setInterval(() => void load(), 2000);
     return () => clearInterval(timer);
-  }, [load, paperStatus]);
+  }, [load, paperStatus, autoRetrying]);
 
   const kpName = useCallback(
     (id: string) => nodes.find((node) => node.id === id)?.name ?? "",
@@ -187,6 +198,29 @@ export default function PaperDetailPage() {
     } catch (err) {
       setError(err instanceof Error ? err.message : "启动识别失败");
       setProcessing(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!paper) return;
+    const keepNote = paper.result?.exam_id
+      ? "已入库的题库题目和考试报告会保留，"
+      : "";
+    if (
+      !window.confirm(
+        `删除纸卷《${paper.title}》？纸卷照片和识别结果会一起删除，${keepNote}且不可恢复。`,
+      )
+    ) {
+      return;
+    }
+    setDeleting(true);
+    setError("");
+    try {
+      await deletePaper(paper.id, userId);
+      router.push("/paper");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "删除纸卷失败");
+      setDeleting(false);
     }
   };
 
@@ -262,6 +296,29 @@ export default function PaperDetailPage() {
                 查看批改报告
               </Link>
             )}
+            <button
+              type="button"
+              onClick={() => void handleDelete()}
+              disabled={
+                deleting ||
+                paper.status === "processing" ||
+                paper.status === "committing"
+              }
+              title={
+                paper.status === "processing" ||
+                paper.status === "committing"
+                  ? "纸卷正在识别或入库中，暂时不能删除"
+                  : "删除纸卷"
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#ecc9c2] bg-white px-3 py-2 text-xs font-medium text-[#a33a2a] transition hover:bg-[#fbe9e7] disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              {deleting ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="h-3.5 w-3.5" />
+              )}
+              删除
+            </button>
           </div>
         </div>
 
@@ -303,6 +360,7 @@ export default function PaperDetailPage() {
                 href={`${API_BASE}${page.image_url}`}
                 target="_blank"
                 rel="noreferrer"
+                title={page.error || undefined}
                 className="group relative block overflow-hidden rounded-lg border border-line bg-white"
               >
                 {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -314,7 +372,11 @@ export default function PaperDetailPage() {
                 />
                 <span className="absolute bottom-0 left-0 right-0 bg-black/45 px-1 py-0.5 text-[9px] text-white">
                   第 {page.order_index} 页
-                  {page.status === "failed" ? " · 失败" : ""}
+                  {page.status === "failed"
+                    ? page.error_kind === "transient"
+                      ? " · 自动重试中"
+                      : " · 失败"
+                    : ""}
                 </span>
               </a>
             ))}
@@ -335,7 +397,9 @@ export default function PaperDetailPage() {
                     className="inline-flex items-center gap-1 rounded-lg border border-line bg-white px-2.5 py-1.5 text-[10px]"
                   >
                     <RotateCcw className="h-3 w-3" />
-                    重试第 {page.order_index} 页
+                    {page.error_kind === "transient"
+                      ? `立即重试第 ${page.order_index} 页`
+                      : `重试第 ${page.order_index} 页`}
                   </button>
                 ))}
             </div>

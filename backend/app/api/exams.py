@@ -19,6 +19,7 @@ from app.exams.service import (
     get_report,
     list_attempts,
     list_exams,
+    retry_attempt_grading,
     save_answers,
     set_attempt_timer,
     start_attempt,
@@ -197,6 +198,18 @@ async def submit(
         "status": attempt.status if attempt else "grading",
         "attempt_id": attempt_id,
     }
+
+
+@router.post("/attempts/{attempt_id}/grade")
+async def retry_grade(
+    attempt_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> dict:
+    try:
+        attempt = await retry_attempt_grading(db, attempt_id)
+    except ExamError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"status": attempt.status, "attempt_id": attempt.id}
 
 
 @router.get("/attempts/{attempt_id}/report")

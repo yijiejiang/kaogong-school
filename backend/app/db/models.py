@@ -294,6 +294,8 @@ class Job(Base):
     payload_json: Mapped[str] = mapped_column(Text, default="{}")
     result_json: Mapped[str] = mapped_column(Text, default="{}")
     error: Mapped[str] = mapped_column(Text, default="")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    error_kind: Mapped[str] = mapped_column(String(16), default="")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow
     )
@@ -406,6 +408,9 @@ class Attempt(Base):
     score: Mapped[float] = mapped_column(Float, default=0.0)
     total_score: Mapped[float] = mapped_column(Float, default=0.0)
     report_json: Mapped[str] = mapped_column(Text, default="{}")
+    grading_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    grading_error_kind: Mapped[str] = mapped_column(String(16), default="")
+    grading_error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow
     )
@@ -419,6 +424,7 @@ class PaperGrading(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     user_id: Mapped[str] = mapped_column(String(64), default="local-user", index=True)
+    client_token: Mapped[str] = mapped_column(String(64), default="", index=True)
     title: Mapped[str] = mapped_column(String(255), default="")
     subject: Mapped[str] = mapped_column(String(32), default="行测")
     module: Mapped[str] = mapped_column(String(64), default="")
@@ -453,6 +459,8 @@ class PaperPage(Base):
     status: Mapped[str] = mapped_column(String(16), default="pending")
     raw_json: Mapped[str] = mapped_column(Text, default="{}")
     error: Mapped[str] = mapped_column(Text, default="")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    error_kind: Mapped[str] = mapped_column(String(16), default="")
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow
     )

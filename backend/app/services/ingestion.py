@@ -73,6 +73,13 @@ from app.services.answer_key import (
     parse_answer_pdf_vision,
 )
 from app.services.deepseek_tools import resolve_config as resolve_deepseek
+from app.services.job_recovery import (
+    begin_job_attempt,
+    job_should_retry,
+    mark_job_failed,
+    mark_job_retrying,
+    schedule_job,
+)
 from app.services.llm import role_model_config
 from app.services.paper_sets import PaperSetError, detect_paper_sets
 from app.services.pdf_ingestion import INCOMPLETE, read_pdf_for_index
@@ -328,10 +335,8 @@ async def start_ingestion(
     return job
 
 
-def _schedule_ingestion(job_id: str, material_id: str) -> None:
-    task = asyncio.create_task(run_ingestion_job(job_id, material_id))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+def _schedule_ingestion(job_id: str, material_id: str) -> bool:
+    return schedule_job(job_id, run_ingestion_job(job_id, material_id))
 
 
 async def run_ingestion_job(job_id: str, material_id: str) -> None:
@@ -343,7 +348,7 @@ async def run_ingestion_job(job_id: str, material_id: str) -> None:
             return
 
         try:
-            job.status = "processing"
+            begin_job_attempt(job)
             job.progress = 0.05
             job.message = "解析资料"
             material.status = "processing"
@@ -405,13 +410,22 @@ async def run_ingestion_job(job_id: str, material_id: str) -> None:
                         db, material, llm, progress=_paper_progress
                     )
                 except PaperSetError as exc:
-                    material.status = "ready" if material.chunk_count else "failed"
-                    material.detection_status = "failed"
-                    material.detection_error = str(exc)[:1000]
-                    material.error = str(exc)[:1000]
-                    job.status = "failed"
-                    job.message = "套卷识别失败"
-                    job.error = str(exc)[:1000]
+                    if job_should_retry(job, exc):
+                        mark_job_retrying(
+                            job, exc, "套卷识别中断，稍后自动重试"
+                        )
+                        material.status = (
+                            "ready" if material.chunk_count else "processing"
+                        )
+                        material.error = ""
+                    else:
+                        mark_job_failed(job, exc, "套卷识别失败")
+                        material.status = (
+                            "ready" if material.chunk_count else "failed"
+                        )
+                        material.detection_status = "failed"
+                        material.detection_error = str(exc)[:1000]
+                        material.error = str(exc)[:1000]
                     await db.commit()
                     return
                 material.status = "ready"
@@ -844,56 +858,46 @@ async def run_ingestion_job(job_id: str, material_id: str) -> None:
             )
             await db.commit()
         except (ParseError, FetchError, UnsafeUrl, EmbeddingError) as exc:
-            await _mark_failed(db, job_id, material_id, str(exc))
+            await _handle_ingestion_failure(db, job_id, material_id, exc)
         except Exception as exc:
             logger.exception("ingestion job failed")
-            await _mark_failed(db, job_id, material_id, str(exc))
+            await _handle_ingestion_failure(db, job_id, material_id, exc)
 
 
-async def _mark_failed(
-    db: AsyncSession, job_id: str, material_id: str, error: str
+async def _handle_ingestion_failure(
+    db: AsyncSession, job_id: str, material_id: str, exc: Exception
 ) -> None:
-    await db.rollback()
+    message = str(exc).strip()[:1000] or exc.__class__.__name__
+    try:
+        await db.rollback()
+    except Exception:
+        logger.warning("ingestion rollback failed", exc_info=True)
     job = await db.get(Job, job_id)
     material = await db.get(Material, material_id)
+    retry = job is not None and job_should_retry(job, exc)
     if job is not None:
-        job.status = "failed"
-        job.message = "入库失败"
-        job.error = error[:1000]
+        if retry:
+            mark_job_retrying(job, exc, "入库中断，稍后自动重试")
+        else:
+            mark_job_failed(job, exc, "入库失败")
     if material is not None:
-        material.status = "ready" if material.chunk_count or material.detection_status == "ready" else "failed"
-        material.error = error[:1000]
+        if retry:
+            material.status = "processing"
+            material.error = ""
+        else:
+            material.status = (
+                "ready"
+                if material.chunk_count or material.detection_status == "ready"
+                else "failed"
+            )
+            material.error = message
     await db.commit()
 
 
 async def recover_stale_jobs() -> None:
-    resume: list[tuple[str, str]] = []
-    async with SessionLocal() as db:
-        jobs = (await db.scalars(select(Job).where(
-            Job.type == "ingest", Job.status.in_(["pending", "processing"])
-        ))).all()
-        for job in jobs:
-            payload = json.loads(job.payload_json)
-            material_id = payload.get("material_id")
-            material = await db.get(Material, material_id) if material_id else None
-            if material and material.filename.lower().endswith(".pdf") and (
-                material.doc_kind != "paper_book" or payload.get("index_paper")
-            ):
-                resume.append((job.id, material.id))
-        await db.execute(
-            update(Job)
-            .where(Job.type.in_(["ingest", "question_extract", "knowledge_extract", "paper_set_extract"]),
-                   Job.status.in_(["pending", "processing"]), Job.id.not_in([item[0] for item in resume]))
-            .values(status="failed", message="已中断", error="服务重启，请重试。")
-        )
-        await db.execute(
-            update(Material)
-            .where(Material.status.in_(["pending", "processing"]), Material.id.not_in([item[1] for item in resume]))
-            .values(status="failed", error="服务重启，请重试。")
-        )
-        await db.commit()
-    for job_id, material_id in resume:
-        _schedule_ingestion(job_id, material_id)
+    from app.services.job_recovery import recover_background_jobs
+
+    await recover_background_jobs()
 
 
 async def _reserve_material(db: AsyncSession, material_id: str) -> None:

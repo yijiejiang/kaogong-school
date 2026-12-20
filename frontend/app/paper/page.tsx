@@ -18,6 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { PageHeading } from "@/components/PageHeading";
 import {
   createPaper,
+  deletePaper,
   fetchPapers,
   processPaper,
   uploadPaperPage,
@@ -58,6 +59,13 @@ const STATUS_STYLE: Record<PaperStatus, string> = {
 const fieldClass =
   "w-full rounded-xl border border-line bg-white px-3 py-2.5 text-sm text-ink outline-none transition placeholder:text-[#b3aa9c] focus:border-[#cfc4b5] focus:ring-2 focus:ring-[#efe7da]";
 
+function newClientToken(): string {
+  if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
+    return crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 export default function PaperPage() {
   const router = useRouter();
   const userId = useUserId();
@@ -70,7 +78,22 @@ export default function PaperPage() {
   const [duration, setDuration] = useState(30);
   const [files, setFiles] = useState<File[]>([]);
   const [creating, setCreating] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [draftPaperId, setDraftPaperId] = useState<string | null>(null);
+  const [clientToken, setClientToken] = useState(newClientToken);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const effectiveTitle =
+    title.trim() || `纸卷批改 ${new Date().toLocaleDateString("zh-CN")}`;
+  const duplicateTitle = useMemo(
+    () =>
+      papers.some(
+        (item) =>
+          item.id !== draftPaperId &&
+          item.title.trim().toLowerCase() === effectiveTitle.toLowerCase(),
+      ),
+    [papers, effectiveTitle, draftPaperId],
+  );
 
   const load = useCallback(async () => {
     try {
@@ -91,7 +114,9 @@ export default function PaperPage() {
     if (
       !papers.some(
         (item) =>
-          item.status === "processing" || item.status === "committing",
+          item.status === "processing" ||
+          item.status === "committing" ||
+          item.auto_retry,
       )
     ) {
       return;
@@ -120,26 +145,63 @@ export default function PaperPage() {
       setError("先添加至少一张试卷照片。");
       return;
     }
+    if (duplicateTitle) {
+      setError(`已有同名试卷《${effectiveTitle}》，请更换名称。`);
+      return;
+    }
     setCreating(true);
     setError("");
     try {
-      const paper = await createPaper(
-        {
-          title: title.trim() || `纸卷批改 ${new Date().toLocaleDateString("zh-CN")}`,
-          subject,
-          module,
-          duration_minutes: duration,
-        },
-        userId,
-      );
-      for (let index = 0; index < files.length; index += 1) {
-        await uploadPaperPage(paper.id, files[index], index + 1, userId);
+      let paperId = draftPaperId;
+      if (!paperId) {
+        const paper = await createPaper(
+          {
+            title: effectiveTitle,
+            subject,
+            module,
+            duration_minutes: duration,
+            client_token: clientToken,
+          },
+          userId,
+        );
+        paperId = paper.id;
+        setDraftPaperId(paperId);
       }
-      await processPaper(paper.id, userId);
-      router.push(`/paper/${paper.id}`);
+      // 同一页码重复上传会由后端覆盖，断网后重试可以安全地从头续传。
+      for (let index = 0; index < files.length; index += 1) {
+        await uploadPaperPage(paperId, files[index], index + 1, userId);
+      }
+      await processPaper(paperId, userId);
+      setDraftPaperId(null);
+      setClientToken(newClientToken());
+      setFiles([]);
+      router.push(`/paper/${paperId}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "创建纸卷失败");
       setCreating(false);
+    }
+  };
+
+  const handleDeletePaper = async (paper: PaperSummary) => {
+    const keepNote = paper.result?.exam_id
+      ? "已入库的题库题目和考试报告会保留，"
+      : "";
+    if (
+      !window.confirm(
+        `删除纸卷《${paper.title}》？纸卷照片和识别结果会一起删除，${keepNote}且不可恢复。`,
+      )
+    ) {
+      return;
+    }
+    setDeletingId(paper.id);
+    setError("");
+    try {
+      await deletePaper(paper.id, userId);
+      setPapers((prev) => prev.filter((item) => item.id !== paper.id));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "删除纸卷失败");
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -175,6 +237,11 @@ export default function PaperPage() {
                 onChange={(event) => setTitle(event.target.value)}
                 placeholder="例如：粉笔模考第 3 季"
               />
+              {duplicateTitle && (
+                <span className="mt-1 block text-[10px] text-[#a33a2a]">
+                  已有同名试卷《{effectiveTitle}》，请更换名称。
+                </span>
+              )}
             </label>
             <label className="block">
               <span className="mb-1.5 block text-xs font-medium">科目</span>
@@ -276,11 +343,16 @@ export default function PaperPage() {
             )}
           </div>
 
-          <div className="mt-4 flex items-center justify-end">
+          <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
+            {draftPaperId && (
+              <span className="text-[10px] text-[#8a6a24]">
+                纸卷已创建；如果上传或识别中断，点击「继续识别」会从当前纸卷接着完成，不会重复创建。
+              </span>
+            )}
             <button
               type="button"
               onClick={() => void start()}
-              disabled={creating || files.length === 0}
+              disabled={creating || files.length === 0 || duplicateTitle}
               className="inline-flex items-center gap-2 rounded-xl bg-ink px-4 py-2.5 text-xs font-medium text-white transition hover:opacity-90 disabled:opacity-50"
             >
               {creating ? (
@@ -288,7 +360,11 @@ export default function PaperPage() {
               ) : (
                 <FileScan className="h-3.5 w-3.5" />
               )}
-              {creating ? "正在上传并识别…" : "开始识别"}
+              {creating
+                ? "正在上传并识别…"
+                : draftPaperId
+                  ? "继续识别"
+                  : "开始识别"}
             </button>
           </div>
         </section>
@@ -315,51 +391,82 @@ export default function PaperPage() {
             </p>
           ) : (
             <div className="mt-3 space-y-2">
-              {papers.map((paper) => (
-                <Link
-                  key={paper.id}
-                  href={`/paper/${paper.id}`}
-                  className="block rounded-xl border border-[#e5ded1] bg-white/80 px-4 py-3 transition hover:border-[#cfc4b5] hover:shadow-sm"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-medium">{paper.title}</span>
-                    <span
-                      className={cn(
-                        "rounded-full px-2 py-0.5 text-[9px]",
-                        STATUS_STYLE[paper.status],
-                      )}
+              {papers.map((paper) => {
+                const active =
+                  paper.status === "processing" ||
+                  paper.status === "committing";
+                return (
+                  <div
+                    key={paper.id}
+                    className="flex items-stretch gap-2"
+                  >
+                    <Link
+                      href={`/paper/${paper.id}`}
+                      className="block min-w-0 flex-1 rounded-xl border border-[#e5ded1] bg-white/80 px-4 py-3 transition hover:border-[#cfc4b5] hover:shadow-sm"
                     >
-                      {STATUS_LABEL[paper.status]}
-                    </span>
-                    <span className="text-[10px] text-muted">
-                      {paper.subject}
-                      {paper.module ? ` · ${paper.module}` : ""} ·{" "}
-                      {paper.page_count} 页 · {paper.question_count} 题
-                    </span>
-                    <span className="ml-auto flex items-center gap-1 text-[10px] text-muted">
-                      {formatRelative(paper.created_at)}
-                      <ChevronRight className="h-3 w-3" />
-                    </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-medium">
+                          {paper.title}
+                        </span>
+                        <span
+                          className={cn(
+                            "rounded-full px-2 py-0.5 text-[9px]",
+                            STATUS_STYLE[paper.status],
+                          )}
+                        >
+                          {STATUS_LABEL[paper.status]}
+                        </span>
+                        <span className="text-[10px] text-muted">
+                          {paper.subject}
+                          {paper.module ? ` · ${paper.module}` : ""} ·{" "}
+                          {paper.page_count} 页 · {paper.question_count} 题
+                        </span>
+                        <span className="ml-auto flex items-center gap-1 text-[10px] text-muted">
+                          {formatRelative(paper.created_at)}
+                          <ChevronRight className="h-3 w-3" />
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex items-center gap-2">
+                        <div className="h-1 flex-1 overflow-hidden rounded-full bg-[#e7e1d6]">
+                          <div
+                            className="h-full rounded-full bg-[#b08244] transition-all"
+                            style={{ width: `${paper.progress * 100}%` }}
+                          />
+                        </div>
+                        <span className="text-[10px] text-muted">
+                          {paper.message || STATUS_LABEL[paper.status]}
+                          {paper.auto_retry ? " · 自动修复中" : ""}
+                        </span>
+                      </div>
+                      {paper.status === "committed" &&
+                        paper.result?.attempt_id && (
+                          <div className="mt-1.5 flex items-center gap-1 text-[10px] text-[#2f5d50]">
+                            <CheckCircle2 className="h-3 w-3" />
+                            已入库 {paper.result.imported ?? 0} 题，点开看报告
+                          </div>
+                        )}
+                    </Link>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeletePaper(paper)}
+                      disabled={active || deletingId === paper.id}
+                      title={
+                        active
+                          ? "纸卷正在识别或入库中，暂时不能删除"
+                          : "删除纸卷"
+                      }
+                      aria-label={`删除纸卷 ${paper.title}`}
+                      className="inline-flex w-10 shrink-0 items-center justify-center rounded-xl border border-[#e5ded1] bg-white/70 text-[#a33a2a] transition hover:border-[#ecc9c2] hover:bg-[#fbe9e7] disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                      {deletingId === paper.id ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-4 w-4" />
+                      )}
+                    </button>
                   </div>
-                  <div className="mt-1.5 flex items-center gap-2">
-                    <div className="h-1 flex-1 overflow-hidden rounded-full bg-[#e7e1d6]">
-                      <div
-                        className="h-full rounded-full bg-[#b08244] transition-all"
-                        style={{ width: `${paper.progress * 100}%` }}
-                      />
-                    </div>
-                    <span className="text-[10px] text-muted">
-                      {paper.message || STATUS_LABEL[paper.status]}
-                    </span>
-                  </div>
-                  {paper.status === "committed" && paper.result?.attempt_id && (
-                    <div className="mt-1.5 flex items-center gap-1 text-[10px] text-[#2f5d50]">
-                      <CheckCircle2 className="h-3 w-3" />
-                      已入库 {paper.result.imported ?? 0} 题，点开看报告
-                    </div>
-                  )}
-                </Link>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

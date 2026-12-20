@@ -36,9 +36,70 @@ class VisionNotConfigured(RuntimeError):
 class VisionError(RuntimeError):
     """视觉模型调用失败。"""
 
+    def __init__(self, message: str, *, retryable: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
+
 
 class VisionPayloadTooLarge(VisionError):
     """The provider rejected the request body size."""
+
+
+def _is_retryable_call_error(exc: Exception) -> bool:
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(status, int):
+        if status == 413:
+            return False
+        if status in {408, 409, 425, 429} or status >= 500:
+            return True
+        if 400 <= status < 500:
+            return False
+    text = f"{type(exc).__name__} {exc}".lower()
+    if any(
+        token in text
+        for token in (
+            "connection",
+            "timeout",
+            "timed out",
+            "time out",
+            "network",
+            "temporarily",
+            "temporary",
+            "unavailable",
+            "reset by peer",
+            "broken pipe",
+            "eof",
+            "rate limit",
+            "too many requests",
+            "server error",
+            "bad gateway",
+            "overloaded",
+            "try again",
+            "retry",
+        )
+    ):
+        return True
+    if any(
+        token in text
+        for token in (
+            "authentication",
+            "api key",
+            "api_key",
+            "unauthorized",
+            "forbidden",
+            "permission",
+            "invalid model",
+            "model_not_found",
+            "does not exist",
+            "invalid request",
+            "bad request",
+            "validation",
+        )
+    ):
+        return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -146,7 +207,7 @@ async def _call_once(
     response = await _acompletion_with_reasoning_fallback(kwargs)
     choices = getattr(response, "choices", None)
     if not choices:
-        raise VisionError("视觉模型没有返回内容。")
+        raise VisionError("视觉模型没有返回内容。", retryable=True)
     choice = choices[0]
     text = str(getattr(choice.message, "content", "") or "")
     truncated = getattr(choice, "finish_reason", "") == "length"
@@ -201,8 +262,12 @@ async def vision_json(
                 if getattr(exc, "status_code", None) == 413 or "request bodies must be at most" in error_text:
                     raise VisionPayloadTooLarge("多模态请求超过服务商的大小限制。") from exc
                 logger.warning("vision call failed: %s", exc, exc_info=True)
-                if attempt >= VISION_RETRIES:
-                    raise VisionError(f"视觉模型调用失败：{str(exc)[:200]}") from exc
+                retryable = _is_retryable_call_error(exc)
+                if not retryable or attempt >= VISION_RETRIES:
+                    raise VisionError(
+                        f"视觉模型调用失败：{str(exc)[:200]}",
+                        retryable=retryable,
+                    ) from exc
                 await asyncio.sleep(1.0 * (attempt + 1))
                 continue
 
@@ -231,5 +296,6 @@ async def vision_json(
             await asyncio.sleep(1.0 * (attempt + 1))
 
     raise VisionError(
-        f"视觉模型没有返回可解析的 JSON：{last_raw[:200]}"
+        f"视觉模型没有返回可解析的 JSON：{last_raw[:200]}",
+        retryable=False,
     )

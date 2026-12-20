@@ -38,6 +38,38 @@ actor APIClient {
         return url
     }
 
+    private func withNetworkRetry<T>(
+        _ operation: () async throws -> T
+    ) async throws -> T {
+        var lastError: URLError?
+        for attempt in 0..<3 {
+            do {
+                return try await operation()
+            } catch let error as URLError {
+                if error.code == .cancelled { throw error }
+                lastError = error
+                if attempt == 2 { break }
+                try? await Task.sleep(for: .milliseconds(300 * (attempt + 1)))
+            } catch {
+                throw error
+            }
+        }
+        throw APIError.message(
+            "无法连接后端服务，请检查网络后重试：\(lastError?.localizedDescription ?? "网络异常")"
+        )
+    }
+
+    private func sendRetry<T: Decodable>(
+        _ path: String,
+        method: String,
+        query: [String: String] = [:],
+        json: [String: Any]
+    ) async throws -> T {
+        try await withNetworkRetry {
+            try await send(path, method: method, query: query, json: json)
+        }
+    }
+
     private func check(_ response: URLResponse, data: Data) throws {
         guard let http = response as? HTTPURLResponse else { return }
         guard (200..<300).contains(http.statusCode) else {
@@ -55,7 +87,8 @@ actor APIClient {
         method: String = "GET",
         query: [String: String] = [:],
         body: Data? = nil,
-        timeout: TimeInterval = 120
+        timeout: TimeInterval = 120,
+        retryNetwork: Bool = false
     ) async throws -> T {
         var request = URLRequest(url: try url(path, query: query))
         request.httpMethod = method
@@ -64,17 +97,23 @@ actor APIClient {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        try check(response, data: data)
-        do {
-            return try decoder.decode(T.self, from: data)
-        } catch {
-            throw APIError.message("返回数据无法解析：\(error.localizedDescription)")
+        let operation: () async throws -> T = {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            try self.check(response, data: data)
+            do {
+                return try self.decoder.decode(T.self, from: data)
+            } catch {
+                throw APIError.message("返回数据无法解析：\(error.localizedDescription)")
+            }
         }
+        if retryNetwork {
+            return try await withNetworkRetry(operation)
+        }
+        return try await operation()
     }
 
     func get<T: Decodable>(_ path: String, query: [String: String] = [:]) async throws -> T {
-        try await perform(path, query: query)
+        try await perform(path, query: query, retryNetwork: true)
     }
 
     func send<T: Decodable>(
@@ -373,12 +412,13 @@ actor APIClient {
         struct Response: Decodable { let ok: Bool }
         let _: Response = try await perform(
             "/api/exams/\(id)",
-            method: "DELETE"
+            method: "DELETE",
+            retryNetwork: true
         )
     }
 
     func startAttempt(examId: String) async throws -> AttemptStart {
-        try await send(
+        try await sendRetry(
             "/api/exams/\(examId)/start",
             method: "POST",
             query: ["user_id": userId],
@@ -387,7 +427,7 @@ actor APIClient {
     }
 
     func setAttemptTimer(attemptId: String, paused: Bool) async throws -> AttemptTimer {
-        try await send(
+        try await sendRetry(
             "/api/attempts/\(attemptId)/timer",
             method: "PUT",
             query: ["user_id": userId],
@@ -417,7 +457,7 @@ actor APIClient {
             let ok: Bool
             let saved: Int
         }
-        let _: Response = try await send(
+        let _: Response = try await sendRetry(
             "/api/attempts/\(attemptId)/answers",
             method: "POST",
             json: ["answers": answers]
@@ -428,10 +468,19 @@ actor APIClient {
         struct Receipt: Decodable {
             let status: String
         }
-        let _: Receipt = try await send(
+        let _: Receipt = try await sendRetry(
             "/api/attempts/\(attemptId)/submit",
             method: "POST",
             json: ["answers": answers]
+        )
+    }
+
+    func retryAttemptGrading(attemptId: String) async throws {
+        struct Response: Decodable { let status: String }
+        let _: Response = try await sendRetry(
+            "/api/attempts/\(attemptId)/grade",
+            method: "POST",
+            json: [:]
         )
     }
 
@@ -464,10 +513,19 @@ actor APIClient {
         }
 
         for _ in 0..<60 {
-            let result: Result = try await get("/api/attempts/\(attemptId)/report")
-            if let report = result.report { return report }
-            guard result.status == "grading" else {
-                throw APIError.message(result.message ?? "暂时无法生成批改报告。")
+            do {
+                let result: Result = try await get("/api/attempts/\(attemptId)/report")
+                if let report = result.report { return report }
+                guard result.status == "grading" else {
+                    throw APIError.message(result.message ?? "暂时无法生成批改报告。")
+                }
+            } catch let error as APIError {
+                if case .message(let text) = error,
+                   text.contains("无法连接后端服务") {
+                    try? await Task.sleep(for: .seconds(2))
+                    continue
+                }
+                throw error
             }
             try await Task.sleep(for: .seconds(2))
         }
@@ -550,7 +608,7 @@ actor APIClient {
     }
 
     func deleteQuestion(id: String) async throws {
-        let _: [String: Bool] = try await send(
+        let _: [String: Bool] = try await sendRetry(
             "/api/questions/\(id)",
             method: "DELETE",
             json: [:]
@@ -577,7 +635,8 @@ actor APIClient {
         struct Response: Decodable { let ok: Bool }
         let _: Response = try await perform(
             "/api/materials/\(id)",
-            method: "DELETE"
+            method: "DELETE",
+            retryNetwork: true
         )
     }
 
@@ -731,7 +790,8 @@ actor APIClient {
         struct Response: Decodable { let status: String }
         let _: Response = try await perform(
             "/api/knowledge/skills/\(id)",
-            method: "DELETE"
+            method: "DELETE",
+            retryNetwork: true
         )
     }
 
@@ -912,6 +972,16 @@ actor APIClient {
         )
     }
 
+    func deletePaper(id: String) async throws {
+        struct Response: Decodable { let ok: Bool }
+        let _: Response = try await perform(
+            "/api/paper-gradings/\(id)",
+            method: "DELETE",
+            query: ["user_id": userId],
+            retryNetwork: true
+        )
+    }
+
     func paper(id: String) async throws -> PaperDetailModel {
         try await get(
             "/api/paper-gradings/\(id)",
@@ -923,19 +993,23 @@ actor APIClient {
         title: String,
         subject: String,
         module: String,
-        durationMinutes: Int
+        durationMinutes: Int,
+        clientToken: String = ""
     ) async throws -> PaperDetailModel {
-        try await send(
-            "/api/paper-gradings",
-            method: "POST",
-            json: [
-                "user_id": userId,
-                "title": title,
-                "subject": subject,
-                "module": module,
-                "duration_minutes": durationMinutes,
-            ]
-        )
+        try await withNetworkRetry {
+            try await send(
+                "/api/paper-gradings",
+                method: "POST",
+                json: [
+                    "user_id": userId,
+                    "client_token": clientToken,
+                    "title": title,
+                    "subject": subject,
+                    "module": module,
+                    "duration_minutes": durationMinutes,
+                ]
+            )
+        }
     }
 
     func uploadPaperPage(
@@ -975,24 +1049,32 @@ actor APIClient {
             forHTTPHeaderField: "Content-Type"
         )
         request.httpBody = body
-        let (responseData, response) = try await URLSession.shared.data(for: request)
-        try check(response, data: responseData)
-        return try decoder.decode(PaperPageModel.self, from: responseData)
+        return try await withNetworkRetry {
+            let (responseData, response) = try await URLSession.shared.data(for: request)
+            try check(response, data: responseData)
+            do {
+                return try decoder.decode(PaperPageModel.self, from: responseData)
+            } catch {
+                throw APIError.message("返回数据无法解析：\(error.localizedDescription)")
+            }
+        }
     }
 
     func processPaper(id: String) async throws {
         struct Response: Decodable { let ok: Bool? }
-        let _: Response = try await send(
-            "/api/paper-gradings/\(id)/process",
-            method: "POST",
-            query: ["user_id": userId],
-            json: [:]
-        )
+        try await withNetworkRetry {
+            let _: Response = try await send(
+                "/api/paper-gradings/\(id)/process",
+                method: "POST",
+                query: ["user_id": userId],
+                json: [:]
+            )
+        }
     }
 
     func retryPaperPage(paperId: String, pageId: String) async throws {
         struct Response: Decodable { let ok: Bool? }
-        let _: Response = try await send(
+        let _: Response = try await sendRetry(
             "/api/paper-gradings/\(paperId)/pages/\(pageId)/retry",
             method: "POST",
             query: ["user_id": userId],
@@ -1005,7 +1087,7 @@ actor APIClient {
         questionId: String,
         payload: [String: Any]
     ) async throws -> PaperQuestionModel {
-        try await send(
+        try await sendRetry(
             "/api/paper-gradings/\(paperId)/questions/\(questionId)",
             method: "PATCH",
             query: ["user_id": userId],
@@ -1015,7 +1097,7 @@ actor APIClient {
 
     func commitPaper(id: String) async throws {
         struct Response: Decodable { let ok: Bool? }
-        let _: Response = try await send(
+        let _: Response = try await sendRetry(
             "/api/paper-gradings/\(id)/commit",
             method: "POST",
             query: ["user_id": userId],

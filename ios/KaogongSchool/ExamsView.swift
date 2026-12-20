@@ -2198,6 +2198,8 @@ struct ReportView: View {
     @State private var report: AttemptReport?
     @State private var loading = true
     @State private var error: String?
+    @State private var canRetryGrade = false
+    @State private var retryingGrade = false
     @State private var reviews: [String: MistakeReview] = [:]
     @State private var reviewing: Set<String> = []
     @State private var reviewErrors: [String: String] = [:]
@@ -2230,11 +2232,27 @@ struct ReportView: View {
                     }
                 }
             } else {
-                ContentUnavailableView(
-                    "报告不可用",
-                    systemImage: "doc.text.magnifyingglass",
-                    description: Text(error ?? "没有找到这份报告。")
-                )
+                VStack(spacing: 12) {
+                    ContentUnavailableView(
+                        "报告不可用",
+                        systemImage: "doc.text.magnifyingglass",
+                        description: Text(error ?? "没有找到这份报告。")
+                    )
+                    if canRetryGrade {
+                        Button {
+                            Task { await retryGrade() }
+                        } label: {
+                            if retryingGrade {
+                                ProgressView()
+                            } else {
+                                Text("重试批改")
+                                    .font(.subheadline.bold())
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(retryingGrade)
+                    }
+                }
             }
         }
         .background(Theme.background.ignoresSafeArea())
@@ -2250,6 +2268,22 @@ struct ReportView: View {
         do {
             report = try await APIClient.shared.waitForAttemptReport(attemptId: attemptId)
             error = nil
+            canRetryGrade = false
+        } catch {
+            let message = error.localizedDescription
+            self.error = message
+            canRetryGrade = message.contains("批改失败")
+        }
+    }
+
+    private func retryGrade() async {
+        retryingGrade = true
+        defer { retryingGrade = false }
+        do {
+            try await APIClient.shared.retryAttemptGrading(attemptId: attemptId)
+            error = nil
+            canRetryGrade = false
+            await load()
         } catch {
             self.error = error.localizedDescription
         }

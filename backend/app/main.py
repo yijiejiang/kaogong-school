@@ -29,8 +29,13 @@ from app.api import (
 from app.config import DATA_DIR, UPLOAD_DIR, get_settings
 from app.db.session import SessionLocal, init_db
 from app.exams.bank import seed_question_bank
+from app.exams.service import grading_recovery_loop, recover_grading_jobs
 from app.knowledge.seed import seed_knowledge_tree
-from app.services.ingestion import recover_stale_jobs
+from app.services.job_recovery import (
+    background_job_recovery_loop,
+    recover_background_jobs,
+)
+from app.services.paper_grading import paper_recovery_loop, recover_paper_jobs
 from app.services.question_context import audit_existing_contexts
 from app.services.question_identity import backfill_question_pages
 from app.services.scheduler import notification_loop
@@ -55,15 +60,30 @@ async def lifespan(app: FastAPI):
             logger.info("Recovered PDF page references for %d bank questions", restored)
         if pending := await audit_existing_contexts(db):
             logger.info("Flagged %d bank questions with missing context", pending)
-    await recover_stale_jobs()
+    await recover_background_jobs()
+    await recover_paper_jobs()
+    await recover_grading_jobs()
     scheduler = (
         asyncio.create_task(notification_loop()) if cfg.enable_scheduler else None
     )
     study_worker = asyncio.create_task(study_job_loop())
+    paper_worker = asyncio.create_task(paper_recovery_loop())
+    grading_worker = asyncio.create_task(grading_recovery_loop())
+    background_worker = asyncio.create_task(background_job_recovery_loop())
     try:
         yield
     finally:
-        tasks = [task for task in (scheduler, study_worker) if task is not None]
+        tasks = [
+            task
+            for task in (
+                scheduler,
+                study_worker,
+                paper_worker,
+                grading_worker,
+                background_worker,
+            )
+            if task is not None
+        ]
         for task in tasks:
             task.cancel()
         for task in tasks:

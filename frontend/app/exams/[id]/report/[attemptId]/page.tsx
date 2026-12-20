@@ -17,7 +17,12 @@ import { useEffect, useState } from "react";
 
 import { ExamQuestionImages } from "@/components/ExamQuestionImages";
 import { QuestionContext } from "@/components/QuestionContext";
-import { API_BASE, fetchAttemptReport, fetchQuestionReview } from "@/lib/api";
+import {
+  API_BASE,
+  fetchAttemptReport,
+  fetchQuestionReview,
+  retryAttemptGrading,
+} from "@/lib/api";
 import type {
   AttemptReport,
   ExamOption,
@@ -64,10 +69,15 @@ export default function ReportPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [grading, setGrading] = useState(false);
+  const [gradeFailed, setGradeFailed] = useState(false);
+  const [retryingGrade, setRetryingGrade] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     let active = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let pollWhileGrading = false;
+    let retries = 0;
 
     // 交卷后后台还在批改，这时接口返回 status=grading。
     // 自动轮询，批完直接显示报告，不用手动刷新。
@@ -75,25 +85,39 @@ export default function ReportPage() {
       try {
         const data = await fetchAttemptReport(params.attemptId);
         if (!active) return;
+        retries = 0;
         const status = (data as { status?: string }).status;
         if (status === "grading") {
+          pollWhileGrading = true;
           setGrading(true);
           timer = setTimeout(load, 2000);
           return;
         }
         if (status === "failed") {
+          pollWhileGrading = false;
           setGrading(false);
+          setGradeFailed(true);
           setError((data as { message?: string }).message || "批改失败了");
           setLoading(false);
           return;
         }
+        pollWhileGrading = false;
         setGrading(false);
+        setGradeFailed(false);
+        setError(null);
         setReport(data);
       } catch (caught) {
         if (active) {
-          setError(
-            caught instanceof Error ? caught.message : "加载批改报告失败",
-          );
+          const message =
+            caught instanceof Error ? caught.message : "加载批改报告失败";
+          setError(message);
+          if (
+            message.includes("无法连接后端服务") &&
+            (pollWhileGrading || retries < 3)
+          ) {
+            retries += 1;
+            timer = setTimeout(load, 2000);
+          }
         }
       } finally {
         if (active) setLoading(false);
@@ -105,7 +129,7 @@ export default function ReportPage() {
       active = false;
       if (timer) clearTimeout(timer);
     };
-  }, [params.attemptId]);
+  }, [params.attemptId, reloadKey]);
 
   useEffect(() => {
     if (!report || !window.location.hash) return;
@@ -148,6 +172,33 @@ export default function ReportPage() {
           <p className="mt-2 text-sm leading-6 text-muted">
             {error ?? "报告不存在或试卷还没有批改。"}
           </p>
+          {gradeFailed && (
+            <button
+              type="button"
+              disabled={retryingGrade}
+              onClick={async () => {
+                setRetryingGrade(true);
+                setError(null);
+                try {
+                  await retryAttemptGrading(params.attemptId);
+                  setGradeFailed(false);
+                  setLoading(true);
+                  setGrading(true);
+                  setReloadKey((value) => value + 1);
+                } catch (caught) {
+                  setError(
+                    caught instanceof Error ? caught.message : "重试批改失败",
+                  );
+                } finally {
+                  setRetryingGrade(false);
+                }
+              }}
+              className="mt-4 inline-flex items-center gap-2 rounded-xl bg-ink px-4 py-2.5 text-xs font-medium text-white disabled:opacity-50"
+            >
+              {retryingGrade && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              重试批改
+            </button>
+          )}
           <Link
             href="/exams"
             className="mt-4 inline-flex rounded-xl bg-ink px-4 py-2.5 text-xs font-medium text-white"

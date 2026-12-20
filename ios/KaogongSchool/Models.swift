@@ -1803,12 +1803,16 @@ struct PaperPageModel: Decodable, Identifiable {
     let width: Int
     let height: Int
     let status: String
-    let error: String
+    let error: String?
+    let attempts: Int?
+    let errorKind: String?
     let imageURL: String
 
     enum CodingKeys: String, CodingKey {
         case id, width, height, status, error
         case orderIndex = "order_index"
+        case attempts
+        case errorKind = "error_kind"
         case imageURL = "image_url"
     }
 }

@@ -398,6 +398,7 @@ async def grade_attempt(
     *,
     prescored: dict[str, dict] | None = None,
     enrich: bool = True,
+    commit: bool = True,
 ) -> dict:
     llm = await load_llm_settings(db)
     contexts = await load_question_contexts(db, [question for _, question in rows])
@@ -677,7 +678,8 @@ async def grade_attempt(
         for kp_id, before in mastery_before.items()
     ]
 
-    await db.commit()
+    if commit:
+        await db.commit()
     return {
         "attempt_id": attempt.id,
         "exam_id": exam.id,

@@ -6,7 +6,7 @@ import logging
 import random
 import re
 import uuid
-from datetime import UTC
+from datetime import UTC, timedelta
 from typing import Any
 
 from sqlalchemy import delete, select, update
@@ -43,13 +43,59 @@ from app.services.question_identity import (
     text_fingerprint,
 )
 from app.services.question_validation import check_question
+from app.services.retry import error_text, is_retryable_error
 from app.services.skill_matching import load_skill_index, match_question_skills
 from app.services.usage import record_service_usage, record_usage
 
 logger = logging.getLogger(__name__)
 
-# 后台批改任务，防止被 GC 回收
-_grading_tasks: set[asyncio.Task] = set()
+# 交卷批改保留最近一次结果即可安全重试，因此存储终态前可以整体回滚。
+GRADING_RETRY_DELAYS: tuple[float, ...] = (2.0, 6.0)
+GRADING_ATTEMPTS_PER_RUN = len(GRADING_RETRY_DELAYS) + 1
+GRADING_AUTO_RETRY_DELAYS: tuple[float, ...] = (15.0, 45.0, 120.0)
+MAX_GRADING_ATTEMPTS = (
+    len(GRADING_AUTO_RETRY_DELAYS) + 1
+) * GRADING_ATTEMPTS_PER_RUN
+GRADING_RECOVERY_INTERVAL = 15.0
+
+# 后台批改任务，防止被 GC 回收；按 attempt_id 去重。
+_grading_tasks: dict[str, asyncio.Task] = {}
+
+
+def _grading_active(attempt_id: str) -> bool:
+    task = _grading_tasks.get(attempt_id)
+    return task is not None and not task.done()
+
+
+def _schedule_grading_task(attempt_id: str, coro) -> bool:
+    existing = _grading_tasks.get(attempt_id)
+    if existing is not None and not existing.done():
+        coro.close()
+        return False
+    task = asyncio.create_task(coro)
+
+    def _cleanup(done: asyncio.Task) -> None:
+        if _grading_tasks.get(attempt_id) is done:
+            _grading_tasks.pop(attempt_id, None)
+        if not done.cancelled():
+            exc = done.exception()
+            if exc is not None:
+                logger.error(
+                    "grading task crashed: %s", attempt_id, exc_info=exc
+                )
+
+    _grading_tasks[attempt_id] = task
+    task.add_done_callback(_cleanup)
+    return True
+
+
+def _grading_auto_retry_delay(attempts: int) -> float | None:
+    if not GRADING_AUTO_RETRY_DELAYS:
+        return None
+    index = max(0, (attempts - 1) // GRADING_ATTEMPTS_PER_RUN)
+    if index >= len(GRADING_AUTO_RETRY_DELAYS):
+        return None
+    return GRADING_AUTO_RETRY_DELAYS[index]
 
 
 class ExamError(RuntimeError):
@@ -927,7 +973,14 @@ async def submit_attempt(
     attempt = await db.get(Attempt, attempt_id)
     if attempt is None:
         raise ExamError("作答记录不存在。")
-    if attempt.status in ("graded", "grading"):
+    if attempt.status == "graded":
+        return json.loads(attempt.report_json or "{}")
+    if attempt.status == "grading":
+        # 幂等：已经交卷后重复提交/断网重发不覆盖答案；任务丢失时重新拉起。
+        if not _grading_active(attempt_id):
+            _schedule_grading_task(
+                attempt_id, grade_submitted_attempt(attempt_id)
+            )
         return json.loads(attempt.report_json or "{}")
 
     await save_answers(db, attempt_id, answers)
@@ -936,56 +989,185 @@ async def submit_attempt(
         raise ExamError("作答记录不存在。")
     attempt.status = "grading"
     attempt.submitted_at = utcnow()
+    attempt.grading_attempts = 0
+    attempt.grading_error_kind = ""
+    attempt.grading_error = ""
     await db.commit()
 
-    task = asyncio.create_task(grade_submitted_attempt(attempt_id))
-    _grading_tasks.add(task)
-    task.add_done_callback(_grading_tasks.discard)
+    _schedule_grading_task(attempt_id, grade_submitted_attempt(attempt_id))
     return {}
 
 
+async def retry_attempt_grading(db: AsyncSession, attempt_id: str) -> Attempt:
+    attempt = await db.get(Attempt, attempt_id)
+    if attempt is None:
+        raise ExamError("作答记录不存在。")
+    if attempt.status == "graded":
+        return attempt
+    if attempt.status == "grading":
+        if not _grading_active(attempt_id):
+            _schedule_grading_task(
+                attempt_id, grade_submitted_attempt(attempt_id)
+            )
+        return attempt
+    if attempt.status != "grading_failed":
+        raise ExamError("这份作答还没有交卷，不能批改。")
+    attempt.status = "grading"
+    attempt.grading_attempts = 0
+    attempt.grading_error_kind = ""
+    attempt.grading_error = ""
+    await db.commit()
+    _schedule_grading_task(attempt_id, grade_submitted_attempt(attempt_id))
+    return attempt
+
+
 async def grade_submitted_attempt(attempt_id: str) -> None:
-    """后台批改：判分、生成讲解、写报告，完成后发通知。"""
+    """后台批改：判分、写报告、发通知；临时错误自动退避重试。"""
     from app.db.session import SessionLocal
 
     async with SessionLocal() as db:
         attempt = await db.get(Attempt, attempt_id)
         if attempt is None or attempt.status != "grading":
             return
-        try:
-            exam = await db.get(Exam, attempt.exam_id)
-            if exam is None:
-                raise ExamError("试卷不存在。")
+        total_attempts = len(GRADING_RETRY_DELAYS) + 1
+        for slot in range(total_attempts):
+            attempt = await db.get(Attempt, attempt_id)
+            if attempt is None or attempt.status != "grading":
+                return
+            attempt.grading_attempts = (attempt.grading_attempts or 0) + 1
+            attempt.grading_error_kind = ""
+            await db.commit()
+            try:
+                exam = await db.get(Exam, attempt.exam_id)
+                if exam is None:
+                    raise ExamError("试卷不存在。")
 
-            rows = (
-                await db.execute(
-                    select(ExamQuestion, Question)
-                    .join(
-                        Question, ExamQuestion.question_id == Question.id
+                rows = (
+                    await db.execute(
+                        select(ExamQuestion, Question)
+                        .join(
+                            Question, ExamQuestion.question_id == Question.id
+                        )
+                        .where(ExamQuestion.exam_id == attempt.exam_id)
+                        .order_by(ExamQuestion.order_index)
                     )
-                    .where(ExamQuestion.exam_id == attempt.exam_id)
-                    .order_by(ExamQuestion.order_index)
-                )
-            ).all()
-            answer_rows = (
-                await db.execute(
-                    select(Answer).where(Answer.attempt_id == attempt.id)
-                )
-            ).scalars().all()
+                ).all()
+                answer_rows = (
+                    await db.execute(
+                        select(Answer).where(Answer.attempt_id == attempt.id)
+                    )
+                ).scalars().all()
 
-            report = await grade_attempt(
-                db, attempt, exam, rows, list(answer_rows), enrich=False
-            )
-            attempt.status = "graded"
-            attempt.score = float(report["score"])
-            attempt.total_score = float(report["total_score"])
-            attempt.report_json = json.dumps(report, ensure_ascii=False)
-            await db.commit()
-            await _notify_graded(db, attempt, exam)
+                report = await grade_attempt(
+                    db,
+                    attempt,
+                    exam,
+                    rows,
+                    list(answer_rows),
+                    enrich=False,
+                    commit=False,
+                )
+                attempt.status = "graded"
+                attempt.score = float(report["score"])
+                attempt.total_score = float(report["total_score"])
+                attempt.report_json = json.dumps(report, ensure_ascii=False)
+                attempt.grading_error_kind = ""
+                attempt.grading_error = ""
+                await db.commit()
+                try:
+                    await _notify_graded(db, attempt, exam)
+                except Exception:
+                    logger.exception(
+                        "grading notification failed for attempt %s", attempt_id
+                    )
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.exception("grading failed for attempt %s", attempt_id)
+                try:
+                    await db.rollback()
+                except Exception:
+                    logger.warning("grading rollback failed", exc_info=True)
+                attempt = await db.get(Attempt, attempt_id)
+                if attempt is None or attempt.status == "graded":
+                    return
+                retryable = is_retryable_error(exc)
+                message = error_text(exc)
+                attempts = attempt.grading_attempts or 0
+                if retryable and slot + 1 < total_attempts:
+                    wait = GRADING_RETRY_DELAYS[slot]
+                    attempt.status = "grading"
+                    attempt.grading_error_kind = "transient"
+                    attempt.grading_error = message
+                    await db.commit()
+                    if wait > 0:
+                        await asyncio.sleep(wait)
+                    continue
+                if retryable and attempts < MAX_GRADING_ATTEMPTS:
+                    attempt.status = "grading"
+                    attempt.grading_error_kind = "transient"
+                    attempt.grading_error = message
+                    await db.commit()
+                    return
+                attempt.status = "grading_failed"
+                attempt.grading_error_kind = (
+                    "exhausted" if retryable else "permanent"
+                )
+                attempt.grading_error = message
+                await db.commit()
+                return
+
+
+async def recover_grading_jobs() -> int:
+    """恢复重启、崩溃或任务丢失后停在批改中的作答。"""
+    from app.db.session import SessionLocal
+
+    resumed: list[str] = []
+    now = utcnow()
+    async with SessionLocal() as db:
+        attempts = list(
+            (
+                await db.execute(
+                    select(Attempt).where(Attempt.status == "grading")
+                )
+            ).scalars()
+        )
+        for attempt in attempts:
+            if _grading_active(attempt.id):
+                continue
+            attempts_count = attempt.grading_attempts or 0
+            if attempt.grading_error_kind == "transient":
+                delay = _grading_auto_retry_delay(attempts_count)
+                if delay is None:
+                    attempt.status = "grading_failed"
+                    attempt.grading_error_kind = "exhausted"
+                    continue
+                updated = attempt.updated_at
+                if updated.tzinfo is None:
+                    updated = updated.replace(tzinfo=UTC)
+                if (now - updated).total_seconds() < delay:
+                    continue
+            elif attempts_count >= MAX_GRADING_ATTEMPTS:
+                attempt.status = "grading_failed"
+                attempt.grading_error_kind = "exhausted"
+                continue
+            resumed.append(attempt.id)
+        await db.commit()
+    for attempt_id in resumed:
+        _schedule_grading_task(attempt_id, grade_submitted_attempt(attempt_id))
+    return len(resumed)
+
+
+async def grading_recovery_loop() -> None:
+    while True:
+        await asyncio.sleep(GRADING_RECOVERY_INTERVAL)
+        try:
+            await recover_grading_jobs()
+        except asyncio.CancelledError:
+            raise
         except Exception:
-            logger.exception("grading failed for attempt %s", attempt_id)
-            attempt.status = "grading_failed"
-            await db.commit()
+            logger.exception("grading recovery scan failed")
 
 
 async def _notify_graded(db: AsyncSession, attempt: Attempt, exam: Exam) -> None:
@@ -1056,10 +1238,15 @@ async def get_report(db: AsyncSession, attempt_id: str) -> dict:
     if attempt.status == "grading":
         return {"status": "grading", "attempt_id": attempt_id}
     if attempt.status == "grading_failed":
+        error = (attempt.grading_error or "").strip()[:200]
         return {
             "status": "failed",
             "attempt_id": attempt_id,
-            "message": "批改失败了。可以重新交卷再试一次。",
+            "message": (
+                f"批改失败了：{error}。可以重试批改。"
+                if error
+                else "批改失败了。可以重试批改。"
+            ),
         }
     if attempt.status != "graded":
         raise ExamError("试卷还没有交卷。")

@@ -20,6 +20,13 @@ from app.db.session import SessionLocal
 from app.rag.page_images import render_pages
 from app.schemas.settings import LlmSettings
 from app.services.answer_key import load_set_answers
+from app.services.job_recovery import (
+    begin_job_attempt,
+    job_should_retry,
+    mark_job_failed,
+    mark_job_retrying,
+    schedule_job,
+)
 from app.services.paper_images import crop_question_pages
 from app.services.paper_set_verification import (
     VERIFICATION_VERSION,
@@ -679,9 +686,7 @@ async def start_paper_set_extraction(db: AsyncSession, set_id: str) -> Job:
     db.add(job)
     await db.commit()
     await db.refresh(job)
-    task = asyncio.create_task(run_paper_set_extraction_job(job.id))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    schedule_job(job.id, run_paper_set_extraction_job(job.id))
     return job
 
 
@@ -701,7 +706,7 @@ async def run_paper_set_extraction_job(job_id: str) -> None:
             job.error = "套卷不存在。"
             await db.commit()
             return
-        job.status = "processing"
+        begin_job_attempt(job)
         job.progress = 0.05
         job.message = "解析套卷"
         previous_status = paper_set.status
@@ -730,11 +735,23 @@ async def run_paper_set_extraction_job(job_id: str) -> None:
             await db.rollback()
             paper_set = await db.get(PaperSet, set_id)
             job = await db.get(Job, job_id)
-            if paper_set is not None:
-                paper_set.status = previous_status if previous_status in {"ready", "partial"} else "failed"
-                paper_set.error = str(exc)[:1000]
+            retry = job is not None and job_should_retry(job, exc)
             if job is not None:
-                job.status = "failed"
-                job.message = "套卷解析失败"
-                job.error = str(exc)[:1000]
+                if retry:
+                    mark_job_retrying(
+                        job, exc, "套卷解析中断，稍后自动重试"
+                    )
+                else:
+                    mark_job_failed(job, exc, "套卷解析失败")
+            if paper_set is not None:
+                if retry:
+                    paper_set.status = "extracting"
+                    paper_set.error = "解析中断，系统会自动重试。"
+                else:
+                    paper_set.status = (
+                        previous_status
+                        if previous_status in {"ready", "partial"}
+                        else "failed"
+                    )
+                    paper_set.error = str(exc)[:1000]
             await db.commit()

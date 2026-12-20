@@ -32,6 +32,8 @@ struct PaperGradingView: View {
     @State private var loading = true
     @State private var error: String?
     @State private var showNew = false
+    @State private var pendingDeletePaper: PaperSummaryModel?
+    @State private var deletingPaperId: String?
 
     var body: some View {
         List {
@@ -64,6 +66,18 @@ struct PaperGradingView: View {
                         } label: {
                             paperRow(paper)
                         }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                pendingDeletePaper = paper
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                            .disabled(
+                                deletingPaperId != nil
+                                    || paper.status == "processing"
+                                    || paper.status == "committing"
+                            )
+                        }
                     }
                 }
             }
@@ -73,9 +87,25 @@ struct PaperGradingView: View {
         .navigationTitle("纸质批改")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showNew) {
-            NewPaperSheet {
+            NewPaperSheet(existingTitles: papers.map(\.title)) {
                 await load()
             }
+        }
+        .confirmationDialog(
+            "删除这份纸卷？",
+            isPresented: Binding(
+                get: { pendingDeletePaper != nil },
+                set: { if !$0 { pendingDeletePaper = nil } }
+            ),
+            titleVisibility: .visible,
+            presenting: pendingDeletePaper
+        ) { paper in
+            Button("删除", role: .destructive) {
+                Task { await deletePaper(paper) }
+            }
+            Button("取消", role: .cancel) { pendingDeletePaper = nil }
+        } message: { paper in
+            Text("《\(paper.title)》的照片和识别结果会一起删除，已入库的题库题目和考试报告会保留，无法恢复。")
         }
         .task {
             await load()
@@ -85,6 +115,18 @@ struct PaperGradingView: View {
             }
         }
         .refreshable { await load() }
+    }
+
+    private func deletePaper(_ paper: PaperSummaryModel) async {
+        deletingPaperId = paper.id
+        defer { deletingPaperId = nil }
+        do {
+            try await APIClient.shared.deletePaper(id: paper.id)
+            papers.removeAll { $0.id == paper.id }
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     private func paperRow(_ paper: PaperSummaryModel) -> some View {
@@ -135,13 +177,33 @@ private struct NewPaperSheet: View {
     @State private var creating = false
     @State private var progress = ""
     @State private var error: String?
+    @State private var draftPaperId: String?
+    @State private var clientToken = UUID().uuidString
+    let existingTitles: [String]
     let onCreated: () async -> Void
+
+    private var effectiveTitle: String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "纸卷批改" : trimmed
+    }
+
+    private var duplicateTitle: Bool {
+        let name = effectiveTitle.lowercased()
+        return existingTitles.contains {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == name
+        }
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("试卷信息") {
                     TextField("试卷名称", text: $title)
+                    if duplicateTitle {
+                        Text("已有同名试卷《\(effectiveTitle)》，请更换名称。")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                     Picker("科目", selection: $subject) {
                         Text("行测").tag("行测")
                         Text("申论").tag("申论")
@@ -210,12 +272,20 @@ private struct NewPaperSheet: View {
                             if creating {
                                 ProgressView()
                             } else {
-                                Text("开始识别")
+                                Text(draftPaperId == nil ? "开始识别" : "继续识别")
                             }
                             Spacer()
                         }
                     }
-                    .disabled(creating || images.isEmpty)
+                    .disabled(creating || images.isEmpty || duplicateTitle)
+                }
+
+                if draftPaperId != nil {
+                    Section {
+                        Text("纸卷已经创建；如果上传或识别中断，点击「继续识别」会接着完成，不会重复创建。")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.muted)
+                    }
                 }
 
                 if creating {
@@ -259,21 +329,33 @@ private struct NewPaperSheet: View {
     }
 
     private func submit() async {
+        if duplicateTitle {
+            error = "已有同名试卷《\(effectiveTitle)》，请更换名称。"
+            return
+        }
         creating = true
         error = nil
         defer { creating = false }
         do {
-            let paper = try await APIClient.shared.createPaper(
-                title: title.isEmpty ? "纸卷批改" : title,
-                subject: subject,
-                module: module,
-                durationMinutes: duration
-            )
+            let paperId: String
+            if let draftPaperId {
+                paperId = draftPaperId
+            } else {
+                let paper = try await APIClient.shared.createPaper(
+                    title: effectiveTitle,
+                    subject: subject,
+                    module: module,
+                    durationMinutes: duration,
+                    clientToken: clientToken
+                )
+                draftPaperId = paper.id
+                paperId = paper.id
+            }
             for (index, image) in images.enumerated() {
                 guard let data = jpegData(image) else { continue }
                 progress = "上传第 \(index + 1)/\(images.count) 页…"
                 _ = try await APIClient.shared.uploadPaperPage(
-                    paperId: paper.id,
+                    paperId: paperId,
                     data: data,
                     filename: "page-\(index + 1).jpg",
                     mimeType: "image/jpeg",
@@ -281,7 +363,9 @@ private struct NewPaperSheet: View {
                 )
             }
             progress = "开始识别…"
-            try await APIClient.shared.processPaper(id: paper.id)
+            try await APIClient.shared.processPaper(id: paperId)
+            draftPaperId = nil
+            clientToken = UUID().uuidString
             await onCreated()
             dismiss()
         } catch {
@@ -595,12 +679,16 @@ struct PaperQuestionDraft: Identifiable {
 }
 
 struct PaperDetailView: View {
+    @Environment(\.dismiss) private var dismiss
     let paperId: String
     @State private var paper: PaperDetailModel?
     @State private var drafts: [PaperQuestionDraft] = []
     @State private var nodes: [KnowledgeNode] = []
     @State private var loading = true
     @State private var working = false
+    @State private var deleting = false
+    @State private var retrying = false
+    @State private var confirmingDelete = false
     @State private var error: String?
     @State private var notice: String?
 
@@ -613,6 +701,9 @@ struct PaperDetailView: View {
                     header(paper)
                     if let error {
                         Text(error).font(.caption).foregroundStyle(.red)
+                    }
+                    if !paper.error.isEmpty {
+                        Text(paper.error).font(.caption).foregroundStyle(.red)
                     }
                     if let notice {
                         Text(notice).font(.caption).foregroundStyle(Theme.accent)
@@ -635,17 +726,98 @@ struct PaperDetailView: View {
         .background(Theme.background.ignoresSafeArea())
         .navigationTitle("纸卷批改")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(role: .destructive) {
+                    confirmingDelete = true
+                } label: {
+                    if deleting {
+                        ProgressView()
+                    } else {
+                        Image(systemName: "trash")
+                    }
+                }
+                .disabled(
+                    deleting
+                        || paper?.status == "processing"
+                        || paper?.status == "committing"
+                )
+            }
+        }
+        .confirmationDialog(
+            "删除这份纸卷？",
+            isPresented: $confirmingDelete,
+            titleVisibility: .visible
+        ) {
+            Button("删除", role: .destructive) {
+                Task { await deletePaper() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("纸卷照片和识别结果会一起删除，已入库的题库题目和考试报告会保留，无法恢复。")
+        }
         .task {
             await load()
             await loadNodes()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
-                if paper?.status == "processing" || paper?.status == "committing" {
+                if shouldPoll(paper) {
                     await load()
                 }
             }
         }
         .refreshable { await load() }
+    }
+
+    private func shouldPoll(_ paper: PaperDetailModel?) -> Bool {
+        guard let paper else { return false }
+        if paper.status == "processing" || paper.status == "committing" {
+            return true
+        }
+        return paper.pages.contains {
+            $0.status == "failed" && $0.errorKind == "transient"
+        }
+    }
+
+    private func pageStateLabel(_ page: PaperPageModel) -> String {
+        guard page.status == "failed" else { return "" }
+        return page.errorKind == "transient" ? " · 自动重试中" : " · 失败"
+    }
+
+    private func retryPage(_ page: PaperPageModel) async {
+        retrying = true
+        defer { retrying = false }
+        do {
+            try await APIClient.shared.retryPaperPage(
+                paperId: paperId,
+                pageId: page.id
+            )
+            await load()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func reprocess() async {
+        retrying = true
+        defer { retrying = false }
+        do {
+            try await APIClient.shared.processPaper(id: paperId)
+            await load()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func deletePaper() async {
+        deleting = true
+        defer { deleting = false }
+        do {
+            try await APIClient.shared.deletePaper(id: paperId)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 
     private func header(_ paper: PaperDetailModel) -> some View {
@@ -672,25 +844,67 @@ struct PaperDetailView: View {
     }
 
     private func pages(_ paper: PaperDetailModel) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(paper.pages) { page in
-                    VStack(spacing: 4) {
-                        if let url = APIClient.shared.frameURL(page.imageURL) {
-                            AsyncImage(url: url) { image in
-                                image.resizable().scaledToFill()
-                            } placeholder: {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .fill(Theme.line.opacity(0.3))
+        VStack(alignment: .leading, spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(paper.pages) { page in
+                        VStack(spacing: 4) {
+                            if let url = APIClient.shared.frameURL(page.imageURL) {
+                                AsyncImage(url: url) { image in
+                                    image.resizable().scaledToFill()
+                                } placeholder: {
+                                    RoundedRectangle(cornerRadius: 8)
+                                        .fill(Theme.line.opacity(0.3))
+                                }
+                                .frame(width: 84, height: 112)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
                             }
-                            .frame(width: 84, height: 112)
-                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            Text("第 \(page.orderIndex) 页\(pageStateLabel(page))")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.muted)
                         }
-                        Text("第 \(page.orderIndex) 页\(page.status == "failed" ? " · 失败" : "")")
-                            .font(.caption2)
-                            .foregroundStyle(Theme.muted)
                     }
                 }
+            }
+            let failedPages = paper.pages.filter { $0.status == "failed" }
+            if !failedPages.isEmpty {
+                HStack(spacing: 8) {
+                    ForEach(failedPages) { page in
+                        Button {
+                            Task { await retryPage(page) }
+                        } label: {
+                            Label(
+                                page.errorKind == "transient"
+                                    ? "立即重试第 \(page.orderIndex) 页"
+                                    : "重试第 \(page.orderIndex) 页",
+                                systemImage: "arrow.clockwise"
+                            )
+                            .font(.caption2)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(retrying)
+                    }
+                }
+            }
+            if paper.status == "failed" && !paper.pages.isEmpty {
+                Button {
+                    Task { await reprocess() }
+                } label: {
+                    Label("重新识别全部", systemImage: "arrow.clockwise")
+                        .font(.caption)
+                }
+                .buttonStyle(.bordered)
+                .disabled(retrying)
+            }
+            if paper.status == "draft" && !paper.pages.isEmpty {
+                Button {
+                    Task { await reprocess() }
+                } label: {
+                    Label("开始识别", systemImage: "sparkles")
+                        .font(.caption)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(retrying)
             }
         }
     }

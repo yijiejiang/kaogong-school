@@ -3233,12 +3233,38 @@ def test_paper_grading_flow(tmp_path, monkeypatch) -> None:
             "/api/paper-gradings",
             json={
                 "user_id": user,
+                "client_token": "paper-flow-token",
                 "title": "纸卷测试",
                 "subject": "行测",
                 "module": "数量关系",
                 "duration_minutes": 20,
             },
         ).json()
+        repeated = client.post(
+            "/api/paper-gradings",
+            json={
+                "user_id": user,
+                "client_token": "paper-flow-token",
+                "title": "纸卷测试",
+                "subject": "行测",
+                "module": "数量关系",
+                "duration_minutes": 20,
+            },
+        )
+        assert repeated.status_code == 200
+        assert repeated.json()["id"] == paper["id"]
+        duplicate = client.post(
+            "/api/paper-gradings",
+            json={
+                "user_id": user,
+                "title": " 纸卷测试 ",
+                "subject": "行测",
+                "module": "数量关系",
+                "duration_minutes": 20,
+            },
+        )
+        assert duplicate.status_code == 400
+        assert "同名" in duplicate.json()["detail"]
         with image_path.open("rb") as handle:
             upload = client.post(
                 f"/api/paper-gradings/{paper['id']}/pages",
@@ -3247,6 +3273,33 @@ def test_paper_grading_flow(tmp_path, monkeypatch) -> None:
                 params={"user_id": user},
             )
         assert upload.status_code == 200, upload.text
+        page_payload = upload.json()
+        for key in (
+            "id",
+            "order_index",
+            "width",
+            "height",
+            "status",
+            "error",
+            "image_url",
+        ):
+            assert key in page_payload
+        with image_path.open("rb") as handle:
+            reupload = client.post(
+                f"/api/paper-gradings/{paper['id']}/pages",
+                files={"file": ("paper.jpg", handle, "image/jpeg")},
+                data={"order_index": "1"},
+                params={"user_id": user},
+            )
+        assert reupload.status_code == 200, reupload.text
+        assert reupload.json()["id"] == page_payload["id"]
+        assert (
+            client.get(
+                f"/api/paper-gradings/{paper['id']}",
+                params={"user_id": user},
+            ).json()["page_count"]
+            == 1
+        )
         assert client.post(
             f"/api/paper-gradings/{paper['id']}/process",
             params={"user_id": user},
@@ -3273,6 +3326,7 @@ def test_paper_grading_flow(tmp_path, monkeypatch) -> None:
                 json={"knowledge_point_id": "xingce-shuliang-yunsuan"},
             )
             assert response.status_code == 200, response.text
+            assert response.json()["page_order"] == question["page_order"]
 
         commit = client.post(
             f"/api/paper-gradings/{paper['id']}/commit",
@@ -3302,6 +3356,24 @@ def test_paper_grading_flow(tmp_path, monkeypatch) -> None:
         assert any(
             item["source"] == "paper" and item["image_url"] for item in bank
         )
+
+        removed = client.delete(
+            f"/api/paper-gradings/{paper['id']}",
+            params={"user_id": user},
+        )
+        assert removed.status_code == 200, removed.text
+        assert (
+            client.get(
+                f"/api/paper-gradings/{paper['id']}",
+                params={"user_id": user},
+            ).status_code
+            == 404
+        )
+        listed = client.get(
+            "/api/paper-gradings", params={"user_id": user}
+        ).json()
+        assert all(item["id"] != paper["id"] for item in listed)
+        assert client.get(f"/api/exams/{result['exam_id']}").status_code == 200
 
         overview = client.get(
             "/api/analytics/overview", params={"user_id": user}

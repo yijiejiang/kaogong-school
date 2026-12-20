@@ -7,10 +7,11 @@ import json
 import logging
 import shutil
 import uuid
-from datetime import timedelta
+from datetime import UTC, timedelta
 from pathlib import Path
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import UPLOAD_DIR
@@ -44,6 +45,9 @@ from app.services.question_validation import answer_choices, answer_payload, che
 from app.services.settings_service import load_llm_settings
 from app.services.usage import record_usage
 from app.services.vision import (
+    VisionError,
+    VisionNotConfigured,
+    VisionPayloadTooLarge,
     resolve_vision_endpoint,
     vision_configured,
     vision_json,
@@ -53,6 +57,13 @@ logger = logging.getLogger(__name__)
 
 MAX_PAGES = 30
 DEFAULT_SCORE = {"single": 3.0, "multiple": 3.0, "short": 8.0}
+# 单轮任务内页级自动重试：最多 3 次尝试，间隔 2s、6s。
+PAGE_RETRY_DELAYS: tuple[float, ...] = (2.0, 6.0)
+PAGE_ATTEMPTS_PER_RUN = len(PAGE_RETRY_DELAYS) + 1
+# 仍未恢复的临时错误，由后台巡检按退避间隔自动再试（共 4 轮，约 8 分钟窗口）。
+AUTO_RETRY_DELAYS: tuple[float, ...] = (15.0, 45.0, 120.0, 300.0)
+MAX_PAGE_ATTEMPTS = (len(AUTO_RETRY_DELAYS) + 1) * PAGE_ATTEMPTS_PER_RUN
+PAPER_RECOVERY_INTERVAL = 15.0
 
 SYSTEM_PROMPT = (
     "你是严谨的公务员考试阅卷老师。你只输出 JSON，"
@@ -97,7 +108,66 @@ class PaperError(RuntimeError):
     """纸卷批改的业务错误，消息可以直接给用户看。"""
 
 
-_tasks: set[asyncio.Task] = set()
+_paper_tasks: dict[str, asyncio.Task] = {}
+
+
+def _schedule_paper_task(paper_id: str, coro) -> bool:
+    existing = _paper_tasks.get(paper_id)
+    if existing is not None and not existing.done():
+        coro.close()
+        return False
+    task = asyncio.create_task(coro)
+
+    def _cleanup(done: asyncio.Task) -> None:
+        if _paper_tasks.get(paper_id) is done:
+            _paper_tasks.pop(paper_id, None)
+        if not done.cancelled():
+            exc = done.exception()
+            if exc is not None:
+                logger.error(
+                    "paper task crashed: %s", paper_id, exc_info=exc
+                )
+
+    _paper_tasks[paper_id] = task
+    task.add_done_callback(_cleanup)
+    return True
+
+
+def _error_text(exc: BaseException) -> str:
+    text = str(exc).strip()
+    return (text or exc.__class__.__name__)[:300]
+
+
+def _is_retryable_error(exc: Exception) -> bool:
+    if isinstance(exc, (VisionNotConfigured, VisionPayloadTooLarge, PaperError)):
+        return False
+    if isinstance(exc, VisionError):
+        return bool(getattr(exc, "retryable", False))
+    if isinstance(exc, (ConnectionError, TimeoutError, asyncio.TimeoutError, OSError)):
+        return True
+    if isinstance(exc, OperationalError):
+        text = str(exc).lower()
+        return "locked" in text or "busy" in text
+    return False
+
+
+def _auto_retry_delay(attempts: int) -> float | None:
+    if not AUTO_RETRY_DELAYS:
+        return None
+    index = max(0, (attempts - 1) // PAGE_ATTEMPTS_PER_RUN)
+    if index >= len(AUTO_RETRY_DELAYS):
+        return None
+    return AUTO_RETRY_DELAYS[index]
+
+
+def page_auto_retry_pending(page: PaperPage) -> bool:
+    attempts = page.attempts or 0
+    return (
+        page.status == "failed"
+        and page.error_kind == "transient"
+        and attempts < MAX_PAGE_ATTEMPTS
+        and _auto_retry_delay(attempts) is not None
+    )
 
 
 def _relative(path: Path) -> str:
@@ -318,6 +388,22 @@ def _merge_questions(items: list[dict]) -> list[dict]:
     return list(merged.values())
 
 
+async def ensure_unique_paper_title(
+    db: AsyncSession, user_id: str, title: str, exclude_id: str = ""
+) -> None:
+    clean = title.strip()
+    if not clean:
+        return
+    query = select(PaperGrading.id).where(
+        PaperGrading.user_id == user_id,
+        func.lower(func.trim(PaperGrading.title)) == clean.lower(),
+    )
+    if exclude_id:
+        query = query.where(PaperGrading.id != exclude_id)
+    if await db.scalar(query.limit(1)) is not None:
+        raise PaperError(f"已有同名试卷《{clean}》，请更换名称。")
+
+
 async def create_paper(
     db: AsyncSession,
     *,
@@ -326,11 +412,27 @@ async def create_paper(
     subject: str,
     module: str,
     duration_minutes: int,
+    client_token: str = "",
 ) -> PaperGrading:
+    token = client_token.strip()[:64]
+    if token:
+        existing = await db.scalar(
+            select(PaperGrading)
+            .where(
+                PaperGrading.user_id == user_id,
+                PaperGrading.client_token == token,
+            )
+            .limit(1)
+        )
+        if existing is not None:
+            return existing
+    clean_title = title.strip()[:255] or "纸卷批改"
+    await ensure_unique_paper_title(db, user_id, clean_title)
     paper = PaperGrading(
         id=uuid.uuid4().hex,
         user_id=user_id,
-        title=title.strip()[:255] or "纸卷批改",
+        client_token=token,
+        title=clean_title,
         subject=subject.strip()[:32] or "行测",
         module=module.strip()[:64],
         duration_minutes=max(0, min(300, int(duration_minutes or 0))),
@@ -340,6 +442,18 @@ async def create_paper(
     await db.commit()
     await db.refresh(paper)
     return paper
+
+
+async def delete_paper(db: AsyncSession, paper: PaperGrading) -> None:
+    if paper.status in {"processing", "committing"}:
+        raise PaperError("纸卷正在识别或入库中，暂时不能删除。")
+    await db.execute(
+        delete(PaperQuestion).where(PaperQuestion.paper_id == paper.id)
+    )
+    await db.execute(delete(PaperPage).where(PaperPage.paper_id == paper.id))
+    await db.delete(paper)
+    await db.commit()
+    shutil.rmtree(UPLOAD_DIR / "paper" / paper.id, ignore_errors=True)
 
 
 async def add_page(
@@ -357,8 +471,6 @@ async def add_page(
             )
         ).scalars()
     )
-    if len(pages) >= MAX_PAGES:
-        raise PaperError(f"一份纸卷最多 {MAX_PAGES} 页。")
     data = await upload.read()
     filename = upload.filename or "page.jpg"
     try:
@@ -368,6 +480,11 @@ async def add_page(
 
     suffix = Path(filename).suffix.lower()
     index = max(1, int(order_index or len(pages) + 1))
+    existing = next(
+        (item for item in pages if item.order_index == index), None
+    )
+    if existing is None and len(pages) >= MAX_PAGES:
+        raise PaperError(f"一份纸卷最多 {MAX_PAGES} 页。")
     base = UPLOAD_DIR / "paper" / paper.id
     original = base / "original" / f"p{index:02d}{suffix}"
     processed = base / "processed" / f"p{index:02d}.jpg"
@@ -380,17 +497,33 @@ async def add_page(
     except PaperImageError as exc:
         raise PaperError(str(exc)) from exc
 
-    page = PaperPage(
-        id=uuid.uuid4().hex,
-        paper_id=paper.id,
-        order_index=index,
-        original_path=_relative(original),
-        processed_path=_relative(processed),
-        width=width,
-        height=height,
-        status="pending",
-    )
-    db.add(page)
+    if existing is not None:
+        # 断网重传同一页时按页码覆盖，避免生成重复页。
+        await db.execute(
+            delete(PaperQuestion).where(PaperQuestion.page_id == existing.id)
+        )
+        page = existing
+        page.original_path = _relative(original)
+        page.processed_path = _relative(processed)
+        page.width = width
+        page.height = height
+        page.status = "pending"
+        page.error = ""
+        page.error_kind = ""
+        page.attempts = 0
+        page.raw_json = "{}"
+    else:
+        page = PaperPage(
+            id=uuid.uuid4().hex,
+            paper_id=paper.id,
+            order_index=index,
+            original_path=_relative(original),
+            processed_path=_relative(processed),
+            width=width,
+            height=height,
+            status="pending",
+        )
+        db.add(page)
     await db.commit()
     await db.refresh(page)
     return page
@@ -417,6 +550,8 @@ async def delete_page(db: AsyncSession, paper: PaperGrading, page_id: str) -> No
 
 
 async def start_processing(db: AsyncSession, paper: PaperGrading) -> None:
+    if _paper_active(paper.id) or paper.status == "processing":
+        return
     pages = list(
         (
             await db.execute(
@@ -434,14 +569,17 @@ async def start_processing(db: AsyncSession, paper: PaperGrading) -> None:
     if not vision_configured(llm):
         raise PaperError("还没有配置多模态模型，请到设置页填写。")
 
+    for page in pages:
+        page.status = "pending"
+        page.error = ""
+        page.error_kind = ""
+        page.attempts = 0
     paper.status = "processing"
     paper.progress = 0.02
     paper.message = "准备识别"
     paper.error = ""
     await db.commit()
-    task = asyncio.create_task(run_paper_job(paper.id))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    _schedule_paper_task(paper.id, run_paper_job(paper.id))
 
 
 async def retry_page(
@@ -450,16 +588,141 @@ async def retry_page(
     page = await db.get(PaperPage, page_id)
     if page is None or page.paper_id != paper.id:
         raise PaperError("这一页不存在。")
-    if paper.status == "committing":
-        raise PaperError("正在提交，不能重试。")
+    if paper.status in {"processing", "committing"} or _paper_active(paper.id):
+        raise PaperError("纸卷正在识别或入库中，请稍候。")
+    page.status = "pending"
+    page.error = ""
+    page.error_kind = ""
+    page.attempts = 0
     paper.status = "processing"
     paper.progress = 0.02
-    paper.message = "重新识别这一页"
+    paper.message = f"重新识别第 {page.order_index} 页"
     paper.error = ""
     await db.commit()
-    task = asyncio.create_task(run_paper_page(paper.id, page.id))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    _schedule_paper_task(paper.id, run_paper_page(paper.id, page.id))
+
+
+async def _process_page_with_retries(
+    db: AsyncSession,
+    paper_id: str,
+    page_id: str,
+    llm: LlmSettings,
+    page_count: int,
+) -> bool:
+    """识别单页；临时性错误自动重试并记录状态，供崩溃后断点续跑。"""
+    total_attempts = len(PAGE_RETRY_DELAYS) + 1
+    for attempt in range(total_attempts):
+        paper = await db.get(PaperGrading, paper_id)
+        page = await db.get(PaperPage, page_id)
+        if paper is None or page is None:
+            return False
+        page.attempts = (page.attempts or 0) + 1
+        page.status = "processing"
+        page.error = ""
+        page.error_kind = ""
+        if paper.status != "processing":
+            paper.status = "processing"
+        if attempt:
+            paper.message = (
+                f"第 {page.order_index} 页识别异常，"
+                f"正在自动重试（第 {attempt + 1}/{total_attempts} 次）"
+            )
+        paper.error = ""
+        await db.commit()
+        try:
+            payload = await _extract_page(
+                db, paper, page, llm, page_count
+            )
+            page.raw_json = json.dumps(payload, ensure_ascii=False)
+            await _save_page_questions(db, paper, page, payload)
+            page.status = "done"
+            page.error = ""
+            page.error_kind = ""
+            await db.commit()
+            return True
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "paper page %s attempt %s failed",
+                page_id,
+                attempt + 1,
+                exc_info=True,
+            )
+            retryable = _is_retryable_error(exc)
+            message = _error_text(exc)
+            try:
+                await db.rollback()
+            except Exception:
+                logger.warning("paper page rollback failed", exc_info=True)
+            paper = await db.get(PaperGrading, paper_id)
+            page = await db.get(PaperPage, page_id)
+            if paper is None or page is None:
+                return False
+            if retryable and attempt + 1 < total_attempts:
+                wait = PAGE_RETRY_DELAYS[attempt]
+                page.status = "processing"
+                page.error = message
+                paper.message = (
+                    f"第 {page.order_index} 页识别异常，"
+                    f"{max(1, round(wait))} 秒后自动重试"
+                )
+                await db.commit()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                continue
+            exhausted = retryable and (page.attempts or 0) >= MAX_PAGE_ATTEMPTS
+            page.status = "failed"
+            page.error = message
+            if not retryable:
+                page.error_kind = "permanent"
+            elif exhausted:
+                page.error_kind = "exhausted"
+            else:
+                page.error_kind = "transient"
+            await db.commit()
+            return False
+    return False
+
+
+async def _mark_job_interrupted(
+    db: AsyncSession, paper_id: str, exc: Exception
+) -> None:
+    message = _error_text(exc)
+    retryable = _is_retryable_error(exc)
+    try:
+        await db.rollback()
+    except Exception:
+        logger.warning("paper job rollback failed", exc_info=True)
+    paper = await db.get(PaperGrading, paper_id)
+    if paper is None or paper.status in {"committed", "committing"}:
+        return
+    pages = list(
+        (
+            await db.execute(
+                select(PaperPage).where(
+                    PaperPage.paper_id == paper_id,
+                    PaperPage.status == "processing",
+                )
+            )
+        ).scalars()
+    )
+    for page in pages:
+        page.status = "failed"
+        page.error = message
+        page.error_kind = "transient" if retryable else "permanent"
+    paper.status = "failed"
+    paper.progress = 1.0
+    if retryable:
+        paper.message = "识别中断，稍后自动重试"
+        paper.error = f"识别任务异常中断，系统会自动重试：{message}"
+    elif isinstance(exc, PaperError):
+        paper.message = "识别失败"
+        paper.error = message or "识别失败"
+    else:
+        paper.message = "识别失败"
+        paper.error = f"识别失败：{message}"
+    await db.commit()
 
 
 async def run_paper_page(paper_id: str, page_id: str) -> None:
@@ -468,33 +731,35 @@ async def run_paper_page(paper_id: str, page_id: str) -> None:
         page = await db.get(PaperPage, page_id)
         if paper is None or page is None:
             return
-        llm = await load_llm_settings(db)
-        pages = list(
-            (
-                await db.execute(
-                    select(PaperPage).where(
-                        PaperPage.paper_id == paper.id
-                    )
-                )
-            ).scalars()
-        )
-        page.status = "processing"
-        await db.commit()
         try:
-            payload = await _extract_page(
-                db, paper, page, llm, len(pages)
+            llm = await load_llm_settings(db)
+            if not vision_configured(llm):
+                raise PaperError("还没有配置多模态模型，请到设置页填写。")
+            pages = list(
+                (
+                    await db.execute(
+                        select(PaperPage).where(
+                            PaperPage.paper_id == paper.id
+                        )
+                    )
+                ).scalars()
             )
-            page.raw_json = json.dumps(payload, ensure_ascii=False)
-            await _save_page_questions(db, paper, page, payload)
-            page.status = "done"
-            page.error = ""
+            paper.model = resolve_vision_endpoint(llm).model
+            await db.commit()
+            ok = await _process_page_with_retries(
+                db, paper_id, page_id, llm, len(pages)
+            )
+            paper = await db.get(PaperGrading, paper_id)
+            if paper is None:
+                return
+            paper.progress = max(paper.progress or 0.0, 0.6 if ok else 0.05)
+            await db.commit()
+            await _finalize_paper(db, paper)
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
-            logger.warning("paper page retry failed", exc_info=True)
-            page.status = "failed"
-            page.error = str(exc)[:300]
-        paper.progress = 0.6
-        await db.commit()
-        await _finalize_paper(db, paper)
+            logger.exception("paper page retry job failed: %s", paper_id)
+            await _mark_job_interrupted(db, paper_id, exc)
 
 
 async def run_paper_job(paper_id: str) -> None:
@@ -502,39 +767,169 @@ async def run_paper_job(paper_id: str) -> None:
         paper = await db.get(PaperGrading, paper_id)
         if paper is None:
             return
-        llm = await load_llm_settings(db)
-        pages = list(
+        try:
+            llm = await load_llm_settings(db)
+            if not vision_configured(llm):
+                raise PaperError("还没有配置多模态模型，请到设置页填写。")
+            pages = list(
+                (
+                    await db.execute(
+                        select(PaperPage)
+                        .where(PaperPage.paper_id == paper.id)
+                        .order_by(PaperPage.order_index)
+                    )
+                ).scalars()
+            )
+            if not pages:
+                raise PaperError("没有找到试卷照片，请重新上传。")
+            paper.model = resolve_vision_endpoint(llm).model
+            if paper.status != "processing":
+                paper.status = "processing"
+            paper.error = ""
+            await db.commit()
+
+            total = len(pages)
+            page_ids = [item.id for item in pages]
+            for index, page_id in enumerate(page_ids):
+                page = await db.get(PaperPage, page_id)
+                paper = await db.get(PaperGrading, paper_id)
+                if paper is None or page is None:
+                    return
+                if page.status == "done":
+                    continue
+                paper.progress = max(
+                    paper.progress or 0.0, 0.05 + 0.75 * index / total
+                )
+                paper.message = f"识别第 {index + 1}/{total} 页"
+                await db.commit()
+                ok = await _process_page_with_retries(
+                    db, paper_id, page_id, llm, total
+                )
+                paper = await db.get(PaperGrading, paper_id)
+                if paper is None:
+                    return
+                paper.progress = 0.05 + 0.75 * (index + 1) / total
+                paper.message = (
+                    f"完成第 {index + 1}/{total} 页"
+                    if ok
+                    else f"第 {index + 1}/{total} 页暂未完成"
+                )
+                await db.commit()
+
+            paper = await db.get(PaperGrading, paper_id)
+            if paper is None:
+                return
+            await _finalize_paper(db, paper)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.exception("paper job failed: %s", paper_id)
+            await _mark_job_interrupted(db, paper_id, exc)
+
+
+def _paper_active(paper_id: str) -> bool:
+    task = _paper_tasks.get(paper_id)
+    return task is not None and not task.done()
+
+
+async def recover_paper_jobs() -> int:
+    """恢复因断网、后台崩溃或任务丢失而停在半路的纸卷识别/入库任务。"""
+    jobs: list[str] = []
+    commits: list[str] = []
+    now = utcnow()
+    async with SessionLocal() as db:
+        papers = list(
             (
                 await db.execute(
-                    select(PaperPage)
-                    .where(PaperPage.paper_id == paper.id)
-                    .order_by(PaperPage.order_index)
+                    select(PaperGrading).where(
+                        PaperGrading.status.in_(
+                            ["processing", "committing", "needs_review", "failed"]
+                        )
+                    )
                 )
             ).scalars()
         )
-        paper.model = resolve_vision_endpoint(llm).model
-        await db.commit()
-
-        for index, page in enumerate(pages):
-            page.status = "processing"
-            paper.message = f"识别第 {index + 1}/{len(pages)} 页"
-            await db.commit()
-            try:
-                payload = await _extract_page(
-                    db, paper, page, llm, len(pages)
+        for paper in papers:
+            if _paper_active(paper.id):
+                continue
+            if paper.status == "processing":
+                pages = list(
+                    (
+                        await db.execute(
+                            select(PaperPage).where(
+                                PaperPage.paper_id == paper.id
+                            )
+                        )
+                    ).scalars()
                 )
-                page.raw_json = json.dumps(payload, ensure_ascii=False)
-                await _save_page_questions(db, paper, page, payload)
-                page.status = "done"
-                page.error = ""
-            except Exception as exc:
-                logger.warning("paper page failed", exc_info=True)
-                page.status = "failed"
-                page.error = str(exc)[:300]
-            paper.progress = 0.05 + 0.8 * (index + 1) / len(pages)
-            await db.commit()
+                for page in pages:
+                    if page.status == "processing":
+                        page.status = "pending"
+                        page.error = ""
+                        page.error_kind = ""
+                paper.message = "识别任务中断，正在自动恢复"
+                paper.error = ""
+                jobs.append(paper.id)
+                continue
+            if paper.status == "committing":
+                paper.message = "入库任务中断，正在自动恢复"
+                paper.error = ""
+                commits.append(paper.id)
+                continue
 
-        await _finalize_paper(db, paper)
+            pages = list(
+                (
+                    await db.execute(
+                        select(PaperPage).where(
+                            PaperPage.paper_id == paper.id,
+                            PaperPage.status == "failed",
+                        )
+                    )
+                ).scalars()
+            )
+            pending = [page for page in pages if page_auto_retry_pending(page)]
+            if not pending:
+                continue
+            updated = paper.updated_at
+            if updated.tzinfo is None:
+                updated = updated.replace(tzinfo=UTC)
+            elapsed = (now - updated).total_seconds()
+            due = False
+            for page in pending:
+                delay = _auto_retry_delay(page.attempts or 0)
+                if delay is not None and elapsed >= delay:
+                    due = True
+                    break
+            if not due:
+                continue
+            for page in pending:
+                page.status = "pending"
+                page.error = ""
+                page.error_kind = ""
+            paper.status = "processing"
+            paper.progress = max(
+                0.05, min(paper.progress or 0.05, 0.9)
+            )
+            paper.message = "网络或后台恢复，正在自动重试失败页"
+            paper.error = ""
+            jobs.append(paper.id)
+        await db.commit()
+    for paper_id in jobs:
+        _schedule_paper_task(paper_id, run_paper_job(paper_id))
+    for paper_id in commits:
+        _schedule_paper_task(paper_id, run_paper_commit(paper_id))
+    return len(jobs) + len(commits)
+
+
+async def paper_recovery_loop() -> None:
+    while True:
+        await asyncio.sleep(PAPER_RECOVERY_INTERVAL)
+        try:
+            await recover_paper_jobs()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("paper recovery scan failed")
 
 
 async def _extract_page(
@@ -702,11 +1097,38 @@ async def _finalize_paper(db: AsyncSession, paper: PaperGrading) -> None:
             )
         ).scalars()
     )
+    pages = list(
+        (
+            await db.execute(
+                select(PaperPage)
+                .where(PaperPage.paper_id == paper.id)
+                .order_by(PaperPage.order_index)
+            )
+        ).scalars()
+    )
+    failed_pages = [page for page in pages if page.status == "failed"]
+    auto_pages = [page for page in failed_pages if page_auto_retry_pending(page)]
+    numbers = "、".join(str(page.order_index) for page in failed_pages)
+    auto_numbers = "、".join(str(page.order_index) for page in auto_pages)
     if not questions:
         paper.status = "failed"
         paper.progress = 1.0
-        paper.error = "没有识别到题目，请检查照片是否清晰、方向是否正确。"
-        paper.message = "识别失败"
+        if auto_pages:
+            paper.message = "识别中断，稍后自动重试"
+            paper.error = f"第 {numbers} 页识别中断，系统会自动重试。"
+        elif failed_pages:
+            paper.message = "识别失败"
+            error = next(
+                (page.error for page in failed_pages if page.error), ""
+            )
+            paper.error = (
+                f"识别失败：{error}"
+                if error
+                else "没有识别到题目，请检查照片是否清晰、方向是否正确。"
+            )
+        else:
+            paper.message = "识别失败"
+            paper.error = "没有识别到题目，请检查照片是否清晰、方向是否正确。"
         await db.commit()
         return
 
@@ -755,8 +1177,17 @@ async def _finalize_paper(db: AsyncSession, paper: PaperGrading) -> None:
 
     paper.status = "needs_review"
     paper.progress = 1.0
-    paper.message = f"识别到 {len(questions)} 道题，等待确认"
-    paper.error = ""
+    if auto_pages:
+        paper.message = (
+            f"识别到 {len(questions)} 道题，{len(failed_pages)} 页异常，稍后自动重试"
+        )
+        paper.error = f"第 {auto_numbers} 页识别中断，系统会自动重试。"
+    elif failed_pages:
+        paper.message = f"识别到 {len(questions)} 道题，{len(failed_pages)} 页失败"
+        paper.error = f"第 {numbers} 页识别失败，请检查照片后手动重试。"
+    else:
+        paper.message = f"识别到 {len(questions)} 道题，等待确认"
+        paper.error = ""
     await db.commit()
 
 
@@ -846,6 +1277,8 @@ async def update_question(
 async def start_commit(db: AsyncSession, paper: PaperGrading) -> None:
     if paper.status == "committed":
         return
+    if paper.status == "committing":
+        return
     if paper.status not in {"needs_review", "failed"}:
         raise PaperError("这份纸卷还没有完成识别，不能提交。")
     included = list(
@@ -865,9 +1298,7 @@ async def start_commit(db: AsyncSession, paper: PaperGrading) -> None:
     paper.message = "正在写入题库和学情"
     paper.error = ""
     await db.commit()
-    task = asyncio.create_task(run_paper_commit(paper.id))
-    _tasks.add(task)
-    task.add_done_callback(_tasks.discard)
+    _schedule_paper_task(paper.id, run_paper_commit(paper.id))
 
 
 def _answer_value(question: PaperQuestion, *, student: bool) -> str:
@@ -1077,7 +1508,7 @@ async def run_paper_commit(paper_id: str) -> None:
                     "is_correct": is_correct,
                     "comment": item.comment,
                 }
-            await db.commit()
+            await db.flush()
 
             rows = list(
                 (
@@ -1104,6 +1535,7 @@ async def run_paper_commit(paper_id: str) -> None:
                 answers,
                 prescored=prescored,
                 enrich=False,
+                commit=False,
             )
             attempt.status = "graded"
             attempt.report_json = json.dumps(report, ensure_ascii=False)
@@ -1144,13 +1576,23 @@ async def run_paper_commit(paper_id: str) -> None:
                     )
                 )
             await db.commit()
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
             logger.exception("paper commit failed")
-            await db.rollback()
+            try:
+                await db.rollback()
+            except Exception:
+                logger.warning("paper commit rollback failed", exc_info=True)
             paper = await db.get(PaperGrading, paper_id)
-            if paper is not None:
-                paper.status = "failed"
-                paper.progress = 1.0
-                paper.error = str(exc)[:300]
-                paper.message = "提交失败"
+            if paper is not None and paper.status != "committed":
+                if _is_retryable_error(exc):
+                    paper.status = "committing"
+                    paper.message = "入库暂时中断，稍后自动重试"
+                    paper.error = f"入库中断，系统会自动重试：{_error_text(exc)}"
+                else:
+                    paper.status = "failed"
+                    paper.progress = 1.0
+                    paper.message = "提交失败"
+                    paper.error = _error_text(exc)
                 await db.commit()
