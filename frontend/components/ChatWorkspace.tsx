@@ -235,7 +235,10 @@ function Chat({
   }, [userId]);
 
   const toggleSessionFlag = useCallback(
-    async (id: string, flags: { pinned?: boolean; archived?: boolean }) => {
+    async (
+      id: string,
+      flags: { pinned?: boolean; archived?: boolean; title?: string },
+    ) => {
       try {
         await updateSessionFlags(id, flags, userId);
         await refreshSessions();
@@ -886,6 +889,7 @@ function Chat({
               onToggleArchive={(id, archived) =>
                 void toggleSessionFlag(id, { archived })
               }
+              onRename={(id, title) => void toggleSessionFlag(id, { title })}
               settings={settings}
               open={navOpen}
               onClose={() => setNavOpen(false)}
@@ -939,6 +943,7 @@ function Chat({
           onToggleArchive={(id, archived) =>
             void toggleSessionFlag(id, { archived })
           }
+          onRename={(id, title) => void toggleSessionFlag(id, { title })}
           settings={settings}
           open={sidebarOpen}
           onClose={() => setSidebarOpen(false)}
@@ -1037,7 +1042,9 @@ function Chat({
           />
         </div>
 
-        {!compact && <StatusPanel settings={settings} onPrompt={prompt} />}
+        {!compact && (
+          <StatusPanel settings={settings} userId={userId} onPrompt={prompt} />
+        )}
       </div>
     </>
   );

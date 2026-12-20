@@ -119,6 +119,16 @@ async def list_favorites(
     return list((await db.execute(statement)).scalars())
 
 
+async def get_favorite(
+    db: AsyncSession, favorite_id: str, *, user_id: str = "local-user"
+) -> FavoriteKnowledge | None:
+    owner = str(user_id or "local-user").strip()[:64] or "local-user"
+    row = await db.get(FavoriteKnowledge, str(favorite_id or ""))
+    if row is None or row.user_id != owner:
+        return None
+    return row
+
+
 async def delete_favorite(
     db: AsyncSession, favorite_id: str, *, user_id: str = "local-user"
 ) -> bool:

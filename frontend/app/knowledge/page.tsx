@@ -19,6 +19,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { KnowledgeDeck } from "@/components/KnowledgeDeck";
@@ -126,6 +127,18 @@ export default function KnowledgeMiningPage() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const requested = new URLSearchParams(window.location.search).get("tab");
+    if (
+      requested === "favorites" ||
+      requested === "skills" ||
+      requested === "units"
+    ) {
+      setTab(requested);
+    }
+  }, []);
 
   useEffect(() => {
     fetchMaterials()
@@ -613,7 +626,6 @@ function FavoriteCard({
   busy: boolean;
   onDelete: () => void;
 }) {
-  const [expanded, setExpanded] = useState(false);
   const sourceLabel =
     item.source === "agent"
       ? "Agent 收藏"
@@ -621,65 +633,52 @@ function FavoriteCard({
         ? "对话收藏"
         : "手动收藏";
   const authorName = item.author ? agentMeta(item.author).name : "";
-  const long = item.content.length > 360;
   return (
-    <article className="rounded-xl border border-[#e5ded1] bg-white/85 px-4 py-4">
-      <div className="flex items-start gap-3">
-        <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#fbf1df] text-[#b08244]">
-          <Bookmark className="h-3.5 w-3.5" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-sm font-semibold leading-6">{item.title}</h3>
-            <span className="rounded-full bg-[#f1ece2] px-2 py-0.5 text-[9px] text-[#6b6459]">
-              {sourceLabel}
-            </span>
-          </div>
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#8a8475]">
-            {authorName && <span>{authorName}</span>}
-            <span>{formatRelative(item.created_at)}</span>
+    <article className="flex items-stretch gap-2">
+      <Link
+        href={`/knowledge/favorites/${encodeURIComponent(item.id)}`}
+        className="min-w-0 flex-1 rounded-xl border border-[#e5ded1] bg-white/85 px-4 py-4 transition hover:border-[#cfc4b5] hover:shadow-sm"
+      >
+        <div className="flex items-start gap-3">
+          <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#fbf1df] text-[#b08244]">
+            <Bookmark className="h-3.5 w-3.5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold leading-6">{item.title}</h3>
+              <span className="rounded-full bg-[#f1ece2] px-2 py-0.5 text-[9px] text-[#6b6459]">
+                {sourceLabel}
+              </span>
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-[#8a8475]">
+              {authorName && <span>{authorName}</span>}
+              <span>{formatRelative(item.created_at)}</span>
+            </div>
           </div>
         </div>
-        <button
-          type="button"
-          disabled={busy}
-          onClick={onDelete}
-          title="删除收藏知识"
-          aria-label={`删除收藏知识 ${item.title}`}
-          className="rounded-lg p-1.5 text-[#a33a2a] transition hover:bg-[#fbe9e7] disabled:opacity-40"
-        >
-          {busy ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Trash2 className="h-3.5 w-3.5" />
-          )}
-        </button>
-      </div>
-      <div
-        className={cn(
-          "mt-3 text-xs leading-5 text-[#5f5a4d]",
-          !expanded && "relative max-h-56 overflow-hidden",
-        )}
+        <div className="relative mt-3 max-h-40 overflow-hidden text-xs leading-5 text-[#5f5a4d]">
+          <Markdown>{item.content}</Markdown>
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-white to-transparent" />
+        </div>
+        <div className="mt-2 flex items-center gap-1 text-[11px] font-medium text-[#8a6a24]">
+          查看完整内容
+          <ChevronRight className="h-3.5 w-3.5" />
+        </div>
+      </Link>
+      <button
+        type="button"
+        disabled={busy}
+        onClick={onDelete}
+        title="删除收藏知识"
+        aria-label={`删除收藏知识 ${item.title}`}
+        className="inline-flex w-10 shrink-0 items-center justify-center rounded-xl border border-[#e5ded1] bg-white/70 text-[#a33a2a] transition hover:border-[#ecc9c2] hover:bg-[#fbe9e7] disabled:opacity-40"
       >
-        <Markdown>{item.content}</Markdown>
-        {!expanded && long && (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-white to-transparent" />
+        {busy ? (
+          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        ) : (
+          <Trash2 className="h-3.5 w-3.5" />
         )}
-      </div>
-      {long && (
-        <button
-          type="button"
-          onClick={() => setExpanded((value) => !value)}
-          className="mt-2 inline-flex items-center gap-1 text-[11px] font-medium text-[#8a6a24] hover:text-ink"
-        >
-          {expanded ? (
-            <ChevronDown className="h-3.5 w-3.5" />
-          ) : (
-            <ChevronRight className="h-3.5 w-3.5" />
-          )}
-          {expanded ? "收起" : "展开全部"}
-        </button>
-      )}
+      </button>
     </article>
   );
 }

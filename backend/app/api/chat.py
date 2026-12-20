@@ -73,6 +73,7 @@ class ChatRequest(BaseModel):
 class SessionFlagUpdate(BaseModel):
     pinned: bool | None = None
     archived: bool | None = None
+    title: str | None = None
 
 
 def _sse(payload: dict) -> str:
@@ -779,7 +780,11 @@ async def list_sessions(
         sessions.append(
             {
                 "id": session.id,
-                "title": (session.state or {}).get("title") or "新会话",
+                "title": (
+                    (flag.title.strip() if flag and flag.title else "")
+                    or (session.state or {}).get("title")
+                    or "新会话"
+                ),
                 "updated_at": session.last_update_time,
                 "pinned": bool(flag and flag.pinned and not archived),
                 "archived": archived,
@@ -817,9 +822,16 @@ async def update_session_flags(
             row.pinned = payload.pinned
             if payload.pinned:
                 row.archived = False
+        if payload.title is not None:
+            row.title = payload.title.strip()[:255]
         await db.commit()
         return {
             "session_id": session_id,
+            "title": (
+                row.title.strip()
+                or (session.state or {}).get("title")
+                or "新会话"
+            ),
             "pinned": row.pinned,
             "archived": row.archived,
         }

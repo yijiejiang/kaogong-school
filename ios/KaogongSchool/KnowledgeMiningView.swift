@@ -19,7 +19,6 @@ struct KnowledgeMiningView: View {
     @State private var notice: String?
     @State private var selectedUnit: KnowledgeUnitItem?
     @State private var selectedSkill: SkillItem?
-    @State private var selectedFavorite: FavoriteKnowledgeItem?
     @State private var creating = false
     @State private var presentationUnit: KnowledgeUnitItem?
     @State private var presentingId: String?
@@ -194,12 +193,13 @@ struct KnowledgeMiningView: View {
                     )
                 } else {
                     ForEach(favorites) { item in
-                        Button {
-                            selectedFavorite = item
+                        NavigationLink {
+                            FavoriteKnowledgeDetailView(item: item) {
+                                Task { await load() }
+                            }
                         } label: {
                             favoriteRow(item)
                         }
-                        .buttonStyle(.plain)
                         .swipeActions(edge: .trailing) {
                             Button("删除", role: .destructive) {
                                 Task { await removeFavorite(item) }
@@ -290,12 +290,6 @@ struct KnowledgeMiningView: View {
             SkillDetailSheet(skill: skill) {
                 selectedSkill = nil
                 Task { await load() }
-            }
-        }
-        .sheet(item: $selectedFavorite) { item in
-            FavoriteKnowledgeSheet(item: item) {
-                selectedFavorite = nil
-                Task { await removeFavorite(item) }
             }
         }
         .alert("完成", isPresented: Binding(
@@ -872,11 +866,13 @@ struct CreateKnowledgeUnitSheet: View {
     }
 }
 
-private struct FavoriteKnowledgeSheet: View {
+private struct FavoriteKnowledgeDetailView: View {
     let item: FavoriteKnowledgeItem
-    let onDelete: () -> Void
+    let onDeleted: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var confirmingDelete = false
+    @State private var deleting = false
+    @State private var error: String?
 
     private var sourceLabel: String {
         switch item.source {
@@ -887,56 +883,73 @@ private struct FavoriteKnowledgeSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    Text(item.title)
-                        .font(.title3.bold())
-                    HStack(spacing: 8) {
-                        Text(sourceLabel)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(item.title)
+                    .font(.title3.bold())
+                HStack(spacing: 8) {
+                    Text(sourceLabel)
+                        .font(.caption2)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Theme.accentSoft)
+                        .foregroundStyle(Theme.accent)
+                        .clipShape(Capsule())
+                    if !item.author.isEmpty {
+                        Text(AppStore.agentName(item.author))
                             .font(.caption2)
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 2)
-                            .background(Theme.accentSoft)
-                            .foregroundStyle(Theme.accent)
-                            .clipShape(Capsule())
-                        if !item.author.isEmpty {
-                            Text(AppStore.agentName(item.author))
-                                .font(.caption2)
-                                .foregroundStyle(Theme.muted)
-                        }
+                            .foregroundStyle(Theme.muted)
                     }
-                    MathText(content: item.content)
-                        .font(.subheadline)
                 }
-                .padding()
-                .frame(maxWidth: .infinity, alignment: .leading)
+                if let error {
+                    Text(error).font(.caption).foregroundStyle(.red)
+                }
+                MathText(content: item.content)
+                    .font(.subheadline)
             }
-            .background(Theme.background.ignoresSafeArea())
-            .navigationTitle("收藏知识")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭") { dismiss() }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button(role: .destructive) {
-                        confirmingDelete = true
-                    } label: {
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(Theme.background.ignoresSafeArea())
+        .navigationTitle("收藏知识")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button(role: .destructive) {
+                    confirmingDelete = true
+                } label: {
+                    if deleting {
+                        ProgressView()
+                    } else {
                         Image(systemName: "trash")
                     }
                 }
+                .disabled(deleting)
             }
-            .confirmationDialog(
-                "删除这条收藏知识？",
-                isPresented: $confirmingDelete,
-                titleVisibility: .visible
-            ) {
-                Button("删除", role: .destructive) { onDelete() }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("删除后不可恢复。")
+        }
+        .confirmationDialog(
+            "删除这条收藏知识？",
+            isPresented: $confirmingDelete,
+            titleVisibility: .visible
+        ) {
+            Button("删除", role: .destructive) {
+                Task { await deleteFavorite() }
             }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("删除后不可恢复。")
+        }
+    }
+
+    private func deleteFavorite() async {
+        deleting = true
+        defer { deleting = false }
+        do {
+            try await APIClient.shared.deleteFavoriteKnowledge(id: item.id)
+            onDeleted()
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 }

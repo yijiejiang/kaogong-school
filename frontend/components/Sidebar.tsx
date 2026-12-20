@@ -4,6 +4,7 @@ import {
   Archive,
   ArchiveRestore,
   BarChart3,
+  Check,
   ChevronDown,
   FileText,
   Library,
@@ -12,6 +13,7 @@ import {
   MoreHorizontal,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Pin,
   PinOff,
   Plus,
@@ -36,6 +38,7 @@ type SidebarProps = {
   onNew: () => void;
   onTogglePin: (id: string, pinned: boolean) => void;
   onToggleArchive: (id: string, archived: boolean) => void;
+  onRename: (id: string, title: string) => void;
   settings: SettingsBundle | null;
   open: boolean;
   onClose: () => void;
@@ -52,6 +55,7 @@ export function Sidebar({
   onNew,
   onTogglePin,
   onToggleArchive,
+  onRename,
   settings,
   open,
   onClose,
@@ -105,6 +109,7 @@ export function Sidebar({
     },
     onTogglePin,
     onToggleArchive,
+    onRename,
   };
 
   return (
@@ -337,6 +342,7 @@ function SessionRow({
   onSelect,
   onTogglePin,
   onToggleArchive,
+  onRename,
 }: {
   session: SessionSummary;
   activeSessionId: string | null;
@@ -345,9 +351,74 @@ function SessionRow({
   onSelect: (id: string) => void;
   onTogglePin: (id: string, pinned: boolean) => void;
   onToggleArchive: (id: string, archived: boolean) => void;
+  onRename: (id: string, title: string) => void;
 }) {
   const active = session.id === activeSessionId;
   const open = menuId === session.id;
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(session.title || "");
+
+  const startRename = () => {
+    setDraft(session.title || "");
+    setEditing(true);
+    onMenu(null);
+  };
+
+  const commitRename = () => {
+    const next = draft.trim().slice(0, 255);
+    if (next && next !== (session.title || "")) {
+      onRename(session.id, next);
+    }
+    setEditing(false);
+  };
+
+  if (editing) {
+    return (
+      <div className="group relative mb-1">
+        <div className="flex items-center gap-1 rounded-lg bg-paper px-2 py-1.5 shadow-sm">
+          <input
+            autoFocus
+            value={draft}
+            maxLength={255}
+            aria-label="会话标题"
+            placeholder="会话标题"
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                commitRename();
+              } else if (event.key === "Escape") {
+                setEditing(false);
+                setDraft(session.title || "");
+              }
+            }}
+            className="h-7 min-w-0 flex-1 rounded border border-line bg-white px-2 text-xs outline-none focus:border-ink"
+          />
+          <button
+            type="button"
+            onClick={commitRename}
+            aria-label="保存标题"
+            title="保存标题"
+            className="rounded p-1 text-[#2f5d50] hover:bg-[#eef7f2]"
+          >
+            <Check className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(false);
+              setDraft(session.title || "");
+            }}
+            aria-label="取消重命名"
+            title="取消"
+            className="rounded p-1 text-[#8a8475] hover:bg-[#e7e1d6]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="group relative mb-1">
@@ -400,6 +471,14 @@ function SessionRow({
         <>
           <div className="fixed inset-0 z-10" onClick={() => onMenu(null)} />
           <div className="absolute right-1 top-8 z-20 w-28 overflow-hidden rounded-lg border border-line bg-paper py-1 shadow-xl">
+            <button
+              type="button"
+              onClick={startRename}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-[11px] text-[#5f5a4d] transition hover:bg-[#f3eee4]"
+            >
+              <Pencil className="h-3 w-3" />
+              重命名
+            </button>
             {!session.archived && (
               <button
                 type="button"

@@ -226,7 +226,8 @@ actor APIClient {
     func updateSessionFlags(
         sessionId: String,
         pinned: Bool? = nil,
-        archived: Bool? = nil
+        archived: Bool? = nil,
+        title: String? = nil
     ) async throws {
         struct Response: Decodable {
             let session_id: String
@@ -236,6 +237,7 @@ actor APIClient {
         var payload: [String: Any] = [:]
         if let pinned { payload["pinned"] = pinned }
         if let archived { payload["archived"] = archived }
+        if let title { payload["title"] = title }
         let _: Response = try await send(
             "/api/chat/sessions/\(sessionId)",
             method: "PATCH",

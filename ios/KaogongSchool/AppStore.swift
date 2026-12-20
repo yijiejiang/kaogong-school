@@ -64,13 +64,15 @@ final class AppStore: ObservableObject {
     func setSessionFlag(
         _ session: SessionSummary,
         pinned: Bool? = nil,
-        archived: Bool? = nil
+        archived: Bool? = nil,
+        title: String? = nil
     ) async {
         do {
             try await APIClient.shared.updateSessionFlags(
                 sessionId: session.id,
                 pinned: pinned,
-                archived: archived
+                archived: archived,
+                title: title
             )
             await loadSessions()
         } catch {

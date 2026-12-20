@@ -1160,6 +1160,8 @@ private struct ExamCardView: View {
 private struct SessionsSheet: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.dismiss) private var dismiss
+    @State private var renamingSession: SessionSummary?
+    @State private var renameTitle = ""
 
     private var activeSessions: [SessionSummary] {
         store.sessions.filter { !$0.archived }
@@ -1204,6 +1206,26 @@ private struct SessionsSheet: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("关闭") { dismiss() }
                 }
+            }
+            .alert(
+                "重命名对话",
+                isPresented: Binding(
+                    get: { renamingSession != nil },
+                    set: { if !$0 { renamingSession = nil } }
+                )
+            ) {
+                TextField("对话标题", text: $renameTitle)
+                Button("保存") {
+                    guard let target = renamingSession else { return }
+                    let next = renameTitle.trimmingCharacters(
+                        in: .whitespacesAndNewlines
+                    )
+                    renamingSession = nil
+                    if !next.isEmpty {
+                        Task { await store.setSessionFlag(target, title: next) }
+                    }
+                }
+                Button("取消", role: .cancel) { renamingSession = nil }
             }
         }
     }
@@ -1265,6 +1287,12 @@ private struct SessionsSheet: View {
             }
         }
         .contextMenu {
+            Button {
+                renameTitle = session.title.isEmpty ? "新会话" : session.title
+                renamingSession = session
+            } label: {
+                Label("重命名", systemImage: "pencil")
+            }
             if !session.archived {
                 Button {
                     Task {

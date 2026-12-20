@@ -712,6 +712,8 @@ class ChatSessionFlag(Base):
     user_id: Mapped[str] = mapped_column(String(64), index=True)
     pinned: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     archived: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    # 用户手动重命名的会话标题；为空时回退到会话默认标题
+    title: Mapped[str] = mapped_column(String(255), default="")
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )

@@ -118,9 +118,14 @@ export async function fetchSessions(
 
 export async function updateSessionFlags(
   sessionId: string,
-  flags: { pinned?: boolean; archived?: boolean },
+  flags: { pinned?: boolean; archived?: boolean; title?: string },
   userId = getUserId(),
-): Promise<{ session_id: string; pinned: boolean; archived: boolean }> {
+): Promise<{
+  session_id: string;
+  title: string;
+  pinned: boolean;
+  archived: boolean;
+}> {
   return request(
     `/api/chat/sessions/${encodeURIComponent(sessionId)}?user_id=${encodeURIComponent(userId)}`,
     {
@@ -383,6 +388,15 @@ export async function createFavoriteKnowledge(payload: {
         user_id: payload.user_id ?? getUserId(),
       }),
     }),
+  );
+}
+
+export async function fetchFavoriteKnowledgeDetail(
+  id: string,
+  userId = getUserId(),
+): Promise<FavoriteKnowledge> {
+  return request(
+    `/api/knowledge/favorites/${encodeURIComponent(id)}?user_id=${encodeURIComponent(userId)}`,
   );
 }
 

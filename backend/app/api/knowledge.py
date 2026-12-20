@@ -41,6 +41,7 @@ from app.services.analytics import load_mastery_items
 from app.services.favorite_knowledge import (
     FavoriteKnowledgeError,
     delete_favorite,
+    get_favorite,
     list_favorites,
     save_favorite,
 )
@@ -226,6 +227,20 @@ async def create_favorite_knowledge(
     out = FavoriteKnowledgeOut.model_validate(row)
     out.duplicate = not created
     return out
+
+
+@router.get(
+    "/favorites/{favorite_id}", response_model=FavoriteKnowledgeOut
+)
+async def favorite_knowledge_detail(
+    favorite_id: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    user_id: str = "local-user",
+) -> FavoriteKnowledgeOut:
+    row = await get_favorite(db, favorite_id, user_id=user_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="收藏知识不存在。")
+    return FavoriteKnowledgeOut.model_validate(row)
 
 
 @router.delete("/favorites/{favorite_id}")

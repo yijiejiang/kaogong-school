@@ -252,6 +252,31 @@ def test_session_pin_and_archive() -> None:
         ).json()
         assert sessions[0]["pinned"] is True
 
+        renamed = client.patch(
+            f"/api/chat/sessions/{session_id}",
+            params={"user_id": user},
+            json={"title": "  我的专项复习  "},
+        )
+        assert renamed.status_code == 200
+        assert renamed.json()["title"] == "我的专项复习"
+        assert renamed.json()["pinned"] is True
+        sessions = client.get(
+            "/api/chat/sessions", params={"user_id": user}
+        ).json()
+        assert sessions[0]["title"] == "我的专项复习"
+
+        cleared = client.patch(
+            f"/api/chat/sessions/{session_id}",
+            params={"user_id": user},
+            json={"title": "   "},
+        )
+        assert cleared.status_code == 200
+        assert cleared.json()["title"] == "你好"
+        sessions = client.get(
+            "/api/chat/sessions", params={"user_id": user}
+        ).json()
+        assert sessions[0]["title"] == "你好"
+
         archived = client.patch(
             f"/api/chat/sessions/{session_id}",
             params={"user_id": user},

@@ -47,6 +47,21 @@ def test_favorite_knowledge_api_crud_and_dedupe() -> None:
         assert len(listed) == 1
         assert listed[0]["id"] == item["id"]
 
+        detail = client.get(
+            f"/api/knowledge/favorites/{item['id']}",
+            params={"user_id": user},
+        )
+        assert detail.status_code == 200
+        assert detail.json()["title"] == "牛吃草问题"
+        assert detail.json()["content"] == content
+        assert (
+            client.get(
+                f"/api/knowledge/favorites/{item['id']}",
+                params={"user_id": f"{user}-other"},
+            ).status_code
+            == 404
+        )
+
         filtered = client.get(
             "/api/knowledge/favorites",
             params={"user_id": user, "query": "原有草量"},

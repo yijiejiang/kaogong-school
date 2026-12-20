@@ -149,6 +149,10 @@ NOTIFICATION_COLUMNS = {
     "link": "VARCHAR(512) NOT NULL DEFAULT ''",
 }
 
+CHAT_SESSION_FLAG_COLUMNS = {
+    "title": "VARCHAR(255) NOT NULL DEFAULT ''",
+}
+
 MATERIAL_COLUMNS = {
     "pdf_mode": "VARCHAR(16) NOT NULL DEFAULT 'auto'",
     "ocr_engine": "VARCHAR(16) NOT NULL DEFAULT 'deepseek'",
@@ -181,6 +185,7 @@ _TABLE_COLUMNS = {
     "llm_usage": USAGE_COLUMNS,
     "jobs": JOB_COLUMNS,
     "notifications": NOTIFICATION_COLUMNS,
+    "chat_session_flags": CHAT_SESSION_FLAG_COLUMNS,
     "materials": MATERIAL_COLUMNS,
 }
 
