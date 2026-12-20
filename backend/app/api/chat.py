@@ -18,7 +18,7 @@ from sqlalchemy import select
 from app.agents.assistant import create_study_assistant
 from app.agents.factory import create_root_agent
 from app.config import get_settings
-from app.db.models import ChatSessionFlag
+from app.db.models import ChatMessageMeta, ChatSessionFlag
 from app.db.session import SessionLocal
 from app.schemas.settings import ROLE_KEYS, LlmSettings
 from app.services.adk_runtime import RootFirstRunner, get_session_service
@@ -53,6 +53,12 @@ SSE_HEADERS = {
 }
 
 
+class ChatQuote(BaseModel):
+    message_id: str = Field(default="", max_length=128)
+    author: str = Field(default="", max_length=64)
+    excerpt: str = Field(default="", max_length=2000)
+
+
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=20000)
     session_id: str | None = None
@@ -67,6 +73,8 @@ class ChatRequest(BaseModel):
     exam_id: str = Field(default="", max_length=64)
     # 用户在输入框里 @ 的资料，作为本轮回答的上下文并按需检索
     material_ids: list[str] = Field(default_factory=list, max_length=10)
+    # 用户引用某条历史消息追问时带上来源信息和摘录
+    quote: ChatQuote | None = None
     request_id: str | None = Field(default=None, min_length=1, max_length=100)
 
 
@@ -78,6 +86,92 @@ class SessionFlagUpdate(BaseModel):
 
 def _sse(payload: dict) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+
+
+_QUOTE_AUTHOR_LABELS = {
+    "user": "自己",
+    "counselor": "辅导员",
+    "supervisor": "学习督导",
+    "examiner": "出卷老师",
+    "collector": "资料搜集",
+    "organizer": "资料整理",
+    "tutor": "答疑老师",
+    "grader": "改卷老师",
+    "knowledge": "答疑老师",
+    "deepseek_harness": "DeepSeek Harness",
+}
+
+
+def _quote_author_label(author: str) -> str:
+    key = str(author or "").strip()
+    if not key:
+        return "之前的回答"
+    return _QUOTE_AUTHOR_LABELS.get(key, key[:64])
+
+
+def _format_quote_message(message: str, quote: ChatQuote | None) -> str:
+    if quote is None:
+        return message
+    excerpt = str(quote.excerpt or "").strip()[:2000]
+    if not excerpt:
+        return message
+    label = _quote_author_label(quote.author)
+    if label == "自己":
+        intro = "（学生引用了自己之前的一条消息）"
+    else:
+        intro = f"（学生引用了{label}之前的回答）"
+    quoted = "\n".join(f"> {line}" for line in excerpt.splitlines()) or "> "
+    return f"{intro}\n{quoted}\n\n{message}"
+
+
+async def _save_message_meta(
+    user_id: str,
+    session_id: str,
+    message_id: str,
+    content: str,
+    quote: ChatQuote,
+) -> None:
+    excerpt = str(quote.excerpt or "").strip()[:2000]
+    if not message_id or not excerpt:
+        return
+    try:
+        async with SessionLocal() as db:
+            row = await db.get(ChatMessageMeta, message_id)
+            if row is None:
+                row = ChatMessageMeta(
+                    message_id=message_id,
+                    session_id=session_id,
+                    user_id=user_id,
+                )
+                db.add(row)
+            row.content = str(content or "")[:20000]
+            row.quote_message_id = str(quote.message_id or "").strip()[:128]
+            row.quote_author = str(quote.author or "").strip()[:64]
+            row.quote_excerpt = excerpt
+            await db.commit()
+    except Exception:
+        logger.warning("failed to persist message quote", exc_info=True)
+
+
+async def _load_message_metas(
+    session_id: str, user_id: str
+) -> dict[str, ChatMessageMeta]:
+    try:
+        async with SessionLocal() as db:
+            rows = list(
+                (
+                    await db.scalars(
+                        select(ChatMessageMeta).where(
+                            ChatMessageMeta.session_id == session_id,
+                            ChatMessageMeta.user_id == user_id,
+                        )
+                    )
+                ).all()
+            )
+            return {row.message_id: row for row in rows}
+    except Exception:
+        logger.warning("failed to load message quotes", exc_info=True)
+        return {}
 
 
 def _event_text(event) -> str:
@@ -328,6 +422,7 @@ async def _stream_events(
     user_id: str,
     session_id: str,
     message: str,
+    quote: ChatQuote | None = None,
 ) -> AsyncGenerator[str, None]:
     yield _sse({"type": "session", "session_id": session_id})
     streamed_authors: set[str] = set()
@@ -335,16 +430,25 @@ async def _stream_events(
     usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
     usage_by_author: dict[str, dict] = {}
     leading = _LeadingFilter()
+    needs_meta = bool(quote and str(quote.excerpt or "").strip())
+    model_message = _format_quote_message(message, quote)
 
     try:
         async for event in runner.run_async(
             user_id=user_id,
             session_id=session_id,
             new_message=types.Content(
-                role="user", parts=[types.Part.from_text(text=message)]
+                role="user", parts=[types.Part.from_text(text=model_message)]
             ),
             run_config=RunConfig(streaming_mode=StreamingMode.SSE),
+            yield_user_message=needs_meta,
         ):
+            if needs_meta and event.author == "user":
+                if quote is not None:
+                    await _save_message_meta(
+                        user_id, session_id, event.id, message, quote
+                    )
+                continue
             transfer = getattr(event.actions, "transfer_to_agent", None)
             if transfer:
                 yield _sse(
@@ -494,10 +598,21 @@ async def _stream_harness(
                 "role": role,
                 "content": content[:HARNESS_HISTORY_CHARS],
             })
-        await service.append_event(session, Event(
+        model_message = _format_quote_message(req.message, req.quote)
+        user_event = Event(
             invocation_id=invocation_id, author="user",
-            content=types.Content(role="user", parts=[types.Part.from_text(text=req.message)]),
-        ))
+            content=types.Content(
+                role="user", parts=[types.Part.from_text(text=model_message)]
+            ),
+        )
+        saved_event = await service.append_event(session, user_event)
+        if req.quote and str(req.quote.excerpt or "").strip():
+            event_id = str(
+                getattr(saved_event, "id", "") or getattr(user_event, "id", "")
+            )
+            await _save_message_meta(
+                user_id, session_id, event_id, req.message, req.quote
+            )
         if not endpoint.ready:
             raise HarnessReportError(
                 "请先在设置的模型接入中配置 DeepSeek Harness 的 API Key（或对应平台的 API Key）。"
@@ -522,7 +637,7 @@ async def _stream_harness(
                     queue.put_nowait(("event", event))
 
                 reply = await run_harness_chat(
-                    req.message, history[-HARNESS_HISTORY_MESSAGES:], context=context, python=settings.study_report_dsh_python,
+                    model_message, history[-HARNESS_HISTORY_MESSAGES:], context=context, python=settings.study_report_dsh_python,
                     model=endpoint.model,
                     api_key=endpoint.api_key, api_base=endpoint.api_base,
                     provider=endpoint.provider,
@@ -738,7 +853,9 @@ async def chat_stream(req: ChatRequest) -> StreamingResponse:
         )
 
     return StreamingResponse(
-        _stream_events(runner, llm, user_id, session_id, req.message),
+        _stream_events(
+            runner, llm, user_id, session_id, req.message, quote=req.quote
+        ),
         media_type="text/event-stream",
         headers=SSE_HEADERS,
     )
@@ -862,6 +979,7 @@ async def session_messages(
 
     messages = []
     pending_ui: dict[str, list[tuple[dict, float]]] = {}
+    metas = await _load_message_metas(session_id, user_id)
     for event in session.events or []:
         if event.partial:
             continue
@@ -880,6 +998,16 @@ async def session_messages(
             "content": text,
             "created_at": event.timestamp,
         }
+        meta = metas.get(event.id)
+        if event.author == "user" and meta is not None:
+            if meta.content or meta.quote_excerpt:
+                item["content"] = meta.content or text
+            if meta.quote_excerpt:
+                item["quote"] = {
+                    "message_id": meta.quote_message_id,
+                    "author": meta.quote_author,
+                    "excerpt": meta.quote_excerpt,
+                }
         widgets = pending_ui.pop(event.author, [])
         if widgets:
             item["ui"] = widgets[0][0]

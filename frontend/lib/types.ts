@@ -9,11 +9,18 @@ export type TraceStep = {
   to?: string;
 };
 
+export type ChatQuote = {
+  message_id: string;
+  author: string;
+  excerpt: string;
+};
+
 export type ChatMessage = {
   id: string;
   role: "user" | "assistant" | "system" | "trace";
   author: string;
   content: string;
+  quote?: ChatQuote | null;
   streaming?: boolean;
   ui?: UiPayload | null;
   trace?: TraceStep[];

@@ -228,6 +228,18 @@ struct TraceStep: Identifiable, Equatable {
     var to: String = ""
 }
 
+struct ChatQuote: Codable, Equatable {
+    var messageId: String = ""
+    var author: String = ""
+    var excerpt: String = ""
+
+    enum CodingKeys: String, CodingKey {
+        case messageId = "message_id"
+        case author
+        case excerpt
+    }
+}
+
 struct ChatMessage: Identifiable, Equatable {
     enum Role: String {
         case user
@@ -242,6 +254,7 @@ struct ChatMessage: Identifiable, Equatable {
     var content: String
     var streaming = false
     var ui: UIComponent?
+    var quote: ChatQuote?
     var trace: [TraceStep] = []
 }
 

@@ -254,6 +254,7 @@ actor APIClient {
                 let author: String
                 let content: String
                 let ui: UIComponent?
+                let quote: ChatQuote?
             }
             let messages: [Item]
         }
@@ -268,7 +269,8 @@ actor APIClient {
                 role: ChatMessage.Role(rawValue: $0.role) ?? .assistant,
                 author: $0.author,
                 content: $0.content,
-                ui: $0.ui
+                ui: $0.ui,
+                quote: $0.quote
             )
         }
     }
@@ -283,6 +285,7 @@ actor APIClient {
         materialId: String? = nil,
         materialIds: [String] = [],
         examId: String? = nil,
+        quote: ChatQuote? = nil,
         requestId: String = UUID().uuidString
     ) -> AsyncThrowingStream<ChatEvent, Error> {
         AsyncThrowingStream { continuation in
@@ -307,6 +310,14 @@ actor APIClient {
                     if let materialId { payload["material_id"] = materialId }
                     if !materialIds.isEmpty { payload["material_ids"] = materialIds }
                     if let examId { payload["exam_id"] = examId }
+                    if let quote,
+                       !quote.excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        payload["quote"] = [
+                            "message_id": quote.messageId,
+                            "author": quote.author,
+                            "excerpt": quote.excerpt,
+                        ]
+                    }
                     if useHarness { payload["assistant_mode"] = "dsh" }
                     request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 

@@ -13,6 +13,7 @@ import type {
   ExtractJob,
   BillingOverview,
   ChatMessage,
+  ChatQuote,
   ConnectInfo,
   ExamConfig,
   ExamMistake,
@@ -1011,6 +1012,7 @@ export async function streamChat(
     material_id?: string;
     material_ids?: string[];
     exam_id?: string;
+    quote?: ChatQuote;
   },
   onEvent: (event: StreamEvent) => void,
   signal?: AbortSignal,

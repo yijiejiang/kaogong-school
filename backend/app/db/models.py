@@ -719,6 +719,24 @@ class ChatSessionFlag(Base):
     )
 
 
+class ChatMessageMeta(Base):
+    """对话消息的附加信息（目前用于保存用户消息引用的原回答）。"""
+
+    __tablename__ = "chat_message_meta"
+
+    message_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    session_id: Mapped[str] = mapped_column(String(128), index=True)
+    user_id: Mapped[str] = mapped_column(String(64), index=True)
+    # 去掉引用前缀后的原始用户消息
+    content: Mapped[str] = mapped_column(Text, default="")
+    quote_message_id: Mapped[str] = mapped_column(String(128), default="")
+    quote_author: Mapped[str] = mapped_column(String(64), default="")
+    quote_excerpt: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow
+    )
+
+
 class LlmUsage(Base):
     __tablename__ = "llm_usage"
 

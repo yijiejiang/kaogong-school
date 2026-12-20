@@ -201,3 +201,9 @@ export const AGENT_ROLE_OPTIONS = ROLE_OPTIONS.filter(
 export function agentMeta(author: string): AgentMeta {
   return AGENTS[author] ?? AGENTS.counselor;
 }
+
+export function quoteAuthorName(author: string): string {
+  if (!author) return "之前的回答";
+  if (author === "user") return "我";
+  return AGENTS[author]?.name ?? author;
+}

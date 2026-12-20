@@ -115,6 +115,7 @@ struct ChatView: View {
     @StateObject private var speech = SpeechReader()
     @StateObject private var voice = VoiceRecorder()
     @State private var input = ""
+    @State private var quote: ChatQuote?
     @State private var useHarness = false
     @State private var showSessions = false
     @State private var showImporter = false
@@ -161,7 +162,10 @@ struct ChatView: View {
                         }
                     }
             }
-            .onChange(of: store.activeSessionId) { _, _ in useHarness = false }
+            .onChange(of: store.activeSessionId) { _, _ in
+                useHarness = false
+                quote = nil
+            }
             .background(Theme.background.ignoresSafeArea())
             .navigationTitle("考公私塾")
             .navigationBarTitleDisplayMode(.inline)
@@ -176,6 +180,7 @@ struct ChatView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         store.newChat()
+                        quote = nil
                     } label: {
                         Image(systemName: "square.and.pencil")
                     }
@@ -296,7 +301,13 @@ struct ChatView: View {
                         MessageRow(
                             message: message,
                             speech: speech,
-                            sessionId: store.activeSessionId ?? ""
+                            sessionId: store.activeSessionId ?? "",
+                            onQuote: { next in quote = next },
+                            onJumpQuote: { target in
+                                if let id = jumpTarget(for: target, in: store.messages) {
+                                    withAnimation { proxy.scrollTo(id, anchor: .center) }
+                                }
+                            }
                         )
                             .id(message.id)
                     }
@@ -378,8 +389,64 @@ struct ChatView: View {
         .padding(.top, 20)
     }
 
+    private func jumpTarget(for target: ChatQuote, in messages: [ChatMessage]) -> String? {
+        if !target.messageId.isEmpty,
+           messages.contains(where: { $0.id == target.messageId }) {
+            return target.messageId
+        }
+        let trimmed = target.excerpt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let probe = String(trimmed.prefix(120))
+        guard !probe.isEmpty else { return nil }
+        if let exact = messages.reversed().first(where: { $0.content.contains(probe) }) {
+            return exact.id
+        }
+        return messages.reversed().first(where: { message in
+            let content = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !content.isEmpty && content.count <= 120 && probe.contains(content)
+        })?.id
+    }
+
     private var inputBar: some View {
         VStack(spacing: 6) {
+            if let activeQuote = quote {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "quote.opening")
+                        .font(.caption2)
+                        .foregroundStyle(Color(red: 0.69, green: 0.51, blue: 0.27))
+                        .padding(.top, 2)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("引用 \(quoteAuthorLabel(activeQuote.author)) · 针对这条内容追问")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color(red: 0.54, green: 0.42, blue: 0.14))
+                        Text(activeQuote.excerpt)
+                            .font(.caption2)
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+                    Spacer(minLength: 0)
+                    Button {
+                        quote = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("取消引用")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .background(Color(red: 1.0, green: 0.98, blue: 0.94))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12).stroke(
+                        Color(red: 0.89, green: 0.84, blue: 0.76)
+                    )
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal)
+            }
+
             HStack(spacing: 8) {
                 Button {
                     mentionPickerQuery = ""
@@ -525,15 +592,18 @@ struct ChatView: View {
                     Button {
                         let text = input
                         let activeMentions = mentions.filter { text.contains("@\($0.title)") }
+                        let activeQuote = quote
                         input = ""
                         mentions = []
+                        quote = nil
                         suppressedMentionPosition = nil
                         mentionPickerQuery = ""
                         store.send(
                             text,
                             attemptId: nil,
                             useHarness: useHarness,
-                            materialIds: activeMentions.map(\.id)
+                            materialIds: activeMentions.map(\.id),
+                            quote: activeQuote
                         )
                         useHarness = false
                     } label: {
@@ -663,6 +733,57 @@ struct ChatView: View {
     }
 }
 
+@MainActor
+private func quoteAuthorLabel(_ author: String) -> String {
+    if author.isEmpty { return "之前的回答" }
+    if author == "user" { return "我" }
+    return AppStore.agentName(author)
+}
+
+private func quoteExcerpt(_ text: String, limit: Int = 1000) -> String {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard trimmed.count > limit else { return trimmed }
+    return String(trimmed.prefix(limit)).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+}
+
+private struct QuoteCardView: View {
+    let quote: ChatQuote
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "quote.opening")
+                    .font(.caption2)
+                    .foregroundStyle(Color(red: 0.69, green: 0.51, blue: 0.27))
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("引用 \(quoteAuthorLabel(quote.author))")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color(red: 0.54, green: 0.42, blue: 0.14))
+                    Text(quote.excerpt)
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(Color(red: 1.0, green: 0.98, blue: 0.94))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10).stroke(
+                    Color(red: 0.89, green: 0.84, blue: 0.76)
+                )
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("点击定位到原消息")
+    }
+}
+
 private struct MessageRow: View {
     private enum FavoriteState: Equatable {
         case idle, saving, done, failed
@@ -671,6 +792,8 @@ private struct MessageRow: View {
     let message: ChatMessage
     @ObservedObject var speech: SpeechReader
     let sessionId: String
+    let onQuote: (ChatQuote) -> Void
+    let onJumpQuote: (ChatQuote) -> Void
     @State private var favoriteState: FavoriteState = .idle
 
     var body: some View {
@@ -688,8 +811,12 @@ private struct MessageRow: View {
                 .clipShape(Capsule())
                 .frame(maxWidth: .infinity)
         case .user:
-            HStack {
-                Spacer(minLength: 40)
+            VStack(alignment: .trailing, spacing: 4) {
+                if let quote = message.quote {
+                    QuoteCardView(quote: quote) {
+                        onJumpQuote(quote)
+                    }
+                }
                 Text(message.content)
                     .font(.subheadline)
                     .foregroundStyle(Theme.onSolid)
@@ -697,7 +824,23 @@ private struct MessageRow: View {
                     .padding(.vertical, 10)
                     .background(Theme.solid)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
+                if !message.content.isEmpty {
+                    Button {
+                        onQuote(ChatQuote(
+                            messageId: message.id,
+                            author: message.author,
+                            excerpt: quoteExcerpt(message.content)
+                        ))
+                    } label: {
+                        Label("引用", systemImage: "quote.opening")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("引用这条消息，在后面接着问")
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         case .assistant:
             HStack(alignment: .top, spacing: 10) {
                 ZStack {
@@ -729,6 +872,19 @@ private struct MessageRow: View {
                                 .font(.caption2)
                                 .foregroundStyle(Theme.muted)
                             }
+                            Button {
+                                onQuote(ChatQuote(
+                                    messageId: message.id,
+                                    author: message.author,
+                                    excerpt: quoteExcerpt(message.content)
+                                ))
+                            } label: {
+                                Label("引用", systemImage: "quote.opening")
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.muted)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("引用这条回答，在后面接着问")
                             Button {
                                 Task { await favorite() }
                             } label: {

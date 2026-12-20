@@ -31,6 +31,7 @@ import {
 } from "@/lib/api";
 import type {
   ChatMessage,
+  ChatQuote,
   SessionSummary,
   SettingsBundle,
   TraceStep,
@@ -160,6 +161,7 @@ function Chat({
   const visible = !compact || open;
   const onSettingsPage = pathname === "/settings";
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [quote, setQuote] = useState<ChatQuote | null>(null);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [threads, setThreads] = useState<Record<string, ChatMessage[]>>({});
   const [busySessions, setBusySessions] = useState<Record<string, boolean>>({});
@@ -521,8 +523,10 @@ function Chat({
         );
       };
 
+      const activeQuote = quote;
       setInput("");
       setMentions([]);
+      setQuote(null);
       setError(null);
       markBusy(sessionKey, true);
       setHeaderAuthor(useHarness ? "deepseek_harness" : (target ?? "counselor"));
@@ -530,7 +534,13 @@ function Chat({
       stickToBottomRef.current = true;
       update((prev) => [
         ...prev,
-        { id: `u_${Date.now()}`, role: "user", author: "user", content: text },
+        {
+          id: `u_${Date.now()}`,
+          role: "user",
+          author: "user",
+          content: text,
+          ...(activeQuote ? { quote: activeQuote } : {}),
+        },
       ]);
       setContinueWith(null);
 
@@ -551,6 +561,7 @@ function Chat({
             ...(activeMentions.length
               ? { material_ids: activeMentions.map((item) => item.id) }
               : {}),
+            ...(activeQuote ? { quote: activeQuote } : {}),
             exam_id: examId ?? "",
             ...(useHarness ? { assistant_mode: "dsh" } : {}),
           },
@@ -689,6 +700,7 @@ function Chat({
       moveThread,
       page,
       pageAttempt,
+      quote,
       refreshSessions,
       setThread,
       setViewedSession,
@@ -767,6 +779,7 @@ function Chat({
     async (id: string) => {
       setSidebarOpen(false);
       setError(null);
+      setQuote(null);
       setViewedSession(id);
       const cached = threadsRef.current[id] ?? EMPTY_MESSAGES;
       if (busyRef.current[id]) {
@@ -799,21 +812,48 @@ function Chat({
     setError(null);
     setInput("");
     setMentions([]);
+    setQuote(null);
     setHeaderAuthor("counselor");
   }, [setViewedSession]);
 
-  const handleQuote = useCallback((text: string) => {
-    const quoted = text
-      .split("\n")
-      .filter((line) => line.trim())
-      .slice(0, 6)
-      .join("\n")
-      .slice(0, 400);
-    setInput((prev) =>
-      prev.trim()
-        ? `${prev}\n\n> ${quoted.replace(/\n/g, "\n> ")}\n\n`
-        : `> ${quoted.replace(/\n/g, "\n> ")}\n\n`,
-    );
+  const handleQuote = useCallback((next: ChatQuote) => {
+    setQuote(next);
+  }, []);
+
+  const handleJumpToQuote = useCallback((target: ChatQuote) => {
+    const sessionId = activeSessionIdRef.current;
+    const current =
+      (sessionId ? threadsRef.current[sessionId] : undefined) ?? EMPTY_MESSAGES;
+    const probe = target.excerpt.trim().slice(0, 120);
+    const matched = target.message_id
+      ? current.find((message) => message.id === target.message_id)
+      : undefined;
+    const fallback = [...current]
+      .reverse()
+      .find(
+        (message) =>
+          Boolean(message.content) &&
+          Boolean(probe) &&
+          (message.content.includes(probe) ||
+            (message.content.length <= 120 &&
+              target.excerpt.includes(message.content.trim()))),
+      );
+    const targetId = matched?.id ?? fallback?.id;
+    if (!targetId) return;
+    const el = document.getElementById(`chat-message-${targetId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    try {
+      el.animate(
+        [
+          { outline: "2px solid rgba(176,130,68,0.8)", outlineOffset: "4px" },
+          { outline: "2px solid rgba(176,130,68,0)", outlineOffset: "4px" },
+        ],
+        { duration: 1400 },
+      );
+    } catch {
+      // Web Animations API 不可用时只滚动定位。
+    }
   }, []);
 
   const handleFavorite = useCallback(
@@ -988,6 +1028,7 @@ function Chat({
                     message={message}
                     onQuote={handleQuote}
                     onFavorite={handleFavorite}
+                    onJumpToQuote={handleJumpToQuote}
                   />
                 ))
               )}
@@ -1039,6 +1080,8 @@ function Chat({
             compact={compact}
             mentions={mentions}
             onMentionsChange={setMentions}
+            quote={quote}
+            onClearQuote={() => setQuote(null)}
           />
         </div>
 

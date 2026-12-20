@@ -1,10 +1,11 @@
 "use client";
 
-import { ArrowUp, Loader2, Mic, Paperclip, Square, X } from "lucide-react";
+import { ArrowUp, Loader2, Mic, Paperclip, Quote, Square, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { quoteAuthorName } from "@/lib/agents";
 import { fetchMaterials, transcribeAudio } from "@/lib/api";
-import type { Material } from "@/lib/types";
+import type { ChatQuote, Material } from "@/lib/types";
 
 type MentionMaterial = { id: string; title: string };
 
@@ -19,6 +20,8 @@ type ComposerProps = {
   compact?: boolean;
   mentions?: MentionMaterial[];
   onMentionsChange?: (next: MentionMaterial[]) => void;
+  quote?: ChatQuote | null;
+  onClearQuote?: () => void;
 };
 
 function statusText(status: string): string {
@@ -40,6 +43,8 @@ export function Composer({
   compact = false,
   mentions = [],
   onMentionsChange = () => {},
+  quote = null,
+  onClearQuote = () => {},
 }: ComposerProps) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const pickerRef = useRef<HTMLDivElement | null>(null);
@@ -375,6 +380,32 @@ export function Composer({
                 </button>
               ))}
             </div>
+          </div>
+        )}
+
+        {quote && (
+          <div className="mb-2 flex items-start gap-2 rounded-xl border border-[#e3d6c2] bg-[#fffaf0] px-3 py-2 text-[11px]">
+            <Quote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#b08244]" />
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5 font-medium text-[#8a6a24]">
+                引用 {quoteAuthorName(quote.author)}
+                <span className="text-[10px] font-normal text-[#a59d90]">
+                  · 针对这条内容追问
+                </span>
+              </div>
+              <div className="mt-0.5 line-clamp-2 whitespace-pre-wrap text-[#6b6459]">
+                {quote.excerpt}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClearQuote}
+              aria-label="取消引用"
+              title="取消引用"
+              className="rounded-full p-0.5 text-muted transition hover:bg-[#f3efe7] hover:text-ink"
+            >
+              <X className="h-3 w-3" />
+            </button>
           </div>
         )}
 

@@ -139,11 +139,15 @@ final class AppStore: ObservableObject {
         page: String? = nil,
         materialId: String? = nil,
         materialIds: [String] = [],
-        examId: String? = nil
+        examId: String? = nil,
+        quote: ChatQuote? = nil
     ) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         if let active = activeSessionId, busySessions.contains(active) { return }
+        let activeQuote = quote.flatMap {
+            $0.excerpt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0
+        }
         if let attemptId, !attemptId.isEmpty {
             activeAttemptId = attemptId
         }
@@ -158,7 +162,9 @@ final class AppStore: ObservableObject {
         let context = StreamContext(key: sessionKey)
         busySessions.insert(sessionKey)
         mutateThread(sessionKey) { thread in
-            thread.append(ChatMessage(role: .user, author: "user", content: trimmed))
+            var message = ChatMessage(role: .user, author: "user", content: trimmed)
+            message.quote = activeQuote
+            thread.append(message)
         }
         isStreaming = true
         let initialAuthor = useHarness ? "deepseek_harness" : "counselor"
@@ -178,7 +184,8 @@ final class AppStore: ObservableObject {
                     page: page,
                     materialId: materialId,
                     materialIds: materialIds,
-                    examId: examId
+                    examId: examId,
+                    quote: activeQuote
                 )
                 for try await event in stream {
                     self.handle(event, context: context)
