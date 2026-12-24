@@ -231,6 +231,12 @@ struct ExamImagePreview: View {
         request.imageRect.width > 1 && request.imageRect.height > 1
     }
 
+    /// 放大页留白处的笔迹单独保存，不回写到题面坐标。
+    private var marginFile: URL {
+        inkFile.deletingLastPathComponent()
+            .appendingPathComponent("\(request.block)-zoom.drawing")
+    }
+
     var body: some View {
         NavigationStack {
             Group {
@@ -286,7 +292,7 @@ struct ExamImagePreview: View {
 
     private var annotationBar: some View {
         VStack(spacing: 6) {
-            Text("双指缩放、单指拖动，Apple Pencil 涂写；笔迹会自动同步到题面涂写")
+            Text("双指缩放、单指拖动，Apple Pencil 可在整块区域涂写；图片上的笔迹同步到题面，留白笔迹保存在本题图")
                 .font(.caption2)
                 .foregroundStyle(Theme.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -315,8 +321,10 @@ struct ExamImagePreview: View {
             from: paper, imageRect: request.imageRect,
             drawingOrigin: request.drawingOrigin, imageSize: image.size
         )
-        drawing = localized
-        hasInk = !localized.strokes.isEmpty
+        let margin = store.load(marginFile)
+        let combined = PKDrawing(strokes: margin.strokes + localized.strokes)
+        drawing = combined
+        hasInk = !combined.strokes.isEmpty
         revision += 1
     }
 
@@ -328,13 +336,15 @@ struct ExamImagePreview: View {
     }
 
     private func persist(_ value: PKDrawing, imageSize: CGSize) {
+        let split = ExamImageInkBridge.splitForZoom(value, imageSize: imageSize)
         let paper = store.load(inkFile)
         let merged = ExamImageInkBridge.mergedPaperDrawing(
-            paper: paper, imageDrawing: value,
+            paper: paper, imageDrawing: split.image,
             imageRect: request.imageRect, drawingOrigin: request.drawingOrigin,
             imageSize: imageSize
         )
         store.update(merged, at: inkFile)
+        store.update(split.margin, at: marginFile)
     }
 
     private func clearDrawing() {
@@ -348,6 +358,27 @@ struct ExamImagePreview: View {
 
 /// 放大题图里写下的笔迹与整张题面的 `paper` 笔迹互相换算。
 enum ExamImageInkBridge {
+    /// 放大页中图片区域用图片坐标，周围留白也沿用同一坐标（可为负值），
+    /// 这样缩放、平移或屏幕尺寸变化时留白笔迹始终跟着图片。
+    static func splitForZoom(
+        _ drawing: PKDrawing, imageSize: CGSize
+    ) -> (image: PKDrawing, margin: PKDrawing) {
+        guard imageSize.width > 0, imageSize.height > 0 else {
+            return (PKDrawing(), drawing)
+        }
+        let rect = CGRect(origin: .zero, size: imageSize)
+        var imageStrokes: [PKStroke] = []
+        var marginStrokes: [PKStroke] = []
+        for stroke in drawing.strokes {
+            if touchesImage(stroke, imageRect: rect, drawingOrigin: .zero) {
+                imageStrokes.append(stroke)
+            } else {
+                marginStrokes.append(stroke)
+            }
+        }
+        return (PKDrawing(strokes: imageStrokes), PKDrawing(strokes: marginStrokes))
+    }
+
     static func touchesImage(_ stroke: PKStroke, imageRect: CGRect, drawingOrigin: CGPoint) -> Bool {
         let displayBounds = stroke.renderBounds.offsetBy(
             dx: drawingOrigin.x, dy: drawingOrigin.y
@@ -459,6 +490,7 @@ private final class ExamImageInkView: UIView, UIScrollViewDelegate,
     private let canvasView = PKCanvasView()
     private let pencilInteraction = UIPencilInteraction()
     private var imageSize = CGSize.zero
+    private var imageOrigin = CGPoint.zero
     private var lastViewport = CGSize.zero
     private var fitted = false
     private var suppressChanges = false
@@ -536,6 +568,7 @@ private final class ExamImageInkView: UIView, UIScrollViewDelegate,
         let size = image.size
         guard size.width > 0, size.height > 0 else { return }
         imageSize = size
+        imageOrigin = .zero
         contentView.transform = .identity
         contentView.frame = CGRect(origin: .zero, size: size)
         imageView.frame = contentView.bounds
@@ -551,8 +584,15 @@ private final class ExamImageInkView: UIView, UIScrollViewDelegate,
 
     func setDrawing(_ drawing: PKDrawing) {
         suppressChanges = true
-        canvasView.drawing = drawing
+        canvasView.drawing = translated(drawing, by: imageOrigin)
         suppressChanges = false
+    }
+
+    private func translated(_ drawing: PKDrawing, by offset: CGPoint) -> PKDrawing {
+        guard offset != .zero else { return drawing }
+        return drawing.transformed(
+            using: CGAffineTransform(translationX: offset.x, y: offset.y)
+        )
     }
 
     func setTool(_ tool: PKTool) {
@@ -580,6 +620,36 @@ private final class ExamImageInkView: UIView, UIScrollViewDelegate,
             ? scrollView.zoomScale / scrollView.minimumZoomScale
             : 1
         lastViewport = viewport
+
+        // 画布覆盖整个最小缩放可视区域，图片居中，周围留白也能落笔。
+        let visible = CGSize(width: viewport.width / fit, height: viewport.height / fit)
+        let content = CGSize(
+            width: max(imageSize.width, visible.width),
+            height: max(imageSize.height, visible.height)
+        )
+        let nextOrigin = CGPoint(
+            x: (content.width - imageSize.width) / 2,
+            y: (content.height - imageSize.height) / 2
+        )
+        // 笔迹保存在以图片左上角为原点的坐标里，视口变化时整体平移画布内容即可对齐。
+        let originDelta = CGPoint(
+            x: nextOrigin.x - imageOrigin.x,
+            y: nextOrigin.y - imageOrigin.y
+        )
+        imageOrigin = nextOrigin
+        scrollView.minimumZoomScale = 1
+        scrollView.maximumZoomScale = 1
+        scrollView.zoomScale = 1
+        contentView.transform = .identity
+        contentView.frame = CGRect(origin: .zero, size: content)
+        imageView.frame = CGRect(origin: nextOrigin, size: imageSize)
+        canvasView.frame = contentView.bounds
+        scrollView.contentSize = content
+        if originDelta != .zero {
+            suppressChanges = true
+            canvasView.drawing = translated(canvasView.drawing, by: originDelta)
+            suppressChanges = false
+        }
         scrollView.maximumZoomScale = max(fit * 5, 1)
         scrollView.minimumZoomScale = fit
         scrollView.zoomScale = min(max(fit * relative, fit), fit * 5)
@@ -607,7 +677,12 @@ private final class ExamImageInkView: UIView, UIScrollViewDelegate,
 
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         guard !suppressChanges else { return }
-        onDrawingChanged?(canvasView.drawing)
+        onDrawingChanged?(
+            translated(
+                canvasView.drawing,
+                by: CGPoint(x: -imageOrigin.x, y: -imageOrigin.y)
+            )
+        )
     }
 
     func pencilInteractionDidTap(_ interaction: UIPencilInteraction) {
