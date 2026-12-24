@@ -376,6 +376,7 @@ struct SettingsView: View {
                         .foregroundStyle(Theme.muted)
                 }
             }
+            .themeScreenBackground()
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -701,6 +702,7 @@ private struct RoleEditorView: View {
                 }
             }
         }
+        .themeScreenBackground()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
     }

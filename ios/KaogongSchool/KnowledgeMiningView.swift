@@ -142,7 +142,7 @@ struct KnowledgeMiningView: View {
                         .swipeActions(edge: .leading) {
                             if unit.status != "approved" {
                                 Button("通过") { Task { await setUnit(unit, "approved") } }
-                                    .tint(.green)
+                                    .tint(Theme.accent)
                             }
                         }
                         .swipeActions(edge: .trailing) {
@@ -172,7 +172,7 @@ struct KnowledgeMiningView: View {
                         .swipeActions(edge: .leading) {
                             if skill.status != "approved" {
                                 Button("通过") { Task { await setSkill(skill, "approved") } }
-                                    .tint(.green)
+                                    .tint(Theme.accent)
                             }
                         }
                         .swipeActions(edge: .trailing) {
@@ -209,6 +209,7 @@ struct KnowledgeMiningView: View {
                 }
             }
         }
+        .themeScreenBackground()
         .sheet(isPresented: $creating) {
             CreateKnowledgeUnitSheet { title, summary, steps, pitfalls, variants, kp in
                 creating = false
@@ -321,7 +322,7 @@ struct KnowledgeMiningView: View {
             if !unit.proposedKnowledgePoint.isEmpty {
                 Text("新知识点候选：\(unit.proposedKnowledgePoint)")
                     .font(.caption2)
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(Theme.accent)
             }
             HStack(spacing: 8) {
                 if !unit.knowledgePointName.isEmpty {
@@ -572,7 +573,7 @@ private struct UnitDetailSheet: View {
                             .disabled(busy)
                         }
                         .padding(12)
-                        .background(Color.blue.opacity(0.08))
+                        .background(Theme.accentSoft)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
                     detailSection("怎么考", [unit.examPattern])
@@ -595,6 +596,7 @@ private struct UnitDetailSheet: View {
                 }
                 .padding()
             }
+            .background(Theme.background.ignoresSafeArea())
             .navigationTitle("知识单元")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -748,6 +750,7 @@ private struct SkillDetailSheet: View {
                 }
                 .padding()
             }
+            .background(Theme.background.ignoresSafeArea())
             .navigationTitle("技能详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -842,6 +845,7 @@ struct CreateKnowledgeUnitSheet: View {
                         .frame(minHeight: 70)
                 }
             }
+            .themeScreenBackground()
             .navigationTitle("手动新增")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

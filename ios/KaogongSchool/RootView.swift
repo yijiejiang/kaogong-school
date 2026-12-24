@@ -61,6 +61,14 @@ enum Theme {
     )
 }
 
+extension View {
+    /// 统一 List / Form 页面底色，避免系统分组灰背景覆盖主题背景。
+    func themeScreenBackground() -> some View {
+        scrollContentBackground(.hidden)
+            .background(Theme.background.ignoresSafeArea())
+    }
+}
+
 struct RootView: View {
     @EnvironmentObject private var store: AppStore
     @State private var connectMessage: String?

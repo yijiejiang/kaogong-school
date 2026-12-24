@@ -151,6 +151,8 @@ struct CostView: View {
                     }
                 }
             }
+            .listStyle(.insetGrouped)
+            .themeScreenBackground()
             .navigationTitle("费用")
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { await load() }

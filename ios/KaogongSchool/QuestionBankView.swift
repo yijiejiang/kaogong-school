@@ -199,6 +199,7 @@ struct QuestionBankView: View {
                         }
                     }
                     .listStyle(.insetGrouped)
+                    .scrollContentBackground(.hidden)
                 }
             }
             .background(Theme.background.ignoresSafeArea())
@@ -464,6 +465,7 @@ private struct QuestionEditSheet: View {
                     }
                 }
             }
+            .themeScreenBackground()
             .navigationTitle("编辑题目")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

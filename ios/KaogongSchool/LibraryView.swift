@@ -80,7 +80,7 @@ struct LibraryView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .background(Theme.background.ignoresSafeArea())
+        .themeScreenBackground()
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -422,6 +422,7 @@ private struct PaperBookUploadView: View {
                     }
                 }
             }
+            .themeScreenBackground()
             .navigationTitle("上传题本套卷")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -617,6 +618,7 @@ private struct MaterialDetailView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
             } else {
                 ContentUnavailableView(
                     "资料不可用",
@@ -923,6 +925,7 @@ private struct KnowledgeTreeView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
+                .scrollContentBackground(.hidden)
             }
         }
         .background(Theme.background.ignoresSafeArea())
@@ -1154,6 +1157,7 @@ private struct PaperSetAnswersSheet: View {
                     }
                 }
             }
+            .themeScreenBackground()
             .sheet(item: $pdfPreview) { target in
                 PaperSetSourcePreview(
                     paperSet: paperSet,
@@ -1334,6 +1338,7 @@ private struct ChunkDetailSheet: View {
                 }
                 .padding()
             }
+            .background(Theme.background.ignoresSafeArea())
             .navigationTitle("分块详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

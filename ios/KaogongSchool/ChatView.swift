@@ -1356,6 +1356,8 @@ private struct SessionsSheet: View {
                     }
                 }
             }
+            .listStyle(.insetGrouped)
+            .themeScreenBackground()
             .navigationTitle("最近对话")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1535,6 +1537,8 @@ private struct MaterialMentionPicker: View {
                     }
                 }
             }
+            .listStyle(.insetGrouped)
+            .themeScreenBackground()
             .navigationTitle("引用资料")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(

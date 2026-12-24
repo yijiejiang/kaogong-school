@@ -149,7 +149,7 @@ struct ExamsView: View {
                 }
             }
             .listStyle(.insetGrouped)
-            .background(Theme.background.ignoresSafeArea())
+            .themeScreenBackground()
             .navigationTitle("考试中心")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -503,6 +503,7 @@ private struct GenerateExamSheet: View {
                     }
                 }
             }
+            .themeScreenBackground()
             .navigationTitle("生成试卷")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $sourcePreview) { set in
@@ -2193,6 +2194,8 @@ private struct ExamMistakesView: View {
                 }
             }
         }
+        .listStyle(.insetGrouped)
+        .themeScreenBackground()
         .navigationTitle("错题集")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }

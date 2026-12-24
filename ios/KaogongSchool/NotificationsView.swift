@@ -52,6 +52,8 @@ struct NotificationsView: View {
                 }
             }
         }
+        .listStyle(.insetGrouped)
+        .themeScreenBackground()
         .navigationTitle("通知")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

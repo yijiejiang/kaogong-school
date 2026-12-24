@@ -83,7 +83,7 @@ struct PaperGradingView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .background(Theme.background.ignoresSafeArea())
+        .themeScreenBackground()
         .navigationTitle("纸质批改")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showNew) {
@@ -296,6 +296,7 @@ private struct NewPaperSheet: View {
                     }
                 }
             }
+            .themeScreenBackground()
             .navigationTitle("新建纸质批改")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

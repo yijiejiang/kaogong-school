@@ -33,6 +33,7 @@ struct KnowledgeHubView: View {
                     SkillMapView()
                 }
             }
+            .background(Theme.background.ignoresSafeArea())
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     Picker("知识", selection: $section) {
@@ -43,7 +44,10 @@ struct KnowledgeHubView: View {
                     .pickerStyle(.segmented)
                     .padding(.horizontal)
                     .padding(.vertical, 8)
-                    .background(.bar)
+                    .background(Theme.background)
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(Theme.line).frame(height: 1)
+                    }
                 }
             }
             .navigationTitle(section.title)

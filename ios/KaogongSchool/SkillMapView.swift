@@ -453,6 +453,7 @@ private struct SkillMapDetailSheet: View {
                 }
                 .padding()
             }
+            .background(Theme.background.ignoresSafeArea())
             .navigationTitle("技能详情")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

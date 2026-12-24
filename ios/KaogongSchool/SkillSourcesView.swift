@@ -89,6 +89,8 @@ struct SkillSourcesView: View {
                 }
             }
         }
+        .listStyle(.insetGrouped)
+        .themeScreenBackground()
         .navigationTitle("技能来源")
         .navigationBarTitleDisplayMode(.inline)
         .task { await load() }
@@ -161,6 +163,7 @@ private struct ImportRepoSheet: View {
                     TextField("例如：我的行测技能包", text: $name)
                 }
             }
+            .themeScreenBackground()
             .navigationTitle("导入技能包")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
