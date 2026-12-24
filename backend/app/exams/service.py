@@ -32,7 +32,11 @@ from app.services.answer_key import load_set_answers, normalize_answer_letters
 from app.services.llm import role_model_config
 from app.services.paper_set_pdf import original_pdf_path
 from app.services.paper_set_verification import verified_question_ids
-from app.services.question_assets import PAPER_ORIGINAL_SOURCE, material_images
+from app.services.question_assets import (
+    PAPER_ORIGINAL_SOURCE,
+    material_images,
+    question_image_url,
+)
 from app.services.question_context import (
     context_payload,
     load_question_contexts,
@@ -774,11 +778,7 @@ async def get_exam_take(db: AsyncSession, exam_id: str) -> dict:
                 "score": link.score,
                 "knowledge_point_id": question.knowledge_point_id,
                 "knowledge_point_name": question.knowledge_point_name,
-                "image_url": (
-                    f"/api/questions/{question.id}/image"
-                    if question.image_path
-                    else ""
-                ),
+                "image_url": question_image_url(question),
                 "material_images": material_images(question),
                 **context_payload(question, contexts),
                 "question_no": question.question_no,

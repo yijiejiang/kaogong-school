@@ -692,7 +692,7 @@ struct PaperSetSourcePreview: View {
                     } else if let url = APIClient.shared.frameURL(
                         "/api/materials/\(paperSet.materialId)/\(pageRoute)/\(page)"
                     ) {
-                        AsyncImage(url: url) { phase in
+                        RemoteImage(url: url) { phase in
                             switch phase {
                             case .success(let image):
                                 image.resizable().scaledToFit()
@@ -785,6 +785,7 @@ private struct ExamPlayerView: View {
     @State private var showAnswerTools = false
     @State private var previousQuestionHeaderHeight: CGFloat = 0
     @State private var imagePreview: ExamImagePreviewRequest?
+    @State private var imageReloadToken = 0
     @State private var inkRevision = 0
     @State private var paperImageFrames: [URL: CGRect] = [:]
     @State private var paperDrawingOrigin: CGPoint = .zero
@@ -1563,6 +1564,7 @@ private struct ExamPlayerView: View {
             error = nil
             focusShowsScratch = started.exam.sourcePdf?.pdfURL != nil
             attempt = started
+            prefetchQuestionImages(started.exam)
             scratchStore.load(examId: examId)
             for question in started.exam.questions {
                 guard let value = started.answers[question.id] else { continue }
@@ -1579,6 +1581,19 @@ private struct ExamPlayerView: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    private func prefetchQuestionImages(_ exam: ExamTake) {
+        var urls: [URL] = []
+        for question in exam.questions {
+            if let path = question.imageURL, let url = APIClient.shared.frameURL(path) {
+                urls.append(url)
+            }
+            for path in question.materialImages ?? [] {
+                if let url = APIClient.shared.frameURL(path) { urls.append(url) }
+            }
+        }
+        RemoteImageLoader.shared.prefetch(urls)
     }
 
     @ViewBuilder
@@ -1817,7 +1832,7 @@ private struct ExamPlayerView: View {
     @ViewBuilder
     private func questionImage(_ path: String, block: String, question: ExamQuestion) -> some View {
         if let url = APIClient.shared.frameURL(path) {
-            AsyncImage(url: url) { phase in
+            RemoteImage(url: url, retryToken: imageReloadToken) { phase in
                 switch phase {
                 case .success(let image):
                     questionInkBlock(block, question: question) {
@@ -1847,7 +1862,12 @@ private struct ExamPlayerView: View {
                         }
                     }
                 case .failure:
-                    Text("图片加载失败").foregroundStyle(Theme.muted)
+                    Button("图片加载失败，点按重试") {
+                        imageReloadToken += 1
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(Theme.muted)
+                    .padding(.vertical, 8)
                 default:
                     ProgressView().frame(maxWidth: .infinity, minHeight: 72)
                 }
@@ -2112,7 +2132,7 @@ private struct OriginalPdfQuestion: View {
             if let url = APIClient.shared.frameURL(
                 "/api/materials/\(source.materialId)/page-images/\(page)"
             ) {
-                AsyncImage(url: url) { phase in
+                RemoteImage(url: url) { phase in
                     switch phase {
                     case .success(let image):
                         if let annotateImage {
@@ -2438,12 +2458,16 @@ struct ReportView: View {
             if let paths = feedback.materialImages, !paths.isEmpty {
                 ForEach(paths, id: \.self) { path in
                     if let url = APIClient.shared.frameURL(path) {
-                        AsyncImage(url: url) { image in
-                            image.resizable().scaledToFit()
-                        } placeholder: {
-                            RoundedRectangle(cornerRadius: 10)
-                                .fill(Theme.line.opacity(0.3))
-                                .frame(height: 160)
+                        RemoteImage(url: url) { phase in
+                            if let image = phase.image {
+                                image.resizable().scaledToFit()
+                            } else if phase.error != nil {
+                                Text("图片加载失败").font(.caption).foregroundStyle(Theme.muted)
+                            } else {
+                                RoundedRectangle(cornerRadius: 10)
+                                    .fill(Theme.line.opacity(0.3))
+                                    .frame(height: 160)
+                            }
                         }
                         .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
@@ -2458,12 +2482,16 @@ struct ReportView: View {
                 .fixedSize(horizontal: false, vertical: true)
             if let path = feedback.imageURL,
                let url = APIClient.shared.frameURL(path) {
-                AsyncImage(url: url) { image in
-                    image.resizable().scaledToFit()
-                } placeholder: {
-                    RoundedRectangle(cornerRadius: 10)
-                        .fill(Theme.line.opacity(0.3))
-                        .frame(height: 160)
+                RemoteImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFit()
+                    } else if phase.error != nil {
+                        Text("图片加载失败").font(.caption).foregroundStyle(Theme.muted)
+                    } else {
+                        RoundedRectangle(cornerRadius: 10)
+                            .fill(Theme.line.opacity(0.3))
+                            .frame(height: 160)
+                    }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 10))
             }
@@ -2620,7 +2648,7 @@ struct ReportView: View {
             if let path = review.sourceURL, let url = APIClient.shared.frameURL(path) {
                 let label = review.sourcePageVerified == true || review.status == "ready" ? "查看原题" : "查看候选页"
                 DisclosureGroup("\(label) · PDF 第 \(review.sourcePage ?? 0) 页") {
-                    AsyncImage(url: url) { phase in
+                    RemoteImage(url: url) { phase in
                         if let image = phase.image {
                             image.resizable().scaledToFit()
                         } else if phase.error != nil {

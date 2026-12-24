@@ -49,7 +49,7 @@ struct QuestionSourceImage: View {
 
     var body: some View {
         if !path.isEmpty, let url = APIClient.shared.frameURL(path) {
-            AsyncImage(url: url) { phase in
+            RemoteImage(url: url) { phase in
                 if let image = phase.image {
                     image.resizable().scaledToFit()
                 } else if phase.error != nil {

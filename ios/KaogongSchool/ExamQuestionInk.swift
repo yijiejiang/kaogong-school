@@ -226,6 +226,7 @@ struct ExamImagePreview: View {
     @State private var revision = 0
     @State private var hasInk = false
     @State private var prepared = false
+    @State private var loadToken = 0
 
     private var canAnnotate: Bool {
         request.imageRect.width > 1 && request.imageRect.height > 1
@@ -259,7 +260,11 @@ struct ExamImagePreview: View {
                         ZoomableExamImage(image: image)
                     }
                 } else if failed {
-                    ContentUnavailableView("图片加载失败", systemImage: "photo")
+                    VStack(spacing: 12) {
+                        ContentUnavailableView("图片加载失败", systemImage: "photo")
+                        Button("重试") { loadToken += 1 }
+                            .buttonStyle(.bordered)
+                    }
                 } else {
                     ProgressView()
                 }
@@ -273,17 +278,16 @@ struct ExamImagePreview: View {
                 }
             }
         }
-        .task(id: request.id) {
-            do {
-                let (data, _) = try await URLSession.shared.data(from: request.url)
-                guard !Task.isCancelled else { return }
-                let loaded = UIImage(data: data)
-                image = loaded
-                failed = loaded == nil
-                if let loaded { prepareDrawing(for: loaded) }
-            } catch {
+        .task(id: "\(request.id)|\(loadToken)") {
+            failed = false
+            guard let loaded = await RemoteImageLoader.shared.load(request.url) else {
                 if !Task.isCancelled { failed = true }
+                return
             }
+            guard !Task.isCancelled else { return }
+            image = loaded
+            failed = false
+            prepareDrawing(for: loaded)
         }
         .onDisappear {
             store.flush()

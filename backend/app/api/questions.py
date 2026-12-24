@@ -20,7 +20,7 @@ from app.rag.page_images import render_pages
 from app.services.deepseek_tools import resolve_config
 from app.services.paper_images import crop_question
 from app.services.paper_set_verification import verified_question_ids
-from app.services.question_assets import material_images
+from app.services.question_assets import material_images, question_image_url
 from app.services.question_context import (
     context_gap,
     context_payload,
@@ -140,9 +140,7 @@ def _question_out(row: Question, contexts: dict | None = None) -> QuestionOut:
         paper_set_id=row.paper_set_id,
         review_reason=reason,
         **context,
-        image_url=(
-            f"/api/questions/{row.id}/image" if row.image_path else ""
-        ),
+        image_url=question_image_url(row),
         page_image_url=(
             f"/api/questions/{row.id}/page-image" if has_page else ""
         ),
@@ -271,6 +269,7 @@ async def _question_page_image(
 async def question_image(
     question_id: str,
     db: Annotated[AsyncSession, Depends(get_db)],
+    v: str = "",
 ) -> FileResponse:
     row = await db.get(Question, question_id)
     if row is None or not row.image_path:
@@ -279,10 +278,12 @@ async def question_image(
     path = (root / row.image_path).resolve()
     if root not in path.parents or not path.is_file():
         raise HTTPException(status_code=404, detail="题目图片不存在。")
-    return FileResponse(
-        path,
-        headers={"Cache-Control": "no-cache"},
+    headers = (
+        {"Cache-Control": "public, max-age=31536000, immutable"}
+        if v
+        else {"Cache-Control": "public, max-age=3600"}
     )
+    return FileResponse(path, headers=headers)
 
 
 @router.get("/{question_id}/page-image")

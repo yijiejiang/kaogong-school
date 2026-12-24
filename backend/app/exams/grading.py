@@ -25,7 +25,11 @@ from app.db.models import (
 from app.schemas.settings import LlmSettings
 from app.services.llm import normalize_model, role_model_config
 from app.services.llm_json import extract_json as _extract_json
-from app.services.question_assets import PAPER_ORIGINAL_SOURCE, material_images
+from app.services.question_assets import (
+    PAPER_ORIGINAL_SOURCE,
+    material_images,
+    question_image_url,
+)
 from app.services.question_context import context_payload, load_question_contexts
 from app.services.question_validation import answer_choices, objective_answer
 from app.services.settings_service import load_llm_settings
@@ -510,11 +514,7 @@ async def grade_attempt(
             "max_score": round(link.score, 1),
             "explanation": "" if original_only else question.explanation,
             "gradable": gradable_question,
-            "image_url": (
-                f"/api/questions/{question.id}/image"
-                if question.image_path
-                else ""
-            ),
+            "image_url": question_image_url(question),
             "material_images": material_images(question),
             **context_payload(question, contexts),
             "question_no": question.question_no,

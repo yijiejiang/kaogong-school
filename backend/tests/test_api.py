@@ -1019,8 +1019,11 @@ def test_question_manual_crop() -> None:
         assert cropped.status_code == 200
         body = cropped.json()
         assert body["crop_bbox"] == [0.1, 0.2, 0.8, 0.7]
-        assert body["image_url"].endswith("/image")
-        assert client.get(body["image_url"]).status_code == 200
+        assert body["image_url"].split("?")[0].endswith("/image")
+        assert "?v=" in body["image_url"]
+        image_response = client.get(body["image_url"])
+        assert image_response.status_code == 200
+        assert "immutable" in image_response.headers.get("cache-control", "")
 
         bad = client.post(
             "/api/questions/q-crop-test/crop",
