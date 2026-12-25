@@ -46,6 +46,12 @@ struct CostView: View {
                         statRow("Token", formatTokens(usage.totals.totalTokens), "")
                     }
 
+                    if let daily = usage.daily, !daily.isEmpty {
+                        Section("每日费用") {
+                            dailyChart(daily)
+                        }
+                    }
+
                     if let billing, !billing.sources.isEmpty {
                         Section("已接入渠道") {
                             ForEach(billing.sources) { source in
@@ -134,6 +140,31 @@ struct CostView: View {
                         }
                     }
 
+                    if let recent = usage.recent, !recent.isEmpty {
+                        Section("最近调用") {
+                            ForEach(recent) { item in
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack {
+                                        Text(item.roleLabel)
+                                            .font(.caption.weight(.semibold))
+                                        Text(item.model.isEmpty ? "—" : item.model)
+                                            .font(.caption2)
+                                            .foregroundStyle(Theme.muted)
+                                            .lineLimit(1)
+                                        Spacer()
+                                        Text(item.billingMode == "monthly" ? "包月" : currency(item.cost))
+                                            .font(.caption.weight(.medium))
+                                    }
+                                    Text("\(item.providerLabel) · \(formatTokens(item.totalTokens)) token · \(item.createdAt.prefix(16).replacingOccurrences(of: "T", with: " "))")
+                                        .font(.caption2)
+                                        .foregroundStyle(Theme.muted)
+                                        .lineLimit(1)
+                                }
+                                .padding(.vertical, 1)
+                            }
+                        }
+                    }
+
                     Section("DeepSeek 官方价目") {
                         priceRow("flash 输入/输出（高峰）", "¥2 / ¥8 每百万")
                         priceRow("flash 输入/输出（空闲）", "¥1 / ¥4 每百万")
@@ -142,6 +173,25 @@ struct CostView: View {
                         priceRow("Search / Fetch", "¥5 / 1000 次")
                         priceRow("OCR", "¥1.5 / 1000 页")
                         priceRow("ASR", "¥0.39 / 小时")
+                    }
+
+                    if let go = billing?.priceCatalog?.opencodeGo {
+                        Section("OpenCode Go 订阅") {
+                            if let plans = go.plans, !plans.isEmpty {
+                                ForEach(plans.keys.sorted(), id: \.self) { key in
+                                    priceRow(key, plans[key] ?? "")
+                                }
+                            }
+                            if let note = go.note, !note.isEmpty {
+                                Text(note)
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.muted)
+                            }
+                            if let source = go.source, let url = URL(string: source) {
+                                Link("查看官方价格", destination: url)
+                                    .font(.caption)
+                            }
+                        }
                     }
 
                     Section {
@@ -179,6 +229,33 @@ struct CostView: View {
             Spacer()
             Text(value).font(.caption.weight(.medium))
         }
+    }
+
+    private func dailyChart(_ days: [UsageSummary.Day]) -> some View {
+        let peak = max(days.map(\.cost).max() ?? 0, 0.0001)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .bottom, spacing: days.count > 60 ? 1 : 2) {
+                ForEach(days) { day in
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(day.cost > 0 ? Theme.accent.opacity(0.85) : Theme.line.opacity(0.45))
+                        .frame(height: day.cost > 0 ? max(3, CGFloat(day.cost / peak) * 72) : 2)
+                        .frame(maxWidth: .infinity)
+                        .accessibilityLabel("\(day.date) · \(currency(day.cost))")
+                }
+            }
+            .frame(height: 74, alignment: .bottom)
+            HStack {
+                Text(days.first?.date.prefix(10) ?? "")
+                Spacer()
+                Text(days.last?.date.prefix(10) ?? "")
+            }
+            .font(.caption2)
+            .foregroundStyle(Theme.muted)
+            Text("每日按量费用估算，悬浮或朗读可查看具体日期。")
+                .font(.caption2)
+                .foregroundStyle(Theme.muted)
+        }
+        .padding(.vertical, 4)
     }
 
     private func sourceDetail(_ source: BillingOverview.Source) -> String {

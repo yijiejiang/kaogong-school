@@ -174,6 +174,32 @@ actor APIClient {
         )
     }
 
+    func saveChatSettings(singleAssistant: Bool) async throws -> SettingsBundle.Chat {
+        try await send(
+            "/api/settings/chat",
+            method: "PATCH",
+            query: ["user_id": userId],
+            json: ["single_assistant": singleAssistant]
+        )
+    }
+
+    func testLlm(
+        llm: SettingsPayload.LLMPayload,
+        role: String? = nil,
+        kind: String? = nil
+    ) async throws -> SettingsTestResult {
+        struct TestRequest: Encodable {
+            let llm: SettingsPayload.LLMPayload
+            let role: String?
+            let kind: String?
+        }
+        return try await send(
+            "/api/settings/test",
+            method: "POST",
+            body: TestRequest(llm: llm, role: role, kind: kind)
+        )
+    }
+
     func transcribeAudio(
         data: Data,
         filename: String,
@@ -553,6 +579,15 @@ actor APIClient {
         try await get("/api/plan/week", query: ["user_id": userId])
     }
 
+    func generateWeekPlan() async throws -> WeekPlan {
+        try await send(
+            "/api/plan/generate",
+            method: "POST",
+            query: ["user_id": userId],
+            json: [:]
+        )
+    }
+
     func toggleTask(id: String, done: Bool) async throws {
         struct Response: Decodable { let id: String }
         let _: Response = try await send(
@@ -632,16 +667,76 @@ actor APIClient {
         try await send("/api/questions/\(id)/context/recheck", method: "POST", json: [:])
     }
 
+    func cropQuestion(id: String, bbox: [Double]) async throws -> BankQuestion {
+        try await send(
+            "/api/questions/\(id)/crop",
+            method: "POST",
+            json: ["bbox": bbox]
+        )
+    }
+
     func materialDetail(id: String) async throws -> MaterialDetail {
         try await get("/api/materials/\(id)")
     }
 
-    func reindexMaterial(id: String) async throws -> MaterialItem {
-        try await send(
+    func materialCoverage(id: String) async throws -> MaterialCoverage {
+        try await get("/api/materials/\(id)/coverage")
+    }
+
+    func reindexMaterial(
+        id: String,
+        pdfMode: String? = nil,
+        ocrEngine: String? = nil,
+        pages: [Int]? = nil,
+        retryIncomplete: Bool = false,
+        indexPaper: Bool = false,
+        detectPaper: Bool = false,
+        retryAnswers: Bool = false,
+        rematchAnswers: Bool = false
+    ) async throws -> MaterialItem {
+        var payload: [String: Any] = [:]
+        if let pdfMode, !pdfMode.isEmpty { payload["pdf_mode"] = pdfMode }
+        if let ocrEngine, !ocrEngine.isEmpty { payload["ocr_engine"] = ocrEngine }
+        if let pages, !pages.isEmpty { payload["pages"] = pages }
+        if retryIncomplete { payload["retry_incomplete"] = true }
+        if indexPaper { payload["index_paper"] = true }
+        if detectPaper { payload["detect_paper"] = true }
+        if retryAnswers { payload["retry_answers"] = true }
+        if rematchAnswers { payload["rematch_answers"] = true }
+        return try await send(
             "/api/materials/\(id)/reindex",
             method: "POST",
-            json: [:]
+            json: payload
         )
+    }
+
+    func attachMaterialAnswers(
+        materialId: String,
+        data: Data,
+        filename: String,
+        mimeType: String = "application/pdf"
+    ) async throws -> MaterialItem {
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var body = Data()
+        func append(_ text: String) { body.append(Data(text.utf8)) }
+        append("--\(boundary)\r\n")
+        append(
+            "Content-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\n"
+        )
+        append("Content-Type: \(mimeType)\r\n\r\n")
+        body.append(data)
+        append("\r\n--\(boundary)--\r\n")
+        var request = URLRequest(url: try url("/api/materials/\(materialId)/answers"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 300
+        request.setValue(
+            "multipart/form-data; boundary=\(boundary)",
+            forHTTPHeaderField: "Content-Type"
+        )
+        request.httpBody = body
+        let (responseData, response) = try await URLSession.shared.data(for: request)
+        try check(response, data: responseData)
+        return try decoder.decode(MaterialItem.self, from: responseData)
     }
 
     func deleteMaterial(id: String) async throws {
@@ -742,6 +837,7 @@ actor APIClient {
     func createKnowledgeUnit(
         title: String,
         summary: String,
+        definition: String = "",
         steps: [String],
         pitfalls: [String],
         variants: [String],
@@ -753,6 +849,7 @@ actor APIClient {
             json: [
                 "title": title,
                 "summary": summary,
+                "definition": definition,
                 "steps": steps,
                 "pitfalls": pitfalls,
                 "variants": variants,
@@ -850,12 +947,16 @@ actor APIClient {
         )
     }
 
-    func extractMaterialUnits(materialId: String) async throws -> ExtractionResult {
+    func extractMaterialUnits(materialId: String) async throws -> ExtractJobAccepted {
         try await send(
             "/api/knowledge/extract/\(materialId)",
             method: "POST",
             json: [:]
         )
+    }
+
+    func knowledgeExtractJob(id: String) async throws -> KnowledgeExtractJobState {
+        try await get("/api/knowledge/extract/jobs/\(id)")
     }
 
     func skillMap(origin: String? = nil) async throws -> SkillMapResponse {
@@ -882,7 +983,10 @@ actor APIClient {
         answerData: Data? = nil,
         answerFilename: String? = nil,
         answerMimeType: String? = nil,
-        extractQuestions: Bool = true
+        extractQuestions: Bool = true,
+        pdfMode: String = "auto",
+        ocrEngine: String = "deepseek",
+        paperBook: Bool = false
     ) async throws -> MaterialItem {
         let boundary = "Boundary-\(UUID().uuidString)"
         var request = URLRequest(url: try url("/api/materials/upload"))
@@ -906,6 +1010,24 @@ actor APIClient {
                 .data(using: .utf8)!
         )
         body.append((answerData == nil && extractQuestions ? "true" : "false").data(using: .utf8)!)
+        body.append("\r\n--\(boundary)\r\n".data(using: .utf8)!)
+        body.append(
+            "Content-Disposition: form-data; name=\"pdf_mode\"\r\n\r\n"
+                .data(using: .utf8)!
+        )
+        body.append(pdfMode.data(using: .utf8)!)
+        body.append("\r\n--\(boundary)\r\n".data(using: .utf8)!)
+        body.append(
+            "Content-Disposition: form-data; name=\"ocr_engine\"\r\n\r\n"
+                .data(using: .utf8)!
+        )
+        body.append(ocrEngine.data(using: .utf8)!)
+        body.append("\r\n--\(boundary)\r\n".data(using: .utf8)!)
+        body.append(
+            "Content-Disposition: form-data; name=\"paper_book\"\r\n\r\n"
+                .data(using: .utf8)!
+        )
+        body.append((paperBook ? "true" : "false").data(using: .utf8)!)
         body.append("\r\n".data(using: .utf8)!)
 
         if let answerData, let answerFilename {
@@ -928,11 +1050,21 @@ actor APIClient {
         return try decoder.decode(MaterialItem.self, from: responseData)
     }
 
-    func importURL(_ value: String) async throws -> MaterialItem {
+    func importURL(
+        _ value: String,
+        extractQuestions: Bool = true,
+        pdfMode: String = "auto",
+        ocrEngine: String = "deepseek"
+    ) async throws -> MaterialItem {
         try await send(
             "/api/materials/import-url",
             method: "POST",
-            json: ["url": value]
+            json: [
+                "url": value,
+                "extract_questions": extractQuestions,
+                "pdf_mode": pdfMode,
+                "ocr_engine": ocrEngine,
+            ]
         )
     }
 

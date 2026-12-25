@@ -4,7 +4,9 @@ struct DashboardView: View {
     @State private var overview: AnalyticsOverview?
     @State private var plan: WeekPlan?
     @State private var usage: UsageSummary?
+    @State private var weekly: WeeklyReport?
     @State private var loading = true
+    @State private var planGenerating = false
     @State private var error: String?
 
     var body: some View {
@@ -16,9 +18,20 @@ struct DashboardView: View {
                             .frame(maxWidth: .infinity)
                             .padding(.top, 60)
                     } else if let overview {
+                        profileCard(overview)
                         StudyPeriodDashboard()
                         stats(overview.stats)
+                        if !overview.modules.isEmpty {
+                            moduleCard(overview.modules)
+                        }
+                        if let trend = overview.trend, !trend.isEmpty {
+                            trendCard(trend)
+                        }
                         weakPoints(overview.weakPoints)
+                        weeklyCard
+                        if let mastery = overview.mastery, !mastery.isEmpty {
+                            heatmapCard(mastery)
+                        }
                         planCard
                         usageCard
                     } else if let error {
@@ -67,14 +80,235 @@ struct DashboardView: View {
             async let overviewTask = APIClient.shared.analytics()
             async let planTask = APIClient.shared.weekPlan()
             async let usageTask = APIClient.shared.usage()
+            async let weeklyTask = APIClient.shared.weeklyReport()
             overview = try await overviewTask
             plan = try await planTask
             usage = try await usageTask
+            weekly = try? await weeklyTask
             error = nil
         } catch {
             self.error = error.localizedDescription
         }
         loading = false
+    }
+
+    private func profileCard(_ overview: AnalyticsOverview) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text(overview.profile?.name.isEmpty == false ? (overview.profile?.name ?? "同学") : "同学")
+                    .font(.headline)
+                if let profile = overview.profile, !profile.targetExam.isEmpty {
+                    Text(profile.targetExam)
+                        .font(.caption2)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Theme.accentSoft)
+                        .foregroundStyle(Theme.accent)
+                        .clipShape(Capsule())
+                }
+                Spacer()
+                if let days = overview.examCountdownDays {
+                    Text(days >= 0 ? "距考试 \(days) 天" : "考试日期已过")
+                        .font(.caption)
+                        .foregroundStyle(days >= 0 ? Theme.accent : .orange)
+                }
+            }
+            if let profile = overview.profile {
+                Text("每天 \(profile.dailyMinutes) 分钟" + (profile.examDate.isEmpty ? "" : " · 考试日期 \(profile.examDate)"))
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+            }
+            if let alerts = overview.alerts, !alerts.isEmpty {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(alerts) { alert in
+                        HStack(alignment: .top, spacing: 5) {
+                            Image(systemName: alert.level == "warning"
+                                ? "exclamationmark.triangle.fill" : "target")
+                                .font(.caption2)
+                                .foregroundStyle(alert.level == "warning" ? .orange : Theme.accent)
+                            Text(alert.text)
+                                .font(.caption2)
+                                .foregroundStyle(alert.level == "warning" ? Color(red: 0.54, green: 0.42, blue: 0.14) : Theme.muted)
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.paper)
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.line))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func moduleCard(_ modules: [AnalyticsOverview.Module]) -> some View {
+        let radarModules = modules.filter { $0.subject == "行测" }
+        let chartModules = radarModules.isEmpty ? modules : radarModules
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("模块掌握度").font(.headline)
+                Spacer()
+                Text("0–100").font(.caption2).foregroundStyle(Theme.muted)
+            }
+            ModuleRadarChart(modules: chartModules)
+                .frame(maxWidth: 280, maxHeight: 240)
+                .frame(maxWidth: .infinity)
+            VStack(spacing: 10) {
+                ForEach(modules) { module in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("\(module.subject) · \(module.module)")
+                                .font(.caption.weight(.medium))
+                            Spacer()
+                            Text(module.score.map { String(format: "%.0f", $0) } ?? "待评估")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.muted)
+                        }
+                        GeometryReader { geometry in
+                            ZStack(alignment: .leading) {
+                                Capsule().fill(Theme.line.opacity(0.45))
+                                Capsule()
+                                    .fill(Theme.accent)
+                                    .frame(width: geometry.size.width * CGFloat(max(0, min(100, module.score ?? 0)) / 100))
+                            }
+                        }
+                        .frame(height: 6)
+                        Text("已练 \(module.practiced ?? 0)/\(module.kpCount ?? 0) 个知识点 · \(module.attempts ?? 0) 题")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.muted)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.paper)
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.line))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func trendCard(_ points: [AnalyticsOverview.TrendPoint]) -> some View {
+        let hasAttempts = points.contains { $0.attempts > 0 }
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("最近 14 天得分率").font(.headline)
+                Spacer()
+                Text("按天统计").font(.caption2).foregroundStyle(Theme.muted)
+            }
+            HStack(alignment: .bottom, spacing: 4) {
+                ForEach(points) { point in
+                    VStack(spacing: 4) {
+                        GeometryReader { geometry in
+                            VStack(spacing: 0) {
+                                Spacer(minLength: 0)
+                                RoundedRectangle(cornerRadius: 2)
+                                    .fill(point.attempts > 0 ? Theme.accent.opacity(0.8) : Theme.line.opacity(0.4))
+                                    .frame(
+                                        height: point.attempts > 0
+                                            ? max(4, geometry.size.height * CGFloat(max(0, min(100, point.accuracy)) / 100))
+                                            : 4
+                                    )
+                            }
+                        }
+                        .frame(height: 88)
+                        Text(point.label)
+                            .font(.system(size: 8))
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("\(point.date)，\(point.attempts) 次，得分率 \(Int(point.accuracy))%")
+                }
+            }
+            Text(hasAttempts ? "每根柱 = 当天得分率" : "最近还没有练习记录")
+                .font(.caption2)
+                .foregroundStyle(Theme.muted)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.paper)
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.line))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func heatmapCard(_ items: [AnalyticsOverview.MasteryItem]) -> some View {
+        let grouped = Dictionary(grouping: items, by: \.module)
+            .sorted { $0.key < $1.key }
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("知识点热力图").font(.headline)
+                Spacer()
+                Text("颜色越深越熟练").font(.caption2).foregroundStyle(Theme.muted)
+            }
+            ForEach(grouped, id: \.key) { module, list in
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(module).font(.caption2.weight(.medium)).foregroundStyle(Theme.muted)
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 88), spacing: 4, alignment: .leading)],
+                        alignment: .leading,
+                        spacing: 4
+                    ) {
+                        ForEach(list) { item in
+                            let style = masteryStyle(score: item.score, status: item.status)
+                            Text(item.knowledgePointName)
+                                .font(.system(size: 10))
+                                .lineLimit(1)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 3)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(style.background)
+                                .foregroundStyle(style.foreground)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 5).stroke(style.border)
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 5))
+                                .accessibilityLabel("\(item.knowledgePointName)，\(item.score.map { "\(Int($0)) 分" } ?? "未练习")")
+                        }
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.paper)
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.line))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func masteryStyle(score: Double?, status: String) -> (
+        foreground: Color, background: Color, border: Color
+    ) {
+        guard status != "unpracticed", let score else {
+            return (Theme.muted, Theme.line.opacity(0.25), Theme.line.opacity(0.5))
+        }
+        if score < 40 {
+            return (
+                Color(red: 0.62, green: 0.18, blue: 0.14),
+                Color(red: 0.98, green: 0.91, blue: 0.89),
+                Color(red: 0.94, green: 0.76, blue: 0.72)
+            )
+        }
+        if score < 60 {
+            return (
+                Color(red: 0.54, green: 0.42, blue: 0.14),
+                Color(red: 1.0, green: 0.96, blue: 0.87),
+                Color(red: 0.94, green: 0.85, blue: 0.66)
+            )
+        }
+        if score < 80 {
+            return (
+                Color(red: 0.16, green: 0.40, blue: 0.31),
+                Color(red: 0.93, green: 0.97, blue: 0.95),
+                Color(red: 0.73, green: 0.85, blue: 0.80)
+            )
+        }
+        return (
+            Color(red: 0.14, green: 0.36, blue: 0.29),
+            Color(red: 0.86, green: 0.94, blue: 0.90),
+            Color(red: 0.56, green: 0.75, blue: 0.66)
+        )
     }
 
     private func stats(_ stats: AnalyticsOverview.Stats) -> some View {
@@ -145,21 +379,68 @@ struct DashboardView: View {
         .clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
+    private var weeklyCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("本周周报").font(.headline)
+                Spacer()
+                NavigationLink("查看详情") {
+                    WeeklyReportView()
+                }
+                .font(.caption)
+            }
+            if let weekly {
+                Text("\(weekly.period_start) ~ \(weekly.period_end)")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+                Text(weekly.summary)
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(3)
+                HStack(spacing: 12) {
+                    Text("\(weekly.questions) 题")
+                    Text("得分率 \(String(format: "%.0f%%", weekly.accuracy))")
+                    Text("错题 \(weekly.wrong_count)")
+                    Text("计划 \(weekly.plan_done)/\(weekly.plan_total)")
+                }
+                .font(.caption2)
+                .foregroundStyle(Theme.ink)
+            } else {
+                Text("还没有周报。完成一次练习后，这里会自动生成本周总结。")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.paper)
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.line))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+    }
+
     private var planCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
+            HStack(spacing: 8) {
                 Text("本周计划")
                     .font(.headline)
                 Spacer()
-                if let plan {
-                    Text("\(plan.adherence.done)/\(plan.adherence.total)")
-                        .font(.caption)
-                        .foregroundStyle(Theme.muted)
+                if planGenerating {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button(plan?.tasks.isEmpty == false ? "重新生成" : "生成本周计划") {
+                        Task { await generatePlan() }
+                    }
+                    .font(.caption)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
             }
             if let plan {
                 Text(plan.goal)
                     .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                Text("完成 \(plan.adherence.done)/\(plan.adherence.total)")
+                    .font(.caption2)
                     .foregroundStyle(Theme.muted)
                 ForEach(plan.tasks.prefix(8)) { task in
                     Button {
@@ -185,7 +466,7 @@ struct DashboardView: View {
                     .buttonStyle(.plain)
                 }
             } else {
-                Text("还没有本周计划。可以在对话里让督导老师生成。")
+                Text("还没有本周计划。点右上方「生成本周计划」，会按薄弱点和复习到期自动安排。")
                     .font(.caption)
                     .foregroundStyle(Theme.muted)
             }
@@ -249,6 +530,111 @@ struct DashboardView: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    private func generatePlan() async {
+        planGenerating = true
+        error = nil
+        defer { planGenerating = false }
+        do {
+            plan = try await APIClient.shared.generateWeekPlan()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+}
+
+private struct ModuleRadarChart: View {
+    let modules: [AnalyticsOverview.Module]
+
+    private func point(
+        value: Double, index: Int, count: Int, center: CGPoint, radius: CGFloat
+    ) -> CGPoint {
+        let angle = -CGFloat.pi / 2 + 2 * CGFloat.pi * CGFloat(index) / CGFloat(max(count, 1))
+        let distance = radius * CGFloat(max(0, min(100, value)) / 100)
+        return CGPoint(
+            x: center.x + cos(angle) * distance,
+            y: center.y + sin(angle) * distance
+        )
+    }
+
+    private func fullPoint(
+        index: Int, count: Int, center: CGPoint, radius: CGFloat
+    ) -> CGPoint {
+        point(value: 100, index: index, count: count, center: center, radius: radius)
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let side = min(geometry.size.width, geometry.size.height)
+            let center = CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2)
+            let radius = side * 0.32
+            let count = max(modules.count, 1)
+            ZStack {
+                Canvas { context, _ in
+                    for scale in [0.25, 0.5, 0.75, 1.0] {
+                        var ring = Path()
+                        for index in 0..<count {
+                            let p = point(
+                                value: 100 * scale, index: index, count: count,
+                                center: center, radius: radius
+                            )
+                            if index == 0 { ring.move(to: p) } else { ring.addLine(to: p) }
+                        }
+                        ring.closeSubpath()
+                        context.stroke(ring, with: .color(Theme.line), lineWidth: 1)
+                    }
+                    for index in 0..<count {
+                        var spoke = Path()
+                        spoke.move(to: center)
+                        spoke.addLine(to: fullPoint(index: index, count: count, center: center, radius: radius))
+                        context.stroke(spoke, with: .color(Theme.line), lineWidth: 1)
+                    }
+                    if !modules.isEmpty {
+                        var shape = Path()
+                        for (index, module) in modules.enumerated() {
+                            let p = point(
+                                value: module.score ?? 0, index: index, count: count,
+                                center: center, radius: radius
+                            )
+                            if index == 0 { shape.move(to: p) } else { shape.addLine(to: p) }
+                        }
+                        shape.closeSubpath()
+                        context.fill(shape, with: .color(Theme.accent.opacity(0.16)))
+                        context.stroke(shape, with: .color(Theme.accent), lineWidth: 2)
+                        for (index, module) in modules.enumerated() {
+                            let p = point(
+                                value: module.score ?? 0, index: index, count: count,
+                                center: center, radius: radius
+                            )
+                            context.fill(
+                                Path(ellipseIn: CGRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6)),
+                                with: .color(Theme.accent)
+                            )
+                        }
+                    }
+                }
+                ForEach(Array(modules.enumerated()), id: \.element.id) { index, module in
+                    let labelPoint = point(
+                        value: 100, index: index, count: count, center: center,
+                        radius: radius + 22
+                    )
+                    Text(module.module)
+                        .font(.system(size: 10))
+                        .foregroundStyle(Theme.muted)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .frame(maxWidth: 72)
+                        .position(labelPoint)
+                }
+                if !modules.contains(where: { ($0.score ?? 0) > 0 }) {
+                    Text("还没有模块数据")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+        }
+        .frame(minHeight: 200)
     }
 }
 

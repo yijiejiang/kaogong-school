@@ -1036,25 +1036,32 @@ private struct PaperQuestionEditor: View {
             HStack {
                 Text(draft.number.isEmpty ? "未编号" : "第 \(draft.number) 题")
                     .font(.caption.bold())
-                Text(draft.type == "short" ? "主观" : "客观")
-                    .font(.caption2)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Theme.line.opacity(0.4))
-                    .clipShape(Capsule())
+                Picker("题型", selection: $draft.type) {
+                    Text("单选").tag("single")
+                    Text("多选").tag("multiple")
+                    Text("主观").tag("short")
+                }
+                .pickerStyle(.menu)
+                .font(.caption2)
+                .disabled(!editable)
                 Spacer()
                 Toggle("入库", isOn: $draft.included)
                     .labelsHidden()
                     .disabled(!editable)
             }
+            TextField("模块", text: $draft.module)
+                .font(.caption)
+                .textFieldStyle(.roundedBorder)
             if !draft.cropURL.isEmpty,
                let url = APIClient.shared.frameURL(draft.cropURL) {
-                AsyncImage(url: url) { image in
-                    image.resizable().scaledToFit()
-                } placeholder: {
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Theme.line.opacity(0.3))
-                        .frame(height: 120)
+                RemoteImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFit()
+                    } else {
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(Theme.line.opacity(0.3))
+                            .frame(height: 120)
+                    }
                 }
                 .frame(maxHeight: 220)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -1066,10 +1073,57 @@ private struct PaperQuestionEditor: View {
                     RoundedRectangle(cornerRadius: 6).stroke(Theme.line)
                 )
             if draft.type != "short" {
-                ForEach(draft.options) { option in
-                    HStack {
-                        Text(option.key).font(.caption.bold())
-                        MathText(content: option.text).font(.caption)
+                ForEach(draft.options.indices, id: \.self) { index in
+                    HStack(spacing: 6) {
+                        TextField(
+                            "A",
+                            text: Binding(
+                                get: { draft.options[index].key },
+                                set: { key in
+                                    draft.options[index] = ExamOption(
+                                        key: key,
+                                        text: draft.options[index].text
+                                    )
+                                }
+                            )
+                        )
+                        .frame(width: 38)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                        TextField(
+                            "选项内容",
+                            text: Binding(
+                                get: { draft.options[index].text },
+                                set: { text in
+                                    draft.options[index] = ExamOption(
+                                        key: draft.options[index].key,
+                                        text: text
+                                    )
+                                }
+                            )
+                        )
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                        if editable {
+                            Button(role: .destructive) {
+                                draft.options.remove(at: index)
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                if editable {
+                    Button {
+                        let next = String(
+                            UnicodeScalar(65 + min(draft.options.count, 25))!
+                        )
+                        draft.options.append(ExamOption(key: next, text: ""))
+                    } label: {
+                        Label("添加选项", systemImage: "plus")
+                            .font(.caption)
                     }
                 }
             }
@@ -1101,6 +1155,55 @@ private struct PaperQuestionEditor: View {
                 TextField("满分", value: $draft.maxScore, format: .number)
                     .keyboardType(.decimalPad)
                     .textFieldStyle(.roundedBorder)
+            }
+            if draft.type == "short" {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("评分点").font(.caption2.bold())
+                    ForEach(draft.rubric.indices, id: \.self) { index in
+                        HStack(spacing: 6) {
+                            TextField(
+                                "评分点",
+                                text: Binding(
+                                    get: { draft.rubric[index].point },
+                                    set: { draft.rubric[index].point = $0 }
+                                )
+                            )
+                            .textFieldStyle(.roundedBorder)
+                            .font(.caption)
+                            TextField(
+                                "分值",
+                                value: Binding(
+                                    get: { draft.rubric[index].score },
+                                    set: { draft.rubric[index].score = $0 }
+                                ),
+                                format: .number
+                            )
+                            .keyboardType(.decimalPad)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 54)
+                            .font(.caption)
+                            if editable {
+                                Button(role: .destructive) {
+                                    draft.rubric.remove(at: index)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.caption)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    if editable {
+                        Button {
+                            draft.rubric.append(
+                                RubricPoint(point: "", score: 1)
+                            )
+                        } label: {
+                            Label("添加评分点", systemImage: "plus")
+                                .font(.caption)
+                        }
+                    }
+                }
             }
             TextField("评语/讲解", text: $draft.comment, axis: .vertical)
                 .font(.caption)

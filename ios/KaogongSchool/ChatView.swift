@@ -1,5 +1,6 @@
 import AVFoundation
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 final class SpeechReader: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
@@ -720,13 +721,7 @@ struct ChatView: View {
                 filename: url.lastPathComponent,
                 mimeType: type?.preferredMIMEType ?? "application/octet-stream"
             )
-            store.messages.append(
-                ChatMessage(
-                    role: .system,
-                    author: "collector",
-                    content: "已上传《\(material.title)》，入库完成后可在「知识 → 资料」查看。"
-                )
-            )
+            store.send("我上传了资料《\(material.title)》，请资料搜集老师帮我确认入库结果。")
         } catch {
             uploadError = error.localizedDescription
         }
@@ -795,6 +790,7 @@ private struct MessageRow: View {
     let onQuote: (ChatQuote) -> Void
     let onJumpQuote: (ChatQuote) -> Void
     @State private var favoriteState: FavoriteState = .idle
+    @State private var copied = false
 
     var body: some View {
         switch message.role {
@@ -825,19 +821,32 @@ private struct MessageRow: View {
                     .background(Theme.solid)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
                 if !message.content.isEmpty {
-                    Button {
-                        onQuote(ChatQuote(
-                            messageId: message.id,
-                            author: message.author,
-                            excerpt: quoteExcerpt(message.content)
-                        ))
-                    } label: {
-                        Label("引用", systemImage: "quote.opening")
+                    HStack(spacing: 10) {
+                        Button {
+                            copyMessage()
+                        } label: {
+                            Label(
+                                copied ? "已复制" : "复制",
+                                systemImage: copied ? "checkmark" : "doc.on.doc"
+                            )
                             .font(.caption2)
-                            .foregroundStyle(Theme.muted)
+                            .foregroundStyle(copied ? Theme.accent : Theme.muted)
+                        }
+                        .buttonStyle(.plain)
+                        Button {
+                            onQuote(ChatQuote(
+                                messageId: message.id,
+                                author: message.author,
+                                excerpt: quoteExcerpt(message.content)
+                            ))
+                        } label: {
+                            Label("引用", systemImage: "quote.opening")
+                                .font(.caption2)
+                                .foregroundStyle(Theme.muted)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("引用这条消息，在后面接着问")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityHint("引用这条消息，在后面接着问")
                 }
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -872,6 +881,18 @@ private struct MessageRow: View {
                                 .font(.caption2)
                                 .foregroundStyle(Theme.muted)
                             }
+                            Button {
+                                copyMessage()
+                            } label: {
+                                Label(
+                                    copied ? "已复制" : "复制",
+                                    systemImage: copied ? "checkmark" : "doc.on.doc"
+                                )
+                                .font(.caption2)
+                                .foregroundStyle(copied ? Theme.accent : Theme.muted)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityHint("复制整条回答")
                             Button {
                                 onQuote(ChatQuote(
                                     messageId: message.id,
@@ -931,6 +952,16 @@ private struct MessageRow: View {
         case .saving: return "收藏中"
         case .done: return "已收藏"
         case .failed: return "收藏失败"
+        }
+    }
+
+    private func copyMessage() {
+        guard !message.content.isEmpty else { return }
+        UIPasteboard.general.string = message.content
+        copied = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(1500))
+            copied = false
         }
     }
 

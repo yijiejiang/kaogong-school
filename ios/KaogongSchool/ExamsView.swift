@@ -790,6 +790,7 @@ private struct ExamPlayerView: View {
     @State private var inkRevision = 0
     @State private var paperImageFrames: [URL: CGRect] = [:]
     @State private var paperDrawingOrigin: CGPoint = .zero
+    @State private var questionCardHeight: CGFloat = 0
     @StateObject private var questionInk = ExamQuestionInkStore()
 
     /// 横屏时左右分屏，竖屏时上下分屏。
@@ -1034,6 +1035,7 @@ private struct ExamPlayerView: View {
         guard let attempt, attempt.exam.questions.indices.contains(index) else { return }
         questionInk.flush()
         scratchIndex = index
+        questionCardHeight = 0
         pdfJumpID = UUID()
     }
 
@@ -1099,11 +1101,13 @@ private struct ExamPlayerView: View {
                 }
             }
             if isFocused {
-                focusNavigation(attempt)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(Theme.paper)
-            } else {
+                if attempt.exam.questions.count > 1 {
+                    focusNavigation(attempt)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Theme.paper)
+                }
+            } else if attempt.exam.questions.count > 1 {
                 HStack {
                     Button("上一题") { selectQuestion(scratchIndex - 1) }
                         .disabled(scratchIndex == 0)
@@ -1603,6 +1607,8 @@ private struct ExamPlayerView: View {
             ExamQuestionPaper(
                 availableWidth: size.width, availableHeight: size.height,
                 drawingOriginY: -(previousQuestionHeaderHeight + 8),
+                cardHeight: questionCardHeight,
+                centerVertically: usesCompactAnswerBar,
                 file: questionInk.file(attemptId: attempt.attemptId, questionId: question.id, block: "paper"),
                 store: questionInk, writing: questionWriting && !submitted && !busy,
                 tool: questionTool.tool,
@@ -1661,6 +1667,16 @@ private struct ExamPlayerView: View {
         .background(Theme.paper)
         .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.line).allowsHitTesting(false))
         .clipShape(RoundedRectangle(cornerRadius: 14))
+        .shadow(
+            color: .black.opacity(usesCompactAnswerBar ? 0.07 : 0),
+            radius: usesCompactAnswerBar ? 16 : 0,
+            y: usesCompactAnswerBar ? 5 : 0
+        )
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { height in
+            if abs(questionCardHeight - height) > 0.5 {
+                questionCardHeight = height
+            }
+        }
     }
 
     private func questionHeading(index: Int, question: ExamQuestion) -> some View {

@@ -24,31 +24,31 @@ struct NotificationsView: View {
                 )
             } else {
                 ForEach(items) { item in
-                    Button {
-                        Task { await markRead(item) }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 6) {
-                                if !item.read {
-                                    Circle()
-                                        .fill(Theme.accent)
-                                        .frame(width: 6, height: 6)
-                                }
-                                Text(item.title)
-                                    .font(.subheadline.weight(item.read ? .regular : .semibold))
-                                    .foregroundStyle(Theme.ink)
-                                Spacer()
-                            }
-                            Text(item.body)
-                                .font(.caption)
-                                .foregroundStyle(Theme.muted)
-                            Text(item.created_at.prefix(16).replacingOccurrences(of: "T", with: " "))
-                                .font(.caption2)
-                                .foregroundStyle(Theme.muted)
+                    if let attemptId = reportAttemptId(item.link) {
+                        NavigationLink {
+                            ReportView(attemptId: attemptId)
+                        } label: {
+                            notificationRow(item)
                         }
-                        .padding(.vertical, 2)
+                        .simultaneousGesture(TapGesture().onEnded {
+                            Task { await markRead(item) }
+                        })
+                    } else if let link = item.link, !link.isEmpty,
+                              let url = APIClient.shared.frameURL(link) {
+                        Link(destination: url) {
+                            notificationRow(item)
+                        }
+                        .simultaneousGesture(TapGesture().onEnded {
+                            Task { await markRead(item) }
+                        })
+                    } else {
+                        Button {
+                            Task { await markRead(item) }
+                        } label: {
+                            notificationRow(item)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }
@@ -77,6 +77,44 @@ struct NotificationsView: View {
             self.error = error.localizedDescription
         }
         loading = false
+    }
+
+    private func notificationRow(_ item: NotificationItem) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                if !item.read {
+                    Circle()
+                        .fill(Theme.accent)
+                        .frame(width: 6, height: 6)
+                }
+                Text(item.title)
+                    .font(.subheadline.weight(item.read ? .regular : .semibold))
+                    .foregroundStyle(Theme.ink)
+                Spacer()
+                if let link = item.link, !link.isEmpty {
+                    Image(systemName: "chevron.right")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+            Text(item.body)
+                .font(.caption)
+                .foregroundStyle(Theme.muted)
+            Text(item.created_at.prefix(16).replacingOccurrences(of: "T", with: " "))
+                .font(.caption2)
+                .foregroundStyle(Theme.muted)
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// 把 Web 端通知链接 `/exams/{exam}/report/{attempt}` 映射到原生报告页。
+    private func reportAttemptId(_ link: String?) -> String? {
+        guard let link, !link.isEmpty else { return nil }
+        let parts = link.split(separator: "/").map(String.init)
+        guard parts.count >= 5, parts[0] == "exams", parts[2] == "report" else {
+            return nil
+        }
+        return parts[4].components(separatedBy: CharacterSet(charactersIn: "?#")).first
     }
 
     private func markRead(_ item: NotificationItem) async {

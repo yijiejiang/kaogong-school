@@ -118,6 +118,8 @@ struct ExamQuestionPaper<Content: View>: View {
     let availableWidth: CGFloat
     let availableHeight: CGFloat
     let drawingOriginY: CGFloat
+    let cardHeight: CGFloat
+    let centerVertically: Bool
     let file: URL
     let store: ExamQuestionInkStore
     let writing: Bool
@@ -138,12 +140,23 @@ struct ExamQuestionPaper<Content: View>: View {
         let width = max(1, availableWidth)
         let scale = min(1, width / contentWidth)
         let paperWidth = width / scale
-        let origin = CGPoint(x: (paperWidth - contentWidth) / 2, y: drawingOriginY)
+        let viewportHeight = max(0, availableHeight) / scale
+        let outerHeight = max(viewportHeight, cardHeight)
+        let cardOffset = centerVertically && cardHeight > 0
+            ? max(0, (outerHeight - cardHeight) / 2)
+            : 0
+        let origin = CGPoint(
+            x: (paperWidth - contentWidth) / 2,
+            y: drawingOriginY + cardOffset
+        )
         let drawing = store.load(file)
         content()
             .frame(width: contentWidth)
             .frame(width: paperWidth)
-            .frame(minHeight: max(0, availableHeight) / scale, alignment: .top)
+            .frame(
+                minHeight: viewportHeight,
+                alignment: centerVertically ? .center : .top
+            )
             .coordinateSpace(name: "exam-question-paper")
             .environment(\.examImageFrames, imageFrames)
             .environment(\.examPaperDrawingOrigin, origin)

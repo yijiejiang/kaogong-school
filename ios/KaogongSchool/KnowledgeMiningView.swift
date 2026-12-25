@@ -9,12 +9,15 @@ struct KnowledgeMiningView: View {
 
     @State private var tab: Tab = .units
     @State private var filter = "draft"
+    @State private var materialFilter = ""
+    @State private var favoriteQuery = ""
     @State private var units: [KnowledgeUnitItem] = []
     @State private var skills: [SkillItem] = []
     @State private var favorites: [FavoriteKnowledgeItem] = []
     @State private var materials: [MaterialItem] = []
     @State private var loading = true
     @State private var busy = false
+    @State private var extractProgress = ""
     @State private var error: String?
     @State private var notice: String?
     @State private var selectedUnit: KnowledgeUnitItem?
@@ -50,6 +53,17 @@ struct KnowledgeMiningView: View {
         return units
     }
 
+    private var visibleFavorites: [FavoriteKnowledgeItem] {
+        let keyword = favoriteQuery
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        guard !keyword.isEmpty else { return favorites }
+        return favorites.filter {
+            $0.title.lowercased().contains(keyword)
+                || $0.content.lowercased().contains(keyword)
+        }
+    }
+
     var body: some View {
         List {
             Section {
@@ -59,6 +73,27 @@ struct KnowledgeMiningView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                if tab == .favorites {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(Theme.muted)
+                        TextField("搜索收藏知识…", text: $favoriteQuery)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                }
+                if tab == .units {
+                    Picker("资料", selection: $materialFilter) {
+                        Text("全部资料").tag("")
+                        ForEach(materials) { item in
+                            Text(item.title).tag(item.id)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .onChange(of: materialFilter) { _, _ in
+                        Task { await load() }
+                    }
+                }
                 if tab != .favorites {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 8) {
@@ -92,7 +127,8 @@ struct KnowledgeMiningView: View {
                 Section {
                     HStack(spacing: 8) {
                         ProgressView()
-                        Text("正在抽取，可能需要几分钟…").font(.caption)
+                        Text(extractProgress.isEmpty ? "正在抽取，可能需要几分钟…" : extractProgress)
+                            .font(.caption)
                     }
                 }
             }
@@ -144,6 +180,10 @@ struct KnowledgeMiningView: View {
                                 Button("通过") { Task { await setUnit(unit, "approved") } }
                                     .tint(Theme.accent)
                             }
+                            if unit.status != "draft" {
+                                Button("恢复待审") { Task { await setUnit(unit, "draft") } }
+                                    .tint(.orange)
+                            }
                         }
                         .swipeActions(edge: .trailing) {
                             if unit.status != "rejected" {
@@ -174,6 +214,10 @@ struct KnowledgeMiningView: View {
                                 Button("通过") { Task { await setSkill(skill, "approved") } }
                                     .tint(Theme.accent)
                             }
+                            if skill.status != "draft" {
+                                Button("恢复待审") { Task { await setSkill(skill, "draft") } }
+                                    .tint(.orange)
+                            }
                         }
                         .swipeActions(edge: .trailing) {
                             if skill.status != "rejected" {
@@ -185,14 +229,19 @@ struct KnowledgeMiningView: View {
                     }
                 }
             } else {
-                if favorites.isEmpty {
+                if visibleFavorites.isEmpty {
                     ContentUnavailableView(
-                        "暂无收藏知识",
+                        favoriteQuery.trimmingCharacters(in: .whitespaces).isEmpty
+                            ? "暂无收藏知识" : "没有匹配的收藏知识",
                         systemImage: "bookmark",
-                        description: Text("在对话里让 agent 整理完知识后，点回答下方的「收藏知识」，或直接说「把结果收藏到收藏知识」。")
+                        description: Text(
+                            favoriteQuery.trimmingCharacters(in: .whitespaces).isEmpty
+                                ? "在对话里让 agent 整理完知识后，点回答下方的「收藏知识」，或直接说「把结果收藏到收藏知识」。"
+                                : "换个关键词试试。"
+                        )
                     )
                 } else {
-                    ForEach(favorites) { item in
+                    ForEach(visibleFavorites) { item in
                         NavigationLink {
                             FavoriteKnowledgeDetailView(item: item) {
                                 Task { await load() }
@@ -211,7 +260,7 @@ struct KnowledgeMiningView: View {
         }
         .themeScreenBackground()
         .sheet(isPresented: $creating) {
-            CreateKnowledgeUnitSheet { title, summary, steps, pitfalls, variants, kp in
+            CreateKnowledgeUnitSheet { title, summary, definition, steps, pitfalls, variants, kp in
                 creating = false
                 Task {
                     busy = true
@@ -220,6 +269,7 @@ struct KnowledgeMiningView: View {
                         _ = try await APIClient.shared.createKnowledgeUnit(
                             title: title,
                             summary: summary,
+                            definition: definition,
                             steps: steps,
                             pitfalls: pitfalls,
                             variants: variants,
@@ -395,6 +445,7 @@ struct KnowledgeMiningView: View {
                 ? nil : filter
             async let unitTask = APIClient.shared.knowledgeUnits(
                 status: unitStatus,
+                materialId: tab == .units && !materialFilter.isEmpty ? materialFilter : nil,
                 hasProposal: filter == "proposal"
             )
             async let skillTask = APIClient.shared.skills(status: skillStatus)
@@ -502,15 +553,36 @@ struct KnowledgeMiningView: View {
 
     private func extract(_ material: MaterialItem) async {
         busy = true
-        defer { busy = false }
+        extractProgress = "正在启动抽取…"
+        error = nil
+        defer {
+            busy = false
+            extractProgress = ""
+        }
         do {
-            let result = try await APIClient.shared.extractMaterialUnits(
+            let accepted = try await APIClient.shared.extractMaterialUnits(
                 materialId: material.id
             )
-            let presentationPart = (result.presentations ?? 0) > 0
-                ? "、\(result.presentations ?? 0) 套演示" : ""
-            notice = "抽取完成：\(result.units) 个知识单元、\(result.skills) 个技能\(presentationPart)、\(result.proposals) 个新知识点候选。"
-            await load()
+            while !Task.isCancelled {
+                let job = try await APIClient.shared.knowledgeExtractJob(id: accepted.job_id)
+                if job.status == "failed" {
+                    self.error = job.error.isEmpty ? "抽取失败" : job.error
+                    return
+                }
+                if job.status == "done" || job.status == "completed" {
+                    let result = job.result
+                    let presentationPart = ((result?.presentations ?? 0) > 0)
+                        ? "、\(result?.presentations ?? 0) 套演示" : ""
+                    let warningPart = (result?.warning ?? "").isEmpty
+                        ? "" : "。\(result?.warning ?? "")"
+                    let progressPart = result == nil ? "" : "抽取完成："
+                    notice = "\(progressPart)\(result?.units ?? 0) 个知识单元、\(result?.skills ?? 0) 个技能\(presentationPart)、\(result?.proposals ?? 0) 个新知识点候选\(warningPart)"
+                    await load()
+                    return
+                }
+                extractProgress = job.message.isEmpty ? "正在抽取…" : job.message
+                try? await Task.sleep(for: .seconds(2))
+            }
         } catch {
             self.error = error.localizedDescription
         }
@@ -576,12 +648,35 @@ private struct UnitDetailSheet: View {
                         .background(Theme.accentSoft)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
                     }
+                    if !unit.definition.isEmpty && !editing {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("定义").font(.caption.bold())
+                            MathText(content: unit.definition)
+                                .font(.subheadline)
+                        }
+                    }
                     detailSection("怎么考", [unit.examPattern])
                     detailSection("题目识别信号", unit.signals)
+                    detailSection("适用条件", unit.conditions)
                     detailSection("步骤", unit.steps, ordered: true)
                     detailSection("易错点", unit.pitfalls)
                     detailSection("常见变式", unit.variants)
+                    detailSection("例子", unit.examples)
                     detailSection("出题人怎么设干扰", unit.questionDesign)
+                    if let evidence = unit.evidence, !evidence.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("原文依据").font(.caption.bold())
+                            ForEach(Array(evidence.enumerated()), id: \.offset) { _, item in
+                                Text((item.page.map { "第 \($0) 页 · " } ?? "") + item.quote)
+                                    .font(.caption2)
+                                    .foregroundStyle(Theme.muted)
+                                    .padding(7)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(Theme.paper)
+                                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                            }
+                        }
+                    }
                     if !unit.connections.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
                             Text("关联知识点").font(.caption.bold())
@@ -704,9 +799,11 @@ private struct SkillDetailSheet: View {
                     }
                     section("怎么考", skill.examPatterns)
                     section("题目识别信号", skill.signals)
+                    section("适用条件", skill.conditions)
                     section("标准步骤", skill.steps, ordered: true)
                     section("易错点", skill.pitfalls)
                     section("常见变式", skill.variants)
+                    section("例子", skill.examples)
                     section("出题人怎么设干扰", skill.questionDesign)
                     if !skill.connections.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
@@ -807,11 +904,12 @@ private struct SkillDetailSheet: View {
 }
 
 struct CreateKnowledgeUnitSheet: View {
-    let onCreate: (String, String, [String], [String], [String], String) -> Void
+    let onCreate: (String, String, String, [String], [String], [String], String) -> Void
     @Environment(\.dismiss) private var dismiss
 
     @State private var title = ""
     @State private var summary = ""
+    @State private var definition = ""
     @State private var steps = ""
     @State private var pitfalls = ""
     @State private var variants = ""
@@ -831,6 +929,10 @@ struct CreateKnowledgeUnitSheet: View {
                     TextField("标题（例：牛吃草的三种变形）", text: $title)
                     TextField("一句话概括", text: $summary)
                     TextField("知识点（可选）", text: $knowledgePoint)
+                }
+                Section("详细说明") {
+                    TextEditor(text: $definition)
+                        .frame(minHeight: 80)
                 }
                 Section("解题步骤（每行一条）") {
                     TextEditor(text: $steps)
@@ -857,6 +959,7 @@ struct CreateKnowledgeUnitSheet: View {
                         onCreate(
                             title.trimmingCharacters(in: .whitespaces),
                             summary.trimmingCharacters(in: .whitespaces),
+                            definition.trimmingCharacters(in: .whitespaces),
                             lines(steps),
                             lines(pitfalls),
                             lines(variants),

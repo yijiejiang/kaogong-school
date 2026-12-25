@@ -53,8 +53,32 @@ struct SettingsView: View {
     @State private var saving = false
     @State private var notice: String?
     @State private var noticeIsError = false
+    @State private var singleAssistant = true
+    @State private var savingChatMode = false
+    @State private var testingKey: String?
+    @State private var testScope = ""
+    @State private var testMessage = ""
+    @State private var testOK = true
 
     private let targets = ["国考", "省考", "事业单位", "选调生", "其他"]
+    private let llmPresets: [(label: String, base: String)] = [
+        ("OpenDesign / AMR", "https://amr-link.open-design.ai/v1"),
+        ("OpenAI", "https://api.openai.com/v1"),
+        ("DeepSeek", "https://api.deepseek.com/v1"),
+        ("OpenCode Go（订阅制）", "https://opencode.ai/inference/go/openai/v1"),
+        ("硅基流动 SiliconFlow", "https://api.siliconflow.cn/v1"),
+        ("Moonshot Kimi", "https://api.moonshot.cn/v1"),
+        ("智谱 GLM", "https://open.bigmodel.cn/api/paas/v4"),
+        ("通义千问 DashScope", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+        ("OpenRouter", "https://openrouter.ai/api/v1"),
+        ("Ollama 本地", "http://localhost:11434/v1"),
+        ("LM Studio 本地", "http://localhost:1234/v1"),
+    ]
+    private let dshPresets: [(label: String, base: String)] = [
+        ("自定义 / 留空沿用 DeepSeek 官方", ""),
+        ("DeepSeek 官方", "https://api.deepseek.com"),
+        ("OpenCode Go（订阅制）", "https://opencode.ai/inference/go/openai/v1"),
+    ]
     private let roleKeys = [
         "counselor",
         "supervisor",
@@ -168,6 +192,23 @@ struct SettingsView: View {
                     }
                 }
 
+                Section("对话模式") {
+                    Toggle(
+                        "单助手试点",
+                        isOn: Binding(
+                            get: { singleAssistant },
+                            set: { next in
+                                singleAssistant = next
+                                Task { await saveChatMode(next) }
+                            }
+                        )
+                    )
+                    .disabled(savingChatMode || !loaded)
+                    Text("开启后主助手直接处理学情、答卷和技能问题；关闭后恢复辅导员分派。切换会自动保存，下一条消息生效。")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
+                }
+
                 Section("学习档案") {
                     TextField("称呼", text: $profile.name)
                     Picker("目标考试", selection: $profile.targetExam) {
@@ -204,8 +245,31 @@ struct SettingsView: View {
                     ) {
                         withAnimation { showLLMAdvanced.toggle() }
                     }
+                    HStack {
+                        Button {
+                            Task { await runTest(key: "global", role: nil, kind: nil, label: "全局默认") }
+                        } label: {
+                            Label(
+                                testingKey == "global" ? "测试中…" : "测试连接",
+                                systemImage: "bolt"
+                            )
+                        }
+                        .disabled(testingKey != nil)
+                    }
+                    if !testMessage.isEmpty, testScope == "global" {
+                        Text(testMessage)
+                            .font(.caption)
+                            .foregroundStyle(testOK ? Theme.accent : .red)
+                    }
 
                     if showLLMAdvanced {
+                    Menu("填充供应商预设") {
+                        ForEach(llmPresets, id: \.label) { preset in
+                            Button(preset.label) {
+                                llmApiBase = preset.base
+                            }
+                        }
+                    }
                     TextField("LLM Base URL（供应商）", text: $llmApiBase)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -271,6 +335,20 @@ struct SettingsView: View {
                     Text("纸卷批改需要一个支持图片输入的模型，例如 deepseek-flash 或 gpt-4o。")
                         .font(.caption2)
                         .foregroundStyle(Theme.muted)
+                    Button {
+                        Task { await runTest(key: "vision", role: nil, kind: "vision", label: "多模态模型") }
+                    } label: {
+                        Label(
+                            testingKey == "vision" ? "测试中…" : "测试识图",
+                            systemImage: "eye"
+                        )
+                    }
+                    .disabled(testingKey != nil)
+                    if !testMessage.isEmpty, testScope == "vision" {
+                        Text(testMessage)
+                            .font(.caption)
+                            .foregroundStyle(testOK ? Theme.accent : .red)
+                    }
                     TextField("DeepSeek 官方 Base URL（可选）", text: $deepseekApiBase)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -303,6 +381,14 @@ struct SettingsView: View {
 
                 if showLLMAdvanced {
                     Section("DeepSeek Harness（DSH）") {
+                        Menu("DSH 平台预设") {
+                            ForEach(dshPresets, id: \.label) { preset in
+                                Button(preset.label) {
+                                    dshApiBase = preset.base
+                                    dshModelOptions = []
+                                }
+                            }
+                        }
                         TextField("DSH Base URL（留空沿用 DeepSeek 官方）", text: $dshApiBase)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
@@ -324,6 +410,15 @@ struct SettingsView: View {
                                 )
                             }
                             .disabled(dshModelLoading)
+                            Button {
+                                Task { await runTest(key: "dsh", role: nil, kind: "dsh", label: "DeepSeek Harness") }
+                            } label: {
+                                Label(
+                                    testingKey == "dsh" ? "测试中…" : "测试 DSH",
+                                    systemImage: "bolt"
+                                )
+                            }
+                            .disabled(testingKey != nil)
                             if !dshModelOptions.isEmpty {
                                 Menu("从列表选择") {
                                     ForEach(dshModelOptions, id: \.self) { model in
@@ -331,6 +426,11 @@ struct SettingsView: View {
                                     }
                                 }
                             }
+                        }
+                        if !testMessage.isEmpty, testScope == "dsh" {
+                            Text(testMessage)
+                                .font(.caption)
+                                .foregroundStyle(testOK ? Theme.accent : .red)
                         }
                         Text("DSH 单独使用这里的 Base URL / Key / 模型；留空 Base URL 时沿用 DeepSeek 官方能力；Key 留空时 DeepSeek 地址沿用官方 Key，OpenCode Go 地址沿用全局默认模型的 OpenCode Go Key。OpenCode Go 填 https://opencode.ai/inference/go/openai/v1，会自动附带 x-opencode-session 请求头。")
                             .font(.caption2)
@@ -347,7 +447,14 @@ struct SettingsView: View {
                                         get: { roles[key] ?? emptyRole },
                                         set: { roles[key] = $0 }
                                     ),
-                                    onClearKey: { clearedRoles.insert(key) }
+                                    onClearKey: { clearedRoles.insert(key) },
+                                    onTest: {
+                                        await testLLM(
+                                            role: key,
+                                            kind: nil,
+                                            label: roleName(key)
+                                        )
+                                    }
                                 )
                             } label: {
                                 HStack {
@@ -360,6 +467,51 @@ struct SettingsView: View {
                             }
                         }
                     }
+                }
+
+                Section("功能模型一览") {
+                    overviewRow(
+                        "全局默认",
+                        value: defaultModel.isEmpty
+                            ? (server?.llmConfigured == true ? "服务端默认模型" : "未配置")
+                            : defaultModel,
+                        detail: llmApiBase.isEmpty ? "使用服务端 Base URL" : llmApiBase
+                    )
+                    overviewRow(
+                        "资料检索（Embedding）",
+                        value: embeddingModel.isEmpty ? "本地哈希向量" : embeddingModel,
+                        detail: embeddingModel.isEmpty
+                            ? "本地计算，无需 Key"
+                            : (embeddingApiBase.isEmpty ? "全局端点" : embeddingApiBase)
+                    )
+                    overviewRow(
+                        "语音转写（ASR）",
+                        value: deepseekReady
+                            ? "DeepSeek 官方 ASR（优先）"
+                            : (asrModel.isEmpty ? "本地 faster-whisper" : asrModel),
+                        detail: deepseekReady
+                            ? "DeepSeek 官方"
+                            : (asrModel.isEmpty ? "本地转写" : (asrApiBase.isEmpty ? "全局端点" : asrApiBase))
+                    )
+                    overviewRow(
+                        "纸卷批改 / 图片题识别",
+                        value: visionModel.isEmpty
+                            ? (deepseekReady ? "deepseek-flash（自动）" : "未配置")
+                            : visionModel,
+                        detail: visionModel.isEmpty
+                            ? (deepseekReady ? "DeepSeek 官方" : "请配置视觉模型或 DeepSeek Key")
+                            : (visionApiBase.isEmpty ? "全局端点" : visionApiBase)
+                    )
+                    overviewRow(
+                        "DeepSeek 官方能力",
+                        value: deepseekReady ? "已配置" : "未配置",
+                        detail: "联网搜索 / 网页抓取 / 扫描 OCR"
+                    )
+                    overviewRow(
+                        "DeepSeek Harness（DSH）",
+                        value: dshModel.isEmpty ? "deepseek-flash" : dshModel,
+                        detail: dshApiBase.isEmpty ? "沿用 DeepSeek 官方" : dshApiBase
+                    )
                 }
 
                 if let notice {
@@ -439,6 +591,7 @@ struct SettingsView: View {
             apiKey = ""
             roles = bundle.llm.roles
             server = bundle.server
+            singleAssistant = bundle.chat?.singleAssistant ?? true
             store.settings = bundle
             loaded = true
             connectionState = .connected(
@@ -502,6 +655,135 @@ struct SettingsView: View {
         }
     }
 
+    private var deepseekReady: Bool {
+        deepseekKeySet
+            || !deepseekApiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func currentLlmPayload() -> SettingsPayload.LLMPayload {
+        SettingsPayload.LLMPayload(
+            apiBase: llmApiBase,
+            apiKey: apiKey,
+            defaultModel: defaultModel,
+            embeddingModel: embeddingModel,
+            embeddingApiBase: embeddingApiBase,
+            embeddingApiKey: embeddingApiKey,
+            asrModel: asrModel,
+            asrApiBase: asrApiBase,
+            asrApiKey: asrApiKey,
+            visionModel: visionModel,
+            visionApiBase: visionApiBase,
+            visionApiKey: visionApiKey,
+            deepseekApiBase: deepseekApiBase,
+            deepseekApiKey: deepseekApiKey,
+            dshApiBase: dshApiBase,
+            dshApiKey: dshApiKey,
+            dshModel: dshModel,
+            inputPricePerM: inputPrice,
+            outputPricePerM: outputPrice,
+            roles: Dictionary(
+                uniqueKeysWithValues: roles.map { key, role in
+                    (
+                        key,
+                        SettingsPayload.RolePayload(
+                            model: role.model,
+                            temperature: role.temperature,
+                            maxTokens: role.maxTokens,
+                            topP: role.topP,
+                            apiBase: role.apiBase,
+                            apiKey: role.apiKey,
+                            clearApiKey: clearedRoles.contains(key)
+                        )
+                    )
+                }
+            )
+        )
+    }
+
+    private func saveChatMode(_ enabled: Bool) async {
+        guard loaded else {
+            singleAssistant = !enabled
+            return
+        }
+        savingChatMode = true
+        defer { savingChatMode = false }
+        do {
+            let chat = try await APIClient.shared.saveChatSettings(
+                singleAssistant: enabled
+            )
+            singleAssistant = chat.singleAssistant
+            notice = "对话模式已保存，下一条消息生效。"
+            noticeIsError = false
+        } catch {
+            singleAssistant = !enabled
+            notice = error.localizedDescription
+            noticeIsError = true
+        }
+    }
+
+    private func runTest(
+        key: String,
+        role: String?,
+        kind: String?,
+        label: String
+    ) async {
+        guard testingKey == nil else { return }
+        testingKey = key
+        testScope = key
+        testMessage = "正在测试\(label)…"
+        testOK = true
+        defer { testingKey = nil }
+        let result = await testLLM(role: role, kind: kind, label: label)
+        testMessage = result.1
+        testOK = result.0
+        notice = result.1
+        noticeIsError = !result.0
+    }
+
+    private func testLLM(
+        role: String?,
+        kind: String?,
+        label: String
+    ) async -> (Bool, String) {
+        do {
+            let result = try await APIClient.shared.testLlm(
+                llm: currentLlmPayload(),
+                role: role,
+                kind: kind
+            )
+            if result.ok {
+                return (
+                    true,
+                    "\(label)连接成功 · \(result.model ?? "模型") · \(result.latency_ms ?? 0) ms"
+                )
+            }
+            return (false, "\(label)：\(result.error ?? "连接失败")")
+        } catch {
+            return (false, "\(label)：\(error.localizedDescription)")
+        }
+    }
+
+    private func overviewRow(
+        _ label: String,
+        value: String,
+        detail: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.caption2)
+                .foregroundStyle(Theme.muted)
+            Text(value)
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(Theme.ink)
+                .lineLimit(1)
+            Text(detail)
+                .font(.caption2)
+                .foregroundStyle(Theme.muted)
+                .lineLimit(1)
+        }
+        .padding(.vertical, 2)
+    }
+
     private func save() async {
         guard loaded else {
             notice = "设置尚未从服务端加载完成，请稍后再保存。"
@@ -513,43 +795,7 @@ struct SettingsView: View {
         let started = Date()
         do {
             let payload = SettingsPayload(
-                llm: SettingsPayload.LLMPayload(
-                    apiBase: llmApiBase,
-                    apiKey: apiKey,
-                    defaultModel: defaultModel,
-                    embeddingModel: embeddingModel,
-                    embeddingApiBase: embeddingApiBase,
-                    embeddingApiKey: embeddingApiKey,
-                    asrModel: asrModel,
-                    asrApiBase: asrApiBase,
-                    asrApiKey: asrApiKey,
-                    visionModel: visionModel,
-                    visionApiBase: visionApiBase,
-                    visionApiKey: visionApiKey,
-                    deepseekApiBase: deepseekApiBase,
-                    deepseekApiKey: deepseekApiKey,
-                    dshApiBase: dshApiBase,
-                    dshApiKey: dshApiKey,
-                    dshModel: dshModel,
-                    inputPricePerM: inputPrice,
-                    outputPricePerM: outputPrice,
-                    roles: Dictionary(
-                        uniqueKeysWithValues: roles.map { key, role in
-                            (
-                                key,
-                                SettingsPayload.RolePayload(
-                                    model: role.model,
-                                    temperature: role.temperature,
-                                    maxTokens: role.maxTokens,
-                                    topP: role.topP,
-                                    apiBase: role.apiBase,
-                                    apiKey: role.apiKey,
-                                    clearApiKey: clearedRoles.contains(key)
-                                )
-                            )
-                        }
-                    )
-                ),
+                llm: currentLlmPayload(),
                 profile: profile
             )
             let bundle = try await APIClient.shared.saveSettings(payload)
@@ -566,6 +812,7 @@ struct SettingsView: View {
             roles = bundle.llm.roles
             clearedRoles.removeAll()
             server = bundle.server
+            singleAssistant = bundle.chat?.singleAssistant ?? singleAssistant
             store.settings = bundle
             connectionState = .connected(
                 latency: max(
@@ -623,10 +870,14 @@ private struct RoleEditorView: View {
     let roleKey: String
     @Binding var role: SettingsBundle.RoleConfig
     let onClearKey: () -> Void
+    let onTest: () async -> (Bool, String)
 
     @State private var modelOptions: [String] = []
     @State private var modelLoading = false
     @State private var modelError: String?
+    @State private var testing = false
+    @State private var testMessage = ""
+    @State private var testOK = true
 
     var body: some View {
         Form {
@@ -656,6 +907,28 @@ private struct RoleEditorView: View {
                     Text(modelError)
                         .font(.caption)
                         .foregroundStyle(.red)
+                }
+                Button {
+                    Task {
+                        testing = true
+                        testMessage = "正在测试 \(title)…"
+                        testOK = true
+                        let result = await onTest()
+                        testMessage = result.1
+                        testOK = result.0
+                        testing = false
+                    }
+                } label: {
+                    Label(
+                        testing ? "测试中…" : "测试连通性",
+                        systemImage: "bolt"
+                    )
+                }
+                .disabled(testing)
+                if !testMessage.isEmpty {
+                    Text(testMessage)
+                        .font(.caption)
+                        .foregroundStyle(testOK ? Theme.accent : .red)
                 }
             }
             Section("采样参数") {

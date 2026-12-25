@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct QuestionBankView: View {
     private enum BankView: String, CaseIterable {
@@ -25,6 +26,7 @@ struct QuestionBankView: View {
     @State private var extracting = false
     @State private var extractMessage: String?
     @State private var bankView: BankView = .ready
+    @State private var cropping: BankQuestion?
     @State private var offset = 0
     @State private var total = 0
     @State private var requestVersion = 0
@@ -168,6 +170,17 @@ struct QuestionBankView: View {
                                         questionRow(question)
                                     }
                                     .buttonStyle(.plain)
+                                    .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                                        if question.qualityStatus != "source_only",
+                                           !question.pageImageURL.isEmpty {
+                                            Button {
+                                                cropping = question
+                                            } label: {
+                                                Label("裁剪题图", systemImage: "crop")
+                                            }
+                                            .tint(Theme.accent)
+                                        }
+                                    }
                                     .swipeActions(edge: .trailing) {
                                         if question.qualityStatus != "source_only" {
                                             Button("移出", role: .destructive) {
@@ -237,6 +250,12 @@ struct QuestionBankView: View {
                         selected = nil
                         Task { await load() }
                     }
+                }
+            }
+            .sheet(item: $cropping) { question in
+                QuestionCropSheet(question: question) { _ in
+                    cropping = nil
+                    Task { await load() }
                 }
             }
         }
@@ -406,6 +425,7 @@ private struct QuestionEditSheet: View {
     @State private var difficulty: Int
     @State private var approve = false
     @State private var busy = false
+    @State private var showCrop = false
     @State private var error: String?
 
     init(question: BankQuestion, onChanged: @escaping () -> Void) {
@@ -445,6 +465,20 @@ private struct QuestionEditSheet: View {
                         Button("从原页补读条件") { Task { await recheck() } }
                             .disabled(busy)
                     }
+                    if question.qualityStatus != "source_only",
+                       !question.pageImageURL.isEmpty {
+                        Button {
+                            showCrop = true
+                        } label: {
+                            Label("裁剪题图", systemImage: "crop")
+                        }
+                        .disabled(busy)
+                    }
+                }
+                if !question.explanation.isEmpty {
+                    Section("解析") {
+                        MarkdownText(content: question.explanation)
+                    }
                 }
                 Section("分类") {
                     TextField("模块", text: $module)
@@ -475,6 +509,13 @@ private struct QuestionEditSheet: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") { Task { await save() } }
                         .disabled(busy)
+                }
+            }
+            .sheet(isPresented: $showCrop) {
+                QuestionCropSheet(question: question) { _ in
+                    showCrop = false
+                    onChanged()
+                    dismiss()
                 }
             }
         }
@@ -513,5 +554,201 @@ private struct QuestionEditSheet: View {
         } catch {
             self.error = error.localizedDescription
         }
+    }
+}
+
+private struct QuestionCropSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let question: BankQuestion
+    let onSaved: (BankQuestion) -> Void
+
+    @State private var image: UIImage?
+    @State private var loading = true
+    @State private var loadError: String?
+    @State private var bbox: CGRect
+    @State private var dragStart: CGPoint?
+    @State private var saving = false
+    @State private var error: String?
+
+    init(question: BankQuestion, onSaved: @escaping (BankQuestion) -> Void) {
+        self.question = question
+        self.onSaved = onSaved
+        _bbox = State(initialValue: Self.initialBox(question.cropBBox))
+    }
+
+    private static func initialBox(_ values: [Double]?) -> CGRect {
+        guard let values, values.count == 4 else {
+            return CGRect(x: 0.05, y: 0.05, width: 0.9, height: 0.9)
+        }
+        let x1 = min(values[0], values[2])
+        let x2 = max(values[0], values[2])
+        let y1 = min(values[1], values[3])
+        let y2 = max(values[1], values[3])
+        let width = max(0.02, x2 - x1)
+        let height = max(0.02, y2 - y1)
+        return CGRect(
+            x: min(max(x1, 0), 1 - width),
+            y: min(max(y1, 0), 1 - height),
+            width: width,
+            height: height
+        )
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 12) {
+                if let image {
+                    GeometryReader { geometry in
+                        let fitted = Self.fittedRect(imageSize: image.size, in: geometry.size)
+                        ZStack(alignment: .topLeading) {
+                            Color.clear
+                                .frame(width: geometry.size.width, height: geometry.size.height)
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: geometry.size.width, height: geometry.size.height)
+                            Rectangle()
+                                .fill(Theme.accent.opacity(0.16))
+                                .overlay(
+                                    Rectangle().stroke(Theme.accent, lineWidth: 2)
+                                )
+                                .frame(
+                                    width: bbox.width * fitted.width,
+                                    height: bbox.height * fitted.height
+                                )
+                                .offset(
+                                    x: fitted.minX + bbox.minX * fitted.width,
+                                    y: fitted.minY + bbox.minY * fitted.height
+                                )
+                        }
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 1, coordinateSpace: .local)
+                                .onChanged { value in
+                                    let start = dragStart ?? normalized(value.startLocation, in: fitted)
+                                    if dragStart == nil { dragStart = start }
+                                    let current = normalized(value.location, in: fitted)
+                                    let rect = CGRect(
+                                        x: min(start.x, current.x),
+                                        y: min(start.y, current.y),
+                                        width: abs(current.x - start.x),
+                                        height: abs(current.y - start.y)
+                                    )
+                                    if rect.width >= 0.02, rect.height >= 0.02 {
+                                        bbox = rect
+                                    }
+                                }
+                                .onEnded { _ in dragStart = nil }
+                        )
+                    }
+                    .background(Theme.paper)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12).stroke(Theme.line)
+                    )
+                    .padding(.horizontal, 16)
+
+                    Text("在页面上拖动框选题目区域，松手后可再次拖动重画。保存后题目原图会更新。")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                        .padding(.horizontal, 16)
+                } else if let loadError {
+                    ContentUnavailableView(
+                        "原页加载失败",
+                        systemImage: "photo",
+                        description: Text(loadError)
+                    )
+                } else {
+                    ProgressView("正在读取原页…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+
+                if let error {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 16)
+                }
+            }
+            .padding(.vertical, 12)
+            .background(Theme.background.ignoresSafeArea())
+            .navigationTitle("裁剪题目图片")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        Task { await save() }
+                    } label: {
+                        if saving { ProgressView() } else { Text("保存裁剪") }
+                    }
+                    .disabled(saving || image == nil)
+                }
+            }
+            .task { await loadImage() }
+        }
+    }
+
+    private func loadImage() async {
+        guard let url = APIClient.shared.frameURL(question.pageImageURL) else {
+            loading = false
+            loadError = "没有可裁剪的原页"
+            return
+        }
+        loading = true
+        let loaded = await RemoteImageLoader.shared.load(url)
+        loading = false
+        if let loaded {
+            image = loaded
+        } else {
+            loadError = "图片加载失败"
+        }
+    }
+
+    private func save() async {
+        guard image != nil else { return }
+        saving = true
+        error = nil
+        defer { saving = false }
+        do {
+            let values = [
+                Double(bbox.minX), Double(bbox.minY),
+                Double(bbox.maxX), Double(bbox.maxY),
+            ]
+            let updated = try await APIClient.shared.cropQuestion(
+                id: question.id,
+                bbox: values
+            )
+            onSaved(updated)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private static func fittedRect(imageSize: CGSize, in container: CGSize) -> CGRect {
+        guard imageSize.width > 0, imageSize.height > 0,
+              container.width > 0, container.height > 0 else {
+            return CGRect(origin: .zero, size: container)
+        }
+        let scale = min(container.width / imageSize.width, container.height / imageSize.height)
+        let size = CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+        return CGRect(
+            x: (container.width - size.width) / 2,
+            y: (container.height - size.height) / 2,
+            width: size.width,
+            height: size.height
+        )
+    }
+
+    private func normalized(_ point: CGPoint, in fitted: CGRect) -> CGPoint {
+        let x = (point.x - fitted.minX) / max(fitted.width, 1)
+        let y = (point.y - fitted.minY) / max(fitted.height, 1)
+        return CGPoint(
+            x: min(max(x, 0), 1),
+            y: min(max(y, 0), 1)
+        )
     }
 }

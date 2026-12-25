@@ -6,10 +6,9 @@ struct LibraryView: View {
     @State private var tree: [KnowledgeNode] = []
     @State private var loading = true
     @State private var error: String?
-    @State private var showImporter = false
+    @State private var showUploadSheet = false
     @State private var showPaperBookUpload = false
-    @State private var showURLAlert = false
-    @State private var urlText = ""
+    @State private var showURLSheet = false
     @State private var busy = false
     @State private var query = ""
     @State private var searching = false
@@ -85,9 +84,9 @@ struct LibraryView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {
-                        showImporter = true
+                        showUploadSheet = true
                     } label: {
-                        Label("上传文件", systemImage: "square.and.arrow.up")
+                        Label("上传资料", systemImage: "square.and.arrow.up")
                     }
                     Button {
                         showPaperBookUpload = true
@@ -95,8 +94,7 @@ struct LibraryView: View {
                         Label("上传题本套卷", systemImage: "books.vertical")
                     }
                     Button {
-                        urlText = ""
-                        showURLAlert = true
+                        showURLSheet = true
                     } label: {
                         Label("导入网页", systemImage: "link")
                     }
@@ -118,26 +116,15 @@ struct LibraryView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 12))
             }
         }
-        .fileImporter(
-            isPresented: $showImporter,
-            allowedContentTypes: [.pdf, .plainText, .image, .audio, .movie, .data],
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                if let url = urls.first { Task { await upload(url) } }
-            case .failure(let failure):
-                error = failure.localizedDescription
+        .sheet(isPresented: $showUploadSheet) {
+            MaterialUploadSheet {
+                Task { await load() }
             }
         }
-        .alert("导入网页", isPresented: $showURLAlert) {
-            TextField("https://…", text: $urlText)
-            Button("取消", role: .cancel) {}
-            Button("导入") {
-                Task { await importURL() }
+        .sheet(isPresented: $showURLSheet) {
+            ImportURLSheet {
+                Task { await load() }
             }
-        } message: {
-            Text("只支持公网 http/https 地址。")
         }
         .sheet(isPresented: $showPaperBookUpload) {
             PaperBookUploadView { material in
@@ -173,40 +160,6 @@ struct LibraryView: View {
                 query: target,
                 topK: 6
             )
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
-    private func upload(_ url: URL) async {
-        busy = true
-        defer { busy = false }
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let data = try Data(contentsOf: url)
-            let filename = url.lastPathComponent
-            let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
-                ?? "application/octet-stream"
-            let material = try await APIClient.shared.uploadMaterial(
-                data: data,
-                filename: filename,
-                mimeType: mime
-            )
-            materials.insert(material, at: 0)
-            await waitForReady(material.id)
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
-    private func importURL() async {
-        busy = true
-        defer { busy = false }
-        do {
-            let material = try await APIClient.shared.importURL(urlText)
-            materials.insert(material, at: 0)
-            await waitForReady(material.id)
         } catch {
             self.error = error.localizedDescription
         }
@@ -398,7 +351,7 @@ private struct PaperBookUploadView: View {
                         .lineLimit(1)
                     }
                 }
-                Section("答案 PDF") {
+                Section("答案 PDF（可选，可稍后补传）") {
                     Button {
                         showAnswerPicker = true
                     } label: {
@@ -408,9 +361,14 @@ private struct PaperBookUploadView: View {
                         )
                         .lineLimit(1)
                     }
+                    if answerURL != nil {
+                        Button("移除已选答案 PDF", role: .destructive) {
+                            answerURL = nil
+                        }
+                    }
                 }
                 Section {
-                    Text("上传后会自动解析答案、读目录识别套卷；出题时可直接选某一套。")
+                    Text("上传后会自动识别套卷；答案 PDF 可同时上传，也可稍后在资料详情补传。出题时可直接选某一套。")
                         .font(.caption)
                         .foregroundStyle(Theme.muted)
                 }
@@ -435,7 +393,7 @@ private struct PaperBookUploadView: View {
                     } label: {
                         if busy { ProgressView() } else { Text("上传") }
                     }
-                    .disabled(busy || bookURL == nil || answerURL == nil)
+                    .disabled(busy || bookURL == nil)
                 }
             }
             .fileImporter(
@@ -456,21 +414,22 @@ private struct PaperBookUploadView: View {
     }
 
     private func upload() async {
-        guard let bookURL, let answerURL else { return }
+        guard let bookURL else { return }
         busy = true
         error = nil
         defer { busy = false }
         do {
             let book = try read(bookURL)
-            let answer = try read(answerURL)
+            let answer = try answerURL.map(read)
             let material = try await APIClient.shared.uploadMaterial(
                 data: book.data,
                 filename: book.name,
                 mimeType: book.mime,
-                answerData: answer.data,
-                answerFilename: answer.name,
-                answerMimeType: answer.mime,
-                extractQuestions: false
+                answerData: answer?.data,
+                answerFilename: answer?.name,
+                answerMimeType: answer?.mime,
+                extractQuestions: false,
+                paperBook: true
             )
             onUploaded(material)
             dismiss()
@@ -502,6 +461,35 @@ private struct MaterialDetailView: View {
     @State private var selectedChunk: MaterialChunk?
     @State private var sets: [PaperSetModel] = []
     @State private var editingSet: PaperSetModel?
+    @State private var coverage: MaterialCoverage?
+    @State private var pdfMode = "auto"
+    @State private var ocrEngine = "deepseek"
+    @State private var targetPage = ""
+    @State private var actionMessage: String?
+    @State private var showAnswerPicker = false
+    @State private var initializedOptions = false
+
+    private var isPdf: Bool {
+        (detail?.material.filename ?? "").lowercased().hasSuffix(".pdf")
+    }
+
+    private var isPaperBook: Bool {
+        detail?.material.docKind == "paper_book"
+    }
+
+    private var incompletePages: [MaterialPdfPageModel] {
+        (coverage?.pages ?? []).filter { !["ready", "blank"].contains($0.status) }
+    }
+
+    private var isActive: Bool {
+        guard let material = detail?.material else { return false }
+        if material.status == "pending" || material.status == "processing" { return true }
+        if material.answerStatus == "pending" { return true }
+        let detection = material.detectionStatus ?? ""
+        if detection == "pending" || detection == "processing" { return true }
+        guard let job = coverage?.job else { return false }
+        return job.status == "pending" || job.status == "processing"
+    }
 
     var body: some View {
         Group {
@@ -544,23 +532,31 @@ private struct MaterialDetailView: View {
                     }
 
                     Section("操作") {
-                        Button {
-                            Task { await reindex() }
-                        } label: {
-                            Label(
-                                detail.material.docKind == "paper_book"
-                                    ? "重新识别套卷"
-                                    : "重新索引",
-                                systemImage: "arrow.clockwise"
-                            )
+                        if !isPdf {
+                            Button {
+                                Task { await runReindex() }
+                            } label: {
+                                Label("重新索引", systemImage: "arrow.clockwise")
+                            }
+                            .disabled(busy)
                         }
-                        .disabled(busy)
+                        if let actionMessage, !actionMessage.isEmpty {
+                            Text(actionMessage)
+                                .font(.caption)
+                                .foregroundStyle(Theme.accent)
+                        }
                         Button(role: .destructive) {
                             showDelete = true
                         } label: {
                             Label("删除资料", systemImage: "trash")
                         }
                         .disabled(busy)
+                    }
+
+                    if isPdf {
+                        Section("识别与逐页覆盖") {
+                            coverageRows
+                        }
                     }
 
                     if detail.material.docKind == "paper_book" {
@@ -634,9 +630,30 @@ private struct MaterialDetailView: View {
             await load()
             await loadSets()
         }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                guard isPdf, isActive else { continue }
+                await loadCoverage()
+                let next = try? await APIClient.shared.materialDetail(id: materialId)
+                if let next {
+                    detail = next
+                }
+                if isPaperBook { await loadSets() }
+            }
+        }
         .refreshable {
             await load()
             await loadSets()
+        }
+        .fileImporter(
+            isPresented: $showAnswerPicker,
+            allowedContentTypes: [.pdf],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                Task { await attachAnswer(url) }
+            }
         }
         .confirmationDialog(
             "删除这份资料？",
@@ -668,6 +685,126 @@ private struct MaterialDetailView: View {
                 editingSet = nil
             }
         }
+    }
+
+    @ViewBuilder
+    private var coverageRows: some View {
+        if let material = detail?.material {
+            if let job = coverage?.job,
+               !job.error.isEmpty || !job.message.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(job.error.isEmpty ? job.message : job.error)
+                        .font(.caption)
+                        .foregroundStyle(job.error.isEmpty ? Theme.muted : Color.red)
+                    if job.status == "pending" || job.status == "processing" {
+                        ProgressView(value: min(max(job.progress, 0), 1))
+                            .tint(Theme.accent)
+                    }
+                }
+            }
+            Text(coverageSummary(material))
+                .font(.caption)
+                .foregroundStyle(Theme.muted)
+            if material.pdfIndexStatus == "partial" {
+                Text("当前索引包含部分页面")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            }
+
+            if isPaperBook {
+                Button("补传答案 PDF") { showAnswerPicker = true }
+                    .disabled(busy)
+                if material.answerStatus == "parsed" && material.detectionStatus == "ready" {
+                    Button("重新匹配已识别答案") {
+                        Task { await runReindex(rematchAnswers: true) }
+                    }
+                    .disabled(busy)
+                }
+                if !(material.answerFilename ?? "").isEmpty && material.answerStatus == "parsed" {
+                    Button("重建答案册页码定位") {
+                        Task { await runReindex(retryAnswers: true) }
+                    }
+                    .disabled(busy)
+                }
+                if !(material.answerFilename ?? "").isEmpty && material.answerStatus == "failed" {
+                    Button("重试已上传的答案 PDF") {
+                        Task { await runReindex(retryAnswers: true) }
+                    }
+                    .disabled(busy)
+                }
+            } else {
+                Button("识别为套卷") {
+                    Task { await runReindex(detectPaper: true) }
+                }
+                .disabled(busy)
+            }
+
+            PdfOptionsPicker(pdfMode: $pdfMode, ocrEngine: $ocrEngine)
+                .disabled(busy)
+
+            Button(isPaperBook && material.chunkCount == 0 ? "为题本建立检索索引" : "识别全文并重建索引") {
+                Task { await runReindex(indexPaper: isPaperBook) }
+            }
+            .disabled(busy)
+
+            if !incompletePages.isEmpty {
+                Button("重试待处理页") {
+                    Task { await runReindex(retryIncomplete: true, indexPaper: isPaperBook) }
+                }
+                .disabled(busy)
+            }
+
+            if material.chunkCount > 0 && material.pdfIndexStatus != "partial" {
+                Button("提取到题库") {
+                    Task { await extractQuestions() }
+                }
+                .disabled(busy)
+            }
+
+            if let total = coverage?.total, total > 0 {
+                HStack(spacing: 8) {
+                    Text("指定页码")
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                    TextField("1", text: $targetPage)
+                        .keyboardType(.numberPad)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 64)
+                    Button("复识此页") {
+                        guard let page = Int(targetPage.trimmingCharacters(in: .whitespaces)),
+                              page >= 1, page <= total else { return }
+                        Task { await runReindex(pages: [page], indexPaper: isPaperBook) }
+                    }
+                    .disabled(busy || Int(targetPage) == nil)
+                }
+            }
+
+            ForEach(incompletePages) { page in
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("PDF 第 \(page.page) 页")
+                            .font(.caption)
+                        Text(page.warning.isEmpty ? "识别不完整" : page.warning)
+                            .font(.caption2)
+                            .foregroundStyle(Theme.muted)
+                            .lineLimit(2)
+                    }
+                    Spacer()
+                    Button("重试此页") {
+                        Task { await runReindex(pages: [page.page], indexPaper: isPaperBook) }
+                    }
+                    .font(.caption)
+                    .disabled(busy)
+                }
+            }
+        }
+    }
+
+    private func coverageSummary(_ material: MaterialItem) -> String {
+        let pages = coverage?.pages ?? []
+        guard !pages.isEmpty else { return "逐页覆盖尚未核验" }
+        let incomplete = incompletePages.count
+        return "最近识别 \(pages.count - incomplete)/\(coverage?.total ?? 0) 页（含空白页），\(incomplete) 页待处理，当前索引覆盖 \(coverage?.indexed ?? 0) 个有内容的页"
     }
 
     private func loadSets() async {
@@ -704,28 +841,115 @@ private struct MaterialDetailView: View {
 
     private func load() async {
         do {
-            detail = try await APIClient.shared.materialDetail(id: materialId)
+            let next = try await APIClient.shared.materialDetail(id: materialId)
+            detail = next
+            if !initializedOptions {
+                pdfMode = next.material.pdfMode ?? "auto"
+                ocrEngine = next.material.ocrEngine ?? "deepseek"
+                initializedOptions = true
+            }
             error = nil
         } catch {
             self.error = error.localizedDescription
         }
         loading = false
+        await loadCoverage()
     }
 
-    private func reindex() async {
+    private func loadCoverage() async {
+        guard isPdf else {
+            coverage = nil
+            return
+        }
+        coverage = try? await APIClient.shared.materialCoverage(id: materialId)
+    }
+
+    private func runReindex(
+        pages: [Int]? = nil,
+        retryIncomplete: Bool = false,
+        indexPaper: Bool = false,
+        detectPaper: Bool = false,
+        retryAnswers: Bool = false,
+        rematchAnswers: Bool = false
+    ) async {
         busy = true
+        error = nil
+        actionMessage = "已提交，正在处理…"
         defer { busy = false }
         do {
-            _ = try await APIClient.shared.reindexMaterial(id: materialId)
-            for _ in 0..<20 {
-                try? await Task.sleep(for: .seconds(2))
-                await load()
-                if let status = detail?.material.status,
-                   status == "ready" || status == "failed" {
+            _ = try await APIClient.shared.reindexMaterial(
+                id: materialId,
+                pdfMode: pdfMode,
+                ocrEngine: ocrEngine,
+                pages: pages,
+                retryIncomplete: retryIncomplete,
+                indexPaper: indexPaper,
+                detectPaper: detectPaper,
+                retryAnswers: retryAnswers,
+                rematchAnswers: rematchAnswers
+            )
+            actionMessage = "已提交；处理进度会显示在上方。"
+            await load()
+        } catch {
+            actionMessage = nil
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func extractQuestions() async {
+        busy = true
+        error = nil
+        defer { busy = false }
+        do {
+            let accepted = try await APIClient.shared.extractQuestions(materialId: materialId)
+            actionMessage = accepted.message
+            while !Task.isCancelled {
+                let job = try await APIClient.shared.extractJob(id: accepted.job_id)
+                if job.status == "done" {
+                    let warning = job.result?.warning ?? ""
+                    actionMessage = warning.isEmpty
+                        ? "已提取 \(job.result?.questions ?? 0) 道题"
+                        : warning
+                    await load()
                     return
                 }
+                if job.status == "failed" {
+                    self.error = job.error.isEmpty ? "提取失败" : job.error
+                    actionMessage = nil
+                    return
+                }
+                actionMessage = job.message.isEmpty ? "正在提取题目…" : job.message
+                try? await Task.sleep(for: .seconds(2))
             }
         } catch {
+            actionMessage = nil
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func attachAnswer(_ url: URL) async {
+        busy = true
+        error = nil
+        actionMessage = "正在上传答案 PDF…"
+        defer { busy = false }
+        let scoped = url.startAccessingSecurityScopedResource()
+        do {
+            let data = try Data(contentsOf: url)
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+                ?? "application/pdf"
+            _ = try await APIClient.shared.attachMaterialAnswers(
+                materialId: materialId,
+                data: data,
+                filename: url.lastPathComponent,
+                mimeType: mime
+            )
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            actionMessage = "答案 PDF 已上传，正在解析答案与套卷。"
+            await load()
+        } catch {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            actionMessage = nil
             self.error = error.localizedDescription
         }
     }
@@ -1346,6 +1570,302 @@ private struct ChunkDetailSheet: View {
                     Button("关闭") { dismiss() }
                 }
             }
+        }
+    }
+}
+
+private enum MaterialPurpose: String, CaseIterable, Identifiable {
+    case library = "存资料供检索"
+    case questions = "抽题目"
+
+    var id: String { rawValue }
+    var extractQuestions: Bool { self == .questions }
+    var hint: String {
+        switch self {
+        case .library: return "只分块、建索引并打标签，不写入题库。"
+        case .questions: return "入库后自动识别题目并写入题库。"
+        }
+    }
+}
+
+private struct PdfOptionsPicker: View {
+    @Binding var pdfMode: String
+    @Binding var ocrEngine: String
+
+    var body: some View {
+        Picker("PDF 识别", selection: $pdfMode) {
+            Text("自动识别").tag("auto")
+            Text("全文 OCR").tag("ocr")
+            Text("指定多模态模型").tag("vision")
+        }
+        if pdfMode == "ocr" {
+            Picker("OCR 服务", selection: $ocrEngine) {
+                Text("DeepSeek OCR").tag("deepseek")
+                Text("本机 OCR").tag("local")
+            }
+        }
+    }
+}
+
+private struct MaterialUploadSheet: View {
+    private enum UploadState {
+        case waiting, uploading, done, failed
+    }
+
+    private struct UploadItem: Identifiable {
+        let id = UUID()
+        let url: URL
+        var state: UploadState = .waiting
+        var error = ""
+    }
+
+    @Environment(\.dismiss) private var dismiss
+    let onUploaded: () -> Void
+
+    @State private var purpose: MaterialPurpose = .library
+    @State private var pdfMode = "auto"
+    @State private var ocrEngine = "deepseek"
+    @State private var queue: [UploadItem] = []
+    @State private var uploading = false
+    @State private var showPicker = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("资料用途") {
+                    Picker("用途", selection: $purpose) {
+                        ForEach(MaterialPurpose.allCases) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    Text(purpose.hint)
+                        .font(.caption)
+                        .foregroundStyle(Theme.muted)
+                }
+
+                Section("PDF 识别") {
+                    PdfOptionsPicker(pdfMode: $pdfMode, ocrEngine: $ocrEngine)
+                    Text("仅对 PDF 生效；“指定多模态模型”使用设置中的多模态模型。")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
+                }
+
+                Section("文件（可多选）") {
+                    Button {
+                        showPicker = true
+                    } label: {
+                        Label("选择文件", systemImage: "doc.badge.plus")
+                    }
+                    .disabled(uploading)
+                    if queue.isEmpty {
+                        Text("支持 PDF / Word / Markdown / 图片 / 音频，最多可一次选择多个文件排队上传。")
+                            .font(.caption)
+                            .foregroundStyle(Theme.muted)
+                    } else {
+                        ForEach(queue) { item in
+                            HStack(alignment: .top, spacing: 8) {
+                                stateIcon(item.state)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.url.lastPathComponent)
+                                        .font(.caption)
+                                        .lineLimit(2)
+                                    if item.state == .failed, !item.error.isEmpty {
+                                        Text(item.error)
+                                            .font(.caption2)
+                                            .foregroundStyle(.red)
+                                    }
+                                }
+                                Spacer()
+                                if item.state == .failed {
+                                    Button("重试") {
+                                        retry(item.id)
+                                    }
+                                    .font(.caption)
+                                    .disabled(uploading)
+                                } else if item.state == .waiting {
+                                    Button("移除", role: .destructive) {
+                                        queue.removeAll { $0.id == item.id }
+                                    }
+                                    .font(.caption)
+                                    .disabled(uploading)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .themeScreenBackground()
+            .navigationTitle("上传资料")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .fileImporter(
+                isPresented: $showPicker,
+                allowedContentTypes: [.pdf, .plainText, .image, .audio, .movie, .data],
+                allowsMultipleSelection: true
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    queue.append(contentsOf: urls.map { UploadItem(url: $0) })
+                    Task { await processQueue() }
+                case .failure(let failure):
+                    errorMessage = failure.localizedDescription
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func stateIcon(_ state: UploadState) -> some View {
+        switch state {
+        case .waiting:
+            Image(systemName: "clock").font(.caption).foregroundStyle(Theme.muted)
+        case .uploading:
+            ProgressView().controlSize(.small)
+        case .done:
+            Image(systemName: "checkmark.circle.fill").font(.caption).foregroundStyle(Theme.accent)
+        case .failed:
+            Image(systemName: "exclamationmark.circle.fill").font(.caption).foregroundStyle(.red)
+        }
+    }
+
+    private func retry(_ id: UUID) {
+        guard let index = queue.firstIndex(where: { $0.id == id }) else { return }
+        queue[index].state = .waiting
+        queue[index].error = ""
+        Task { await processQueue() }
+    }
+
+    private func processQueue() async {
+        guard !uploading else { return }
+        uploading = true
+        errorMessage = nil
+        defer { uploading = false }
+        let pending = queue.filter { $0.state == .waiting }.map(\.id)
+        for id in pending {
+            guard let index = queue.firstIndex(where: { $0.id == id }) else { continue }
+            queue[index].state = .uploading
+            let url = queue[index].url
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer {
+                if scoped { url.stopAccessingSecurityScopedResource() }
+            }
+            do {
+                let data = try Data(contentsOf: url)
+                let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
+                    ?? "application/octet-stream"
+                _ = try await APIClient.shared.uploadMaterial(
+                    data: data,
+                    filename: url.lastPathComponent,
+                    mimeType: mime,
+                    extractQuestions: purpose.extractQuestions,
+                    pdfMode: pdfMode,
+                    ocrEngine: ocrEngine
+                )
+                if let updated = queue.firstIndex(where: { $0.id == id }) {
+                    queue[updated].state = .done
+                }
+                onUploaded()
+            } catch {
+                if let updated = queue.firstIndex(where: { $0.id == id }) {
+                    queue[updated].state = .failed
+                    queue[updated].error = error.localizedDescription
+                }
+            }
+        }
+    }
+}
+
+private struct ImportURLSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let onImported: () -> Void
+
+    @State private var url = ""
+    @State private var purpose: MaterialPurpose = .library
+    @State private var pdfMode = "auto"
+    @State private var ocrEngine = "deepseek"
+    @State private var busy = false
+    @State private var errorMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("网页链接") {
+                    TextField("https://…", text: $url)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    Text("只支持公网 http/https 地址。")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.muted)
+                }
+                Section("资料用途") {
+                    Picker("用途", selection: $purpose) {
+                        ForEach(MaterialPurpose.allCases) { item in
+                            Text(item.rawValue).tag(item)
+                        }
+                    }
+                }
+                Section("PDF 识别") {
+                    PdfOptionsPicker(pdfMode: $pdfMode, ocrEngine: $ocrEngine)
+                }
+                if let errorMessage {
+                    Section {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .themeScreenBackground()
+            .navigationTitle("导入网页")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        Task { await submit() }
+                    } label: {
+                        if busy { ProgressView() } else { Text("导入") }
+                    }
+                    .disabled(busy || url.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+    }
+
+    private func submit() async {
+        let target = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !target.isEmpty else { return }
+        busy = true
+        errorMessage = nil
+        defer { busy = false }
+        do {
+            _ = try await APIClient.shared.importURL(
+                target,
+                extractQuestions: purpose.extractQuestions,
+                pdfMode: pdfMode,
+                ocrEngine: ocrEngine
+            )
+            onImported()
+            dismiss()
+        } catch {
+            errorMessage = error.localizedDescription
         }
     }
 }

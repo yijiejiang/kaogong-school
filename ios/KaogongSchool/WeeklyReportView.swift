@@ -53,7 +53,7 @@ struct WeeklyReportView: View {
                     .font(.subheadline)
                     .foregroundStyle(Theme.muted)
                 Spacer()
-                Text(String(format: "%.0f%%", report.accuracy * 100))
+                Text(String(format: "%.0f%%", report.accuracy))
                     .font(.title3.bold())
                     .foregroundStyle(Theme.accent)
                 Text("得分率")
@@ -87,15 +87,23 @@ struct WeeklyReportView: View {
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
-    private func weakCard(_ points: [String]) -> some View {
+    private func weakCard(_ points: [WeeklyReport.WeakPoint]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("薄弱点").font(.subheadline.bold())
-            ForEach(points, id: \.self) { point in
+            ForEach(points) { point in
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.circle.fill")
                         .font(.caption2)
                         .foregroundStyle(.orange)
-                    Text(point).font(.caption).foregroundStyle(Theme.ink)
+                    Text(point.knowledgePointName)
+                        .font(.caption)
+                        .foregroundStyle(Theme.ink)
+                    if let score = point.score {
+                        Spacer()
+                        Text("\(Int(score))")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.muted)
+                    }
                 }
             }
         }

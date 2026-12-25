@@ -107,9 +107,18 @@ struct SettingsBundle: Decodable {
         }
     }
 
+    struct Chat: Decodable {
+        let singleAssistant: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case singleAssistant = "single_assistant"
+        }
+    }
+
     let llm: LLM
     let profile: Profile
     let server: Server
+    let chat: Chat?
 }
 
 struct SettingsPayload: Encodable {
@@ -525,11 +534,17 @@ enum JSONValue: Decodable {
 }
 
 struct RubricPoint: Decodable, Identifiable {
-    let point: String
-    let keywords: [String]?
-    let score: Double
+    var point: String
+    var keywords: [String]?
+    var score: Double
 
     var id: String { point }
+
+    init(point: String, keywords: [String]? = nil, score: Double) {
+        self.point = point
+        self.keywords = keywords
+        self.score = score
+    }
 }
 
 struct RubricHit: Decodable, Identifiable {
@@ -807,6 +822,26 @@ struct AttemptSummary: Decodable, Identifiable {
 }
 
 struct AnalyticsOverview: Decodable {
+    struct Profile: Decodable {
+        let name: String
+        let targetExam: String
+        let examDate: String
+        let dailyMinutes: Int
+
+        enum CodingKeys: String, CodingKey {
+            case name
+            case targetExam = "target_exam"
+            case examDate = "exam_date"
+            case dailyMinutes = "daily_minutes"
+        }
+    }
+
+    struct Alert: Decodable, Identifiable {
+        let level: String
+        let text: String
+        var id: String { "\(level)|\(text)" }
+    }
+
     struct Stats: Decodable {
         let gradedAttempts: Int
         let questions: Int
@@ -827,11 +862,18 @@ struct AnalyticsOverview: Decodable {
         }
     }
 
-    struct WeakPoint: Decodable, Identifiable {
+    struct MasteryItem: Decodable, Identifiable {
         let knowledgePointId: String
         let knowledgePointName: String
+        let subject: String?
         let module: String
+        let level: Int?
         let score: Double?
+        let decayedScore: Double?
+        let confidence: Double?
+        let attempts: Int?
+        let correct: Int?
+        let dueAt: String?
         let status: String
 
         var id: String { knowledgePointId }
@@ -839,9 +881,38 @@ struct AnalyticsOverview: Decodable {
         enum CodingKeys: String, CodingKey {
             case knowledgePointId = "knowledge_point_id"
             case knowledgePointName = "knowledge_point_name"
+            case subject
             case module
+            case level
             case score
+            case decayedScore = "decayed_score"
+            case confidence
+            case attempts
+            case correct
+            case dueAt = "due_at"
             case status
+        }
+    }
+
+    typealias WeakPoint = MasteryItem
+
+    struct TrendPoint: Decodable, Identifiable {
+        let date: String
+        let label: String
+        let attempts: Int
+        let score: Double
+        let totalScore: Double
+        let accuracy: Double
+
+        var id: String { date }
+
+        enum CodingKeys: String, CodingKey {
+            case date
+            case label
+            case attempts
+            case score
+            case totalScore = "total_score"
+            case accuracy
         }
     }
 
@@ -849,18 +920,40 @@ struct AnalyticsOverview: Decodable {
         let subject: String
         let module: String
         let score: Double?
+        let attempts: Int?
+        let kpCount: Int?
+        let practiced: Int?
 
         var id: String { subject + module }
+
+        enum CodingKeys: String, CodingKey {
+            case subject
+            case module
+            case score
+            case attempts
+            case kpCount = "kp_count"
+            case practiced
+        }
     }
 
+    let profile: Profile?
+    let examCountdownDays: Int?
     let stats: Stats
-    let weakPoints: [WeakPoint]
+    let alerts: [Alert]?
+    let weakPoints: [MasteryItem]
     let modules: [Module]
+    let mastery: [MasteryItem]?
+    let trend: [TrendPoint]?
 
     enum CodingKeys: String, CodingKey {
+        case profile
+        case examCountdownDays = "exam_countdown_days"
         case stats
+        case alerts
         case weakPoints = "weak_points"
         case modules
+        case mastery
+        case trend
     }
 }
 
@@ -947,17 +1040,73 @@ struct UsageSummary: Decodable {
         var id: String { service }
     }
 
+    struct Day: Decodable, Identifiable {
+        let date: String
+        let totalTokens: Int
+        let cost: Double
+
+        var id: String { date }
+
+        enum CodingKeys: String, CodingKey {
+            case date
+            case totalTokens = "total_tokens"
+            case cost
+        }
+    }
+
+    struct Recent: Decodable, Identifiable {
+        let id: String
+        let roleLabel: String
+        let model: String
+        let providerLabel: String
+        let totalTokens: Int
+        let cost: Double
+        let billingMode: String
+        let createdAt: String
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case roleLabel = "role_label"
+            case model
+            case providerLabel = "provider_label"
+            case totalTokens = "total_tokens"
+            case cost
+            case billingMode = "billing_mode"
+            case createdAt = "created_at"
+        }
+    }
+
     let totals: Totals
     let byRole: [Role]
     let byProvider: [Provider]?
     let byService: [Service]?
+    let daily: [Day]?
+    let recent: [Recent]?
 
     enum CodingKeys: String, CodingKey {
         case totals
         case byRole = "by_role"
         case byProvider = "by_provider"
         case byService = "by_service"
+        case daily
+        case recent
     }
+}
+
+struct MaterialPdfPageModel: Decodable, Identifiable {
+    let page: Int
+    let status: String
+    let method: String
+    let warning: String
+
+    var id: Int { page }
+}
+
+struct MaterialCoverage: Decodable {
+    let total: Int
+    let pages: [MaterialPdfPageModel]
+    let indexed: Int
+    let job: JobModel?
 }
 
 struct MaterialItem: Decodable, Identifiable {
@@ -979,6 +1128,9 @@ struct MaterialItem: Decodable, Identifiable {
     let answerSectionCount: Int?
     let detectionStatus: String?
     let pdfPageCount: Int?
+    let pdfMode: String?
+    let ocrEngine: String?
+    let pdfIndexStatus: String?
     let createdAt: String?
     let updatedAt: String?
 
@@ -1001,6 +1153,9 @@ struct MaterialItem: Decodable, Identifiable {
         case answerSectionCount = "answer_section_count"
         case detectionStatus = "detection_status"
         case pdfPageCount = "pdf_page_count"
+        case pdfMode = "pdf_mode"
+        case ocrEngine = "ocr_engine"
+        case pdfIndexStatus = "pdf_index_status"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
     }
@@ -1280,6 +1435,11 @@ struct FavoriteKnowledgeItem: Decodable, Identifiable {
 }
 
 struct KnowledgeUnitItem: Decodable, Identifiable {
+    struct Evidence: Decodable {
+        let page: Int?
+        let quote: String
+    }
+
     let id: String
     let materialId: String?
     let chunkType: String
@@ -1304,6 +1464,7 @@ struct KnowledgeUnitItem: Decodable, Identifiable {
     let proposedReason: String
     let confidence: Double
     let status: String
+    let evidence: [Evidence]?
     let hasPresentation: Bool?
     let extractionModel: String
 
@@ -1334,6 +1495,7 @@ struct KnowledgeUnitItem: Decodable, Identifiable {
         case proposedReason = "proposed_reason"
         case confidence
         case status
+        case evidence
         case hasPresentation = "has_presentation"
         case extractionModel = "extraction_model"
     }
@@ -1541,17 +1703,15 @@ struct SkillDetailResponse: Decodable {
 }
 
 struct ExtractionResult: Decodable {
-    let status: String
-    let units: Int
-    let skills: Int
-    let newSkills: Int
+    let units: Int?
+    let skills: Int?
+    let newSkills: Int?
     let presentations: Int?
-    let proposals: Int
-    let model: String
-    let warning: String
+    let proposals: Int?
+    let model: String?
+    let warning: String?
 
     enum CodingKeys: String, CodingKey {
-        case status
         case units
         case skills
         case newSkills = "new_skills"
@@ -1560,6 +1720,15 @@ struct ExtractionResult: Decodable {
         case model
         case warning
     }
+}
+
+struct KnowledgeExtractJobState: Decodable {
+    let id: String
+    let status: String
+    let progress: Double
+    let message: String
+    let error: String
+    let result: ExtractionResult?
 }
 
 struct CreatePointResponse: Decodable {
@@ -1618,17 +1787,43 @@ struct BillingOverview: Decodable {
         var id: String { value }
     }
 
+    struct PriceCatalog: Decodable {
+        struct OpenCodeGo: Decodable {
+            let currency: String?
+            let plans: [String: String]?
+            let note: String?
+            let models: String?
+            let source: String?
+        }
+
+        let opencodeGo: OpenCodeGo?
+
+        enum CodingKeys: String, CodingKey {
+            case opencodeGo = "opencode_go"
+        }
+    }
+
     let userId: String
     let defaultBilling: String
     let modes: [Mode]
     let sources: [Source]
+    let priceCatalog: PriceCatalog?
 
     enum CodingKeys: String, CodingKey {
         case userId = "user_id"
         case defaultBilling = "default_billing"
         case modes
         case sources
+        case priceCatalog = "price_catalog"
     }
+}
+
+struct SettingsTestResult: Decodable {
+    let ok: Bool
+    let model: String?
+    let latency_ms: Int?
+    let sample: String?
+    let error: String?
 }
 
 struct BankQuestion: Decodable, Identifiable {
@@ -1656,6 +1851,7 @@ struct BankQuestion: Decodable, Identifiable {
     let sourcePages: [Int]?
     let materialId: String
     let tags: [String]
+    let cropBBox: [Double]?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -1682,6 +1878,7 @@ struct BankQuestion: Decodable, Identifiable {
         case sourcePages = "source_pages"
         case materialId = "material_id"
         case tags
+        case cropBBox = "crop_bbox"
     }
 }
 
@@ -1744,16 +1941,34 @@ struct SkillSourceImport: Decodable {
 // MARK: - 周报
 
 struct WeeklyReport: Decodable {
+    struct WeakPoint: Decodable, Identifiable {
+        let knowledgePointId: String
+        let knowledgePointName: String
+        let module: String?
+        let score: Double?
+
+        var id: String { knowledgePointId }
+
+        enum CodingKeys: String, CodingKey {
+            case knowledgePointId = "knowledge_point_id"
+            case knowledgePointName = "knowledge_point_name"
+            case module
+            case score
+        }
+    }
+
     let period_start: String
     let period_end: String
     let attempts: Int
     let questions: Int
     let accuracy: Double
+    let objective_accuracy: Double?
+    let score_rate: Double?
     let study_minutes: Int
     let wrong_count: Int
     let plan_done: Int
     let plan_total: Int
-    let weak_points: [String]
+    let weak_points: [WeakPoint]
     let summary: String
 }
 
@@ -1764,6 +1979,7 @@ struct NotificationItem: Decodable, Identifiable {
     let type: String
     let title: String
     let body: String
+    let link: String?
     let read: Bool
     let created_at: String
 }
