@@ -932,22 +932,34 @@ private struct ExamPlayerView: View {
             return
         }
         do {
-            let (data, response) = try await URLSession.shared.data(from: url)
+            let data = try await examPdfData(url: url, path: path)
             guard !Task.isCancelled else { return }
-            guard (response as? HTTPURLResponse)?.statusCode == 200,
-                  let document = PDFDocument(data: data) else {
+            guard let document = PDFDocument(data: data) else {
                 pdfLoadFailed = true
                 return
             }
             loadedPdfPath = path
-            let numbers = Set(questions.compactMap(originalNumber))
-            indexingPdf = !numbers.isEmpty
             pdfDocument = document
+            let numbers = Set(questions.compactMap(originalNumber))
             guard !numbers.isEmpty else { return }
+            // 套卷已经带有逐题页码时直接使用，不再为定位题号做整卷 OCR。
+            let source = attempt?.exam.sourcePdf
+            let missing = questions.compactMap { question -> Int? in
+                guard let number = originalNumber(question) else { return nil }
+                if let page = question.suggestedPdfPage,
+                   let source,
+                   page >= source.startPage, page <= source.endPage {
+                    return nil
+                }
+                return number
+            }
+            let missingNumbers = Set(missing)
+            indexingPdf = !missingNumbers.isEmpty
+            guard !missingNumbers.isEmpty else { return }
             let (updates, output) = AsyncStream.makeStream(of: [Int: Int].self)
             let indexTask = Task.detached(priority: .utility) {
                 defer { output.finish() }
-                ExamPdfQuestionIndex.build(data: data, questionNumbers: numbers) { pages in
+                ExamPdfQuestionIndex.build(data: data, questionNumbers: missingNumbers) { pages in
                     output.yield(pages)
                 }
             }
@@ -963,6 +975,39 @@ private struct ExamPlayerView: View {
         } catch {
             if !Task.isCancelled { pdfLoadFailed = true }
         }
+    }
+
+    private func examPdfData(url: URL, path: String) async throws -> Data {
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let directory = caches.appendingPathComponent("ExamPdfCache", isDirectory: true)
+        let name = path.replacingOccurrences(
+            of: "[^A-Za-z0-9]+", with: "_", options: .regularExpression
+        )
+        let file = directory.appendingPathComponent("\(name).pdf")
+        if let cached = try? Data(contentsOf: file), !cached.isEmpty {
+            return cached
+        }
+        var lastError: Error?
+        for attempt in 0..<3 {
+            do {
+                let (data, response) = try await URLSession.shared.data(from: url)
+                guard (response as? HTTPURLResponse)?.statusCode == 200,
+                      !data.isEmpty else {
+                    throw URLError(.badServerResponse)
+                }
+                try? FileManager.default.createDirectory(
+                    at: directory, withIntermediateDirectories: true
+                )
+                try? data.write(to: file, options: .atomic)
+                return data
+            } catch {
+                lastError = error
+                if attempt < 2 {
+                    try? await Task.sleep(for: .milliseconds(400 * (attempt + 1)))
+                }
+            }
+        }
+        throw lastError ?? URLError(.unknown)
     }
 
     private func scratchQuestions(_ attempt: AttemptStart) -> [(id: String, index: Int)] {
@@ -1037,6 +1082,7 @@ private struct ExamPlayerView: View {
         scratchIndex = index
         questionCardHeight = 0
         pdfJumpID = UUID()
+        prefetchQuestionImages(attempt.exam, from: index)
     }
 
     private func pdfJump(_ attempt: AttemptStart, source: ExamSourcePdf) -> ExamPdfJump? {
@@ -1044,7 +1090,7 @@ private struct ExamPlayerView: View {
         let question = attempt.exam.questions[scratchIndex]
         let detectedPage = question.questionNo.flatMap { pdfQuestionPages[$0] }.map { source.startPage + $0 }
         let suggestedPage = question.suggestedPdfPage.flatMap { page in
-            !indexingPdf && page >= source.startPage && page <= source.endPage ? page : nil
+            page >= source.startPage && page <= source.endPage ? page : nil
         }
         return ExamPdfJump(
             id: pdfJumpID,
@@ -1569,7 +1615,7 @@ private struct ExamPlayerView: View {
             error = nil
             focusShowsScratch = started.exam.sourcePdf?.pdfURL != nil
             attempt = started
-            prefetchQuestionImages(started.exam)
+            prefetchQuestionImages(started.exam, from: scratchIndex)
             scratchStore.load(examId: examId)
             for question in started.exam.questions {
                 guard let value = started.answers[question.id] else { continue }
@@ -1588,14 +1634,26 @@ private struct ExamPlayerView: View {
         }
     }
 
-    private func prefetchQuestionImages(_ exam: ExamTake) {
+    private func prefetchQuestionImages(_ exam: ExamTake, from index: Int = 0) {
+        guard !exam.questions.isEmpty else { return }
+        let start = min(max(index, 0), exam.questions.count - 1)
+        let ordered = Array(exam.questions[start...]) + Array(exam.questions[..<start])
         var urls: [URL] = []
-        for question in exam.questions {
+        let source = exam.sourcePdf
+        for question in ordered {
             if let path = question.imageURL, let url = APIClient.shared.frameURL(path) {
                 urls.append(url)
             }
             for path in question.materialImages ?? [] {
                 if let url = APIClient.shared.frameURL(path) { urls.append(url) }
+            }
+            if let source, source.pdfURL == nil, question.useOriginalPdf == true {
+                let page = question.suggestedPdfPage ?? source.startPage
+                if let url = APIClient.shared.frameURL(
+                    "/api/materials/\(source.materialId)/page-images/\(page)"
+                ) {
+                    urls.append(url)
+                }
             }
         }
         RemoteImageLoader.shared.prefetch(urls)

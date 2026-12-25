@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import UIKit
 
@@ -8,12 +9,23 @@ final class RemoteImageLoader {
 
     private let memory = NSCache<NSString, UIImage>()
     private let session: URLSession
+    private let diskDirectory: URL
     private var inflight: [URL: Task<UIImage?, Never>] = [:]
+    private var prefetchTask: Task<Void, Never>?
 
     private init() {
-        let directory = FileManager.default.urls(
+        let caches = FileManager.default.urls(
             for: .cachesDirectory, in: .userDomainMask
-        )[0].appendingPathComponent("RemoteImageCache", isDirectory: true)
+        )[0]
+        diskDirectory = caches.appendingPathComponent(
+            "RemoteImageFiles", isDirectory: true
+        )
+        try? FileManager.default.createDirectory(
+            at: diskDirectory, withIntermediateDirectories: true
+        )
+        let directory = caches.appendingPathComponent(
+            "RemoteImageCache", isDirectory: true
+        )
         let cache = URLCache(
             memoryCapacity: 32 * 1024 * 1024,
             diskCapacity: 256 * 1024 * 1024,
@@ -29,7 +41,18 @@ final class RemoteImageLoader {
     }
 
     func cached(_ url: URL) -> UIImage? {
-        memory.object(forKey: url.absoluteString as NSString)
+        let key = url.absoluteString as NSString
+        if let image = memory.object(forKey: key) { return image }
+        guard let data = try? Data(contentsOf: diskFile(url)),
+              let image = UIImage(data: data) else { return nil }
+        memory.setObject(image, forKey: key)
+        return image
+    }
+
+    private func diskFile(_ url: URL) -> URL {
+        let digest = SHA256.hash(data: Data(url.absoluteString.utf8))
+        let name = digest.map { String(format: "%02x", $0) }.joined()
+        return diskDirectory.appendingPathComponent(name)
     }
 
     func load(_ url: URL) async -> UIImage? {
@@ -38,6 +61,7 @@ final class RemoteImageLoader {
             return await existing.value
         }
         let session = self.session
+        let file = diskFile(url)
         let task = Task<UIImage?, Never> {
             for attempt in 0..<3 {
                 if Task.isCancelled { return nil }
@@ -55,6 +79,7 @@ final class RemoteImageLoader {
                     guard let image = UIImage(data: data) else {
                         throw URLError(.cannotDecodeContentData)
                     }
+                    try? data.write(to: file, options: .atomic)
                     return image
                 } catch is CancellationError {
                     return nil
@@ -76,11 +101,18 @@ final class RemoteImageLoader {
         return image
     }
 
+    /// 按传入顺序串行预取：先保证当前题/下一题，避免多张图片同时抢带宽。
     func prefetch(_ urls: [URL]) {
         var seen = Set<URL>()
-        for url in urls where seen.insert(url).inserted {
-            if cached(url) != nil { continue }
-            Task { _ = await self.load(url) }
+        let ordered = urls.filter { seen.insert($0).inserted }
+        prefetchTask?.cancel()
+        prefetchTask = Task { [weak self] in
+            for url in ordered {
+                if Task.isCancelled { return }
+                guard let self else { return }
+                if self.cached(url) != nil { continue }
+                _ = await self.load(url)
+            }
         }
     }
 }
