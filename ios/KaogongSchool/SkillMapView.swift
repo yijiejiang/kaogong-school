@@ -67,6 +67,7 @@ struct SkillMapView: View {
                     Picker("来源", selection: $origin) {
                         Text("全部").tag("all")
                         Text("自建").tag("manual")
+                        Text("抽取").tag("extracted")
                         Text("导入包").tag("imported")
                     }
                     .pickerStyle(.segmented)
@@ -74,7 +75,7 @@ struct SkillMapView: View {
                         Task { await load() }
                     }
 
-                    Text("自建：手动新增或从自己的资料抽取；导入包：从「技能来源」安装的技能包。")
+                    Text("自建：手动新增；抽取：从导入资料自动抽取，显示来源资料名；导入包：从「技能来源」安装的技能包，显示来源包名或文件名中的作者。")
                         .font(.caption2)
                         .foregroundStyle(Theme.muted)
 
@@ -236,7 +237,7 @@ struct SkillMapView: View {
                                     .foregroundStyle(Theme.ink)
                                     .lineLimit(2)
                                     .multilineTextAlignment(.leading)
-                                    .padding(.trailing, 54)
+                                    .padding(.trailing, 64)
                                 HStack(spacing: 3) {
                                     Text(skill.masteryLabel)
                                         .font(.system(size: 9))
@@ -258,26 +259,15 @@ struct SkillMapView: View {
                             )
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                             .overlay(alignment: .topTrailing) {
-                                Text(
-                                    skill.origin == "imported"
-                                        ? (skill.sourceLabel ?? "导入包")
-                                        : "自建"
-                                )
+                                Text(skill.sourceBadgeLabel)
                                 .font(.system(size: 7, weight: .semibold))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.7)
-                                .frame(maxWidth: 50, alignment: .trailing)
-                                .foregroundStyle(
-                                    skill.origin == "imported"
-                                        ? Color.blue : Color.green
-                                )
+                                .frame(maxWidth: 60, alignment: .trailing)
+                                .foregroundStyle(skill.sourceBadgeColor)
                                 .padding(.horizontal, 3)
                                 .padding(.vertical, 1)
-                                .background(
-                                    (skill.origin == "imported"
-                                        ? Color.blue : Color.green)
-                                        .opacity(0.12)
-                                )
+                                .background(skill.sourceBadgeColor.opacity(0.12))
                                 .clipShape(Capsule())
                                 .padding(4)
                             }
@@ -356,6 +346,9 @@ private struct SkillMapDetailSheet: View {
     }
 
     private var imported: Bool { skill.origin == "imported" }
+    private var extracted: Bool { skill.origin == "extracted" }
+    private var sourceBadgeLabel: String { skill.sourceBadgeLabel }
+    private var sourceBadgeColor: Color { skill.sourceBadgeColor }
 
     var body: some View {
         NavigationStack {
@@ -364,16 +357,13 @@ private struct SkillMapDetailSheet: View {
                     HStack(spacing: 6) {
                         Text(skill.name).font(.title3.bold())
                         Spacer()
-                        Text(imported ? (skill.sourceLabel ?? "导入包") : "自建")
+                        Text(sourceBadgeLabel)
                             .font(.caption2.weight(.semibold))
                             .lineLimit(1)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
-                            .background(
-                                (imported ? Color.blue : Color.green)
-                                    .opacity(0.12)
-                            )
-                            .foregroundStyle(imported ? Color.blue : Color.green)
+                            .background(sourceBadgeColor.opacity(0.12))
+                            .foregroundStyle(sourceBadgeColor)
                             .clipShape(Capsule())
                         Text(skill.masteryLabel)
                             .font(.caption2.weight(.medium))
@@ -394,9 +384,7 @@ private struct SkillMapDetailSheet: View {
                                 ? "未关联知识点"
                                 : skill.knowledgePointName
                         )
-                        Text(
-                            "来源 \(imported ? (skill.sourceLabel ?? "导入包") : "自建")"
-                        )
+                        Text("来源 \(sourceBadgeLabel)")
                         Text("练习 \(skill.attempts) 次")
                         if let score = skill.score { Text("掌握 \(Int(score))") }
                     }
@@ -472,7 +460,9 @@ private struct SkillMapDetailSheet: View {
                 Text(
                     imported
                         ? "重新导入该来源后，技能可能再次出现。"
-                        : "删除后不可恢复。"
+                        : extracted
+                            ? "重新抽取该来源资料后，技能可能再次出现。"
+                            : "删除后不可恢复。"
                 )
             }
             .task {
@@ -582,6 +572,24 @@ private struct SkillMapDetailSheet: View {
                     }
                 }
             }
+        }
+    }
+}
+
+private extension SkillMapSkill {
+    var sourceBadgeLabel: String {
+        switch origin ?? "" {
+        case "imported": return sourceLabel ?? "导入包"
+        case "extracted": return sourceLabel ?? "资料抽取"
+        default: return "自建"
+        }
+    }
+
+    var sourceBadgeColor: Color {
+        switch origin ?? "" {
+        case "imported": return .blue
+        case "extracted": return .orange
+        default: return .green
         }
     }
 }

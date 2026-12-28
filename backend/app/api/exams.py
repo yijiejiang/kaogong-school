@@ -1,11 +1,14 @@
 import asyncio
 import json
+import uuid
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import DATA_DIR
 from app.db.models import Attempt, Exam, Material
 from app.db.session import get_db
 from app.exams.reviews import ReviewError, list_mistakes, question_review
@@ -43,6 +46,13 @@ from app.services.settings_service import load_llm_settings
 router = APIRouter(prefix="/api", tags=["exams"])
 
 
+def _write_exam_pdf_cache(target: Path, data: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_suffix(f".{uuid.uuid4().hex}.tmp")
+    temp.write_bytes(data)
+    temp.replace(target)
+
+
 @router.get("/exams/{exam_id}/source.pdf")
 async def exam_source_pdf(
     exam_id: str, db: Annotated[AsyncSession, Depends(get_db)]
@@ -56,7 +66,21 @@ async def exam_source_pdf(
     if path is None:
         raise HTTPException(status_code=404, detail="原 PDF 不存在。")
     try:
-        data = await asyncio.to_thread(copy_pdf_pages, path, config["start_page"], config["end_page"])
+        version = path.stat().st_mtime_ns
+    except OSError:
+        version = 0
+    cache_path = DATA_DIR / "exam_pdfs" / f"{exam.id}-{config['material_id']}-{version}.pdf"
+    try:
+        if cache_path.is_file() and cache_path.stat().st_size > 0:
+            data = await asyncio.to_thread(cache_path.read_bytes)
+        else:
+            data = await asyncio.to_thread(
+                copy_pdf_pages, path, config["start_page"], config["end_page"]
+            )
+            try:
+                await asyncio.to_thread(_write_exam_pdf_cache, cache_path, data)
+            except OSError:
+                pass
     except (ValueError, RuntimeError, OSError) as exc:
         raise HTTPException(status_code=422, detail="无法读取套卷的 PDF 原页。") from exc
     return Response(

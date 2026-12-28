@@ -532,18 +532,36 @@ async def _upsert_skills(
     points = {point.id: point for point in point_rows}
     existing_rows = list((await db.execute(select(Skill))).scalars())
     existing = {skill.normalized_name: skill for skill in existing_rows}
-    live_unit_ids = {
-        row
-        for row in (
-            await db.execute(select(KnowledgeUnit.id))
-        ).scalars()
+    unit_rows = (
+        await db.execute(select(KnowledgeUnit.id, KnowledgeUnit.material_id))
+    ).all()
+    live_unit_ids = {row[0] for row in unit_rows}
+    unit_materials = {row[0]: row[1] or "" for row in unit_rows}
+    material_ids = {material_id for material_id in unit_materials.values() if material_id}
+    material_ids.update(unit.material_id for unit in units if unit.material_id)
+    material_rows = (
+        (
+            await db.execute(
+                select(Material.id, Material.title, Material.filename).where(
+                    Material.id.in_(material_ids)
+                )
+            )
+        ).all()
+        if material_ids
+        else []
+    )
+    material_titles = {
+        row[0]: ((row[1] or "").strip() or (row[2] or "").strip())
+        for row in material_rows
     }
     changed = 0
 
     for normalized, items in grouped.items():
         first = items[0]
         skill = existing.get(normalized)
-        if skill is None:
+        newly_created = skill is None
+        prior_units: list = []
+        if newly_created:
             skill = Skill(
                 id=f"skill-{hashlib.sha1(normalized.encode()).hexdigest()[:16]}",
                 normalized_name=normalized,
@@ -552,6 +570,13 @@ async def _upsert_skills(
             db.add(skill)
             existing[normalized] = skill
             changed += 1
+        else:
+            try:
+                prior_units = json.loads(skill.source_unit_ids_json or "[]")
+            except json.JSONDecodeError:
+                prior_units = []
+            if not isinstance(prior_units, list):
+                prior_units = []
         point = points.get(first.knowledge_point_id)
         skill.name = skill.name or first.skill_name or first.title
         skill.subject = point.subject if point else ""
@@ -613,6 +638,89 @@ async def _upsert_skills(
             if item.id not in source_ids:
                 source_ids.append(item.id)
         skill.source_unit_ids_json = json.dumps(source_ids[-50:])
+        # 抽取出的技能要主动挂到具体资料上，避免全部落成「自建」。
+        source = (skill.source or "").strip()
+        if (
+            newly_created
+            or source in {"", "extraction"}
+            or (source == "manual" and bool(prior_units))
+        ):
+            skill.source = "extraction"
+            titles = _source_material_titles(
+                source_ids, unit_materials, material_titles
+            )
+            if titles:
+                skill.source_ref = "；".join(titles)[:255]
+    return changed
+
+
+def _source_material_titles(
+    source_ids: list[str],
+    unit_materials: dict[str, str],
+    material_titles: dict[str, str],
+) -> list[str]:
+    titles: list[str] = []
+    for unit_id in source_ids:
+        material_id = unit_materials.get(str(unit_id), "")
+        title = material_titles.get(material_id, "")
+        if title and title not in titles:
+            titles.append(title)
+    return titles
+
+
+async def backfill_extracted_skill_sources(db: AsyncSession) -> int:
+    """把历史上落成「自建」的资料抽取技能改记为抽取来源，并补上资料名。"""
+    unit_rows = (
+        await db.execute(select(KnowledgeUnit.id, KnowledgeUnit.material_id))
+    ).all()
+    unit_materials = {row[0]: row[1] or "" for row in unit_rows}
+    material_ids = {material_id for material_id in unit_materials.values() if material_id}
+    material_rows = (
+        (
+            await db.execute(
+                select(Material.id, Material.title, Material.filename).where(
+                    Material.id.in_(material_ids)
+                )
+            )
+        ).all()
+        if material_ids
+        else []
+    )
+    material_titles = {
+        row[0]: ((row[1] or "").strip() or (row[2] or "").strip())
+        for row in material_rows
+    }
+    changed = 0
+    rows = list((await db.execute(select(Skill))).scalars())
+    for skill in rows:
+        source = (skill.source or "").strip()
+        try:
+            source_ids = json.loads(skill.source_unit_ids_json or "[]")
+        except json.JSONDecodeError:
+            source_ids = []
+        if not isinstance(source_ids, list):
+            source_ids = []
+        legacy_manual = source == "manual" and bool(source_ids)
+        if source not in {"", "extraction"} and not legacy_manual:
+            continue
+        dirty = False
+        if source != "extraction":
+            skill.source = "extraction"
+            dirty = True
+        titles = _source_material_titles(
+            [str(unit_id) for unit_id in source_ids],
+            unit_materials,
+            material_titles,
+        )
+        if titles:
+            new_ref = "；".join(titles)[:255]
+            if skill.source_ref != new_ref:
+                skill.source_ref = new_ref
+                dirty = True
+        if dirty:
+            changed += 1
+    if changed:
+        await db.commit()
     return changed
 
 

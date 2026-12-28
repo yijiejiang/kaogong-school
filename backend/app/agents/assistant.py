@@ -8,11 +8,16 @@ from app.schemas.settings import LlmSettings
 from app.tools.business import ALL_BUSINESS_TOOLS
 from app.tools.exam import generate_exam, get_latest_attempt_report
 from app.tools.library import (
+    delete_skill,
+    delete_skill_source,
     find_skills,
     get_skill_detail,
+    import_skill_pack,
     list_materials,
+    list_skill_sources,
     reindex_material,
     save_favorite_knowledge,
+    save_skill,
     wait_for_material_ingest,
 )
 from app.tools.student import (
@@ -65,6 +70,8 @@ def create_study_assistant(
         *ALL_BUSINESS_TOOLS,
         get_study_period, get_current_mastery,
         get_latest_attempt_report, list_student_mistakes, find_skills, get_skill_detail,
+        import_skill_pack, list_skill_sources, delete_skill, delete_skill_source,
+        save_skill,
         save_favorite_knowledge,
         start_study_report, *([generate_exam] if write_key else []),
     ]
@@ -85,7 +92,14 @@ def create_study_assistant(
         "区分客观正确率与得分率；问当前掌握度时调用 get_current_mastery，样本不足就说明。\n"
         "错题：调用 list_student_mistakes 核对题目；讲题时查技能，按条件、步骤和误区解释。\n"
         "技能：先用 find_skills 定位，再用 get_skill_detail 核对步骤。"
-        "追问上一个技能时，复用上轮技能 ID；可用空参数读取最近查看的技能。\n"
+        "追问上一个技能时，复用上轮技能 ID；可用空参数读取最近查看的技能。"
+        "学生给出本机 skills 路径（目录或 .md 文件）或 Git 仓库地址、要求新增/导入技能时，"
+        "直接调用 import_skill_pack(path, module, source_name, exclude) 导入并汇报来源和数量，"
+        "不要只口头答应或要求改去网页端；学生要求剔除某些作者/技能（例如“剔除花生十三”）时，"
+        "把关键词填进 exclude，导入后汇报过滤数量；重复导入同一来源会自动替换旧条目。"
+        "学生明确要求删除某个技能、某个来源或清理重复/非技能条目时，"
+        "直接用 list_skill_sources/find_skills 确认后调用 delete_skill 或 delete_skill_source 删除并汇报数量。"
+        "学生口述一条可复用技能、要求保存到技能地图时，使用 save_skill 保存。\n"
         "学生明确要求生成阶段报告时调用 start_study_report，给出进度和报告 ID。\n"
         "学生明确要求题库组卷且你的工具中有 generate_exam 时，由你直接组卷。按用户指定的科目、模块及题型组卷，"
         "将题型放入 tags，未指定的参数按行测资料分析 30 题 35 分钟中等难度处理，ai_count 为零。"

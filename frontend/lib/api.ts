@@ -546,13 +546,26 @@ export async function fetchSkillSources(): Promise<SkillSourcesResponse> {
 
 export async function importSkillPack(payload: {
   repo?: string;
+  path?: string;
+  module?: string;
+  exclude?: string;
   useBuiltin?: boolean;
   sourceKey?: string;
-}): Promise<{ status: string; source: string; created: number; total: number }> {
+}): Promise<{
+  status: string;
+  source: string;
+  created: number;
+  total: number;
+  excluded?: number;
+  excluded_skills?: string[];
+}> {
   return request("/api/knowledge/skill-sources/import", {
     method: "POST",
     body: JSON.stringify({
       repo: payload.repo ?? "",
+      path: payload.path ?? "",
+      module: payload.module ?? "",
+      exclude: payload.exclude ?? "",
       use_builtin: payload.useBuiltin ?? false,
       source_key: payload.sourceKey ?? "",
     }),
@@ -564,7 +577,7 @@ export async function fetchSkillMap(
   origin = "",
 ): Promise<SkillMap> {
   const params = new URLSearchParams({ user_id: userId });
-  if (origin === "manual" || origin === "imported") {
+  if (origin === "manual" || origin === "imported" || origin === "extracted") {
     params.set("origin", origin);
   }
   return request(`/api/knowledge/skill-map?${params.toString()}`);

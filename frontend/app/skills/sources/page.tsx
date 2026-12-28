@@ -22,6 +22,11 @@ export default function SkillSourcesPage() {
   const [loading, setLoading] = useState(true);
   const [repo, setRepo] = useState("");
   const [repoName, setRepoName] = useState("");
+  const [repoExclude, setRepoExclude] = useState("");
+  const [skillPath, setSkillPath] = useState("");
+  const [pathName, setPathName] = useState("");
+  const [pathModule, setPathModule] = useState("");
+  const [pathExclude, setPathExclude] = useState("");
   const [busy, setBusy] = useState("");
   const [notice, setNotice] = useState<{
     kind: "success" | "error";
@@ -47,15 +52,25 @@ export default function SkillSourcesPage() {
 
   const runImport = async (
     key: string,
-    payload: { repo?: string; useBuiltin?: boolean; sourceKey?: string },
+    payload: {
+      repo?: string;
+      path?: string;
+      module?: string;
+      exclude?: string;
+      useBuiltin?: boolean;
+      sourceKey?: string;
+    },
   ) => {
     setBusy(key);
     setNotice(null);
     try {
       const result = await importSkillPack(payload);
+      const excludedText = result.excluded
+        ? `，已过滤 ${result.excluded} 项`
+        : "";
       setNotice({
         kind: "success",
-        text: `导入完成：新增 ${result.created} 项，共 ${result.total} 项。`,
+        text: `导入完成：新增 ${result.created} 项，共 ${result.total} 项${excludedText}。`,
       });
       await load();
     } catch (error) {
@@ -82,7 +97,7 @@ export default function SkillSourcesPage() {
           className="mt-3"
           icon={<Boxes className="h-5 w-5 text-[#b08244]" />}
           title="技能来源"
-          description="技能地图里的每一项都有来源。可以装内置花生十三体系，也可以从任意同结构的 git 仓库导入。导入会整体替换该来源下的技能，对话中手动新增的技能不受影响。"
+          description="技能地图里的每一项都有来源。可以装内置花生十三体系，也可以从本机技能目录或任意同结构的 git 仓库导入。导入会整体替换该来源下的技能，对话中手动新增的技能不受影响；README、router 等非技能文件会自动跳过，也可以填写关键词排除指定作者或技能。"
         />
 
         {notice && (
@@ -224,7 +239,7 @@ export default function SkillSourcesPage() {
                 仓库需要包含 references/ 目录，每个 .md 文件对应一个模块，
                 用「题型 N：xxx」「方法 N：xxx」这类小节拆分技能。
               </p>
-              <div className="mt-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_220px_auto]">
+              <div className="mt-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_150px_150px_auto]">
                 <input
                   value={repo}
                   onChange={(event) => setRepo(event.target.value)}
@@ -237,6 +252,12 @@ export default function SkillSourcesPage() {
                   placeholder="来源名称（可选）"
                   className="h-9 min-w-0 rounded-lg border border-[#d8d0c4] bg-white px-2.5 text-xs outline-none focus:border-ink"
                 />
+                <input
+                  value={repoExclude}
+                  onChange={(event) => setRepoExclude(event.target.value)}
+                  placeholder="排除关键词（可选）"
+                  className="h-9 min-w-0 rounded-lg border border-[#d8d0c4] bg-white px-2.5 text-xs outline-none focus:border-ink"
+                />
                 <button
                   type="button"
                   disabled={busy === "custom" || !repo.trim()}
@@ -244,6 +265,7 @@ export default function SkillSourcesPage() {
                     void runImport("custom", {
                       repo: repo.trim(),
                       sourceKey: repoName.trim() || undefined,
+                      exclude: repoExclude.trim() || undefined,
                     })
                   }
                   className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#d8d0c4] bg-white px-3 text-xs font-medium disabled:opacity-40"
@@ -257,7 +279,64 @@ export default function SkillSourcesPage() {
                 </button>
               </div>
               <p className="mt-2 text-[10px] leading-5 text-[#a59d90]">
-                来源名称会显示在技能卡右上角；留空则使用仓库名。
+                来源名称会显示在技能卡右上角；留空则使用仓库名。排除关键词支持逗号分隔，例如「花生十三」。
+              </p>
+            </section>
+
+            <section className="mt-6 rounded-xl border border-[#e5ded1] bg-white/85 px-4 py-4">
+              <h2 className="text-sm font-semibold">从本机路径导入</h2>
+              <p className="mt-1 text-[11px] leading-5 text-[#6b6459]">
+                填本机技能目录或 .md 文件路径。支持三种结构：references/*.md 技能包、
+                含 SKILL.md 的目录、以及直接放多个 Markdown 技能文件的目录。
+              </p>
+              <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                <input
+                  value={skillPath}
+                  onChange={(event) => setSkillPath(event.target.value)}
+                  placeholder="/Users/you/Downloads/skills"
+                  className="h-9 min-w-0 rounded-lg border border-[#d8d0c4] bg-white px-2.5 text-xs outline-none focus:border-ink sm:col-span-2"
+                />
+                <input
+                  value={pathName}
+                  onChange={(event) => setPathName(event.target.value)}
+                  placeholder="来源名称（可选，复用旧来源会替换其技能）"
+                  className="h-9 min-w-0 rounded-lg border border-[#d8d0c4] bg-white px-2.5 text-xs outline-none focus:border-ink"
+                />
+                <input
+                  value={pathModule}
+                  onChange={(event) => setPathModule(event.target.value)}
+                  placeholder="归属模块（可选，如 资料分析）"
+                  className="h-9 min-w-0 rounded-lg border border-[#d8d0c4] bg-white px-2.5 text-xs outline-none focus:border-ink"
+                />
+                <input
+                  value={pathExclude}
+                  onChange={(event) => setPathExclude(event.target.value)}
+                  placeholder="排除作者/技能关键词（可选，逗号分隔，如 花生十三）"
+                  className="h-9 min-w-0 rounded-lg border border-[#d8d0c4] bg-white px-2.5 text-xs outline-none focus:border-ink"
+                />
+                <button
+                  type="button"
+                  disabled={busy === "local-path" || !skillPath.trim()}
+                  onClick={() =>
+                    void runImport("local-path", {
+                      path: skillPath.trim(),
+                      sourceKey: pathName.trim() || undefined,
+                      module: pathModule.trim() || undefined,
+                      exclude: pathExclude.trim() || undefined,
+                    })
+                  }
+                  className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg border border-[#d8d0c4] bg-white px-3 text-xs font-medium disabled:opacity-40"
+                >
+                  {busy === "local-path" ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Download className="h-3.5 w-3.5" />
+                  )}
+                  从本机路径导入
+                </button>
+              </div>
+              <p className="mt-2 text-[10px] leading-5 text-[#a59d90]">
+                README、router、index 等非技能文件会自动跳过；排除关键词会匹配技能名、文件名和简介，导入前过滤。
               </p>
             </section>
 

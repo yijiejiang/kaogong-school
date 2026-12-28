@@ -46,6 +46,7 @@ from app.services.ingestion import create_url_material
 from app.services.ingestion import reindex_material as reindex_service
 from app.services.knowledge_deck import generate_unit_deck
 from app.services.settings_service import load_llm_settings
+from app.services.skill_packs import skill_source_label
 from app.services.usage import record_service_usage
 from app.tools.business import resolve_material_id
 
@@ -251,6 +252,11 @@ def _skill_payload(skill: Skill) -> dict:
     return {
         "id": skill.id,
         "name": skill.name,
+        "source": skill.source or "manual",
+        "source_ref": skill.source_ref,
+        "source_label": skill_source_label(
+            skill.source or "manual", skill.source_ref or ""
+        ),
         "subject": skill.subject,
         "module": skill.module,
         "knowledge_point_id": skill.knowledge_point_id,
@@ -304,6 +310,8 @@ async def find_skills(
         haystack = " ".join(
             [
                 skill.name,
+                skill.source_ref,
+                skill.source,
                 skill.summary,
                 skill.knowledge_point_name,
                 " ".join(_json_list(skill.signals_json)),
@@ -612,6 +620,186 @@ async def save_skill(
         "status": "success",
         "message": f"已保存技能「{name}」到 {module}。",
         "skill": payload,
+    }
+
+
+async def import_skill_pack(
+    path: str,
+    module: str = "",
+    source_name: str = "",
+    exclude: str = "",
+) -> dict:
+    """Import skills from a local directory/file path or a Git repository URL.
+
+    Use this when the student explicitly asks to add/import skills into the
+    skill map and gives a local path (such as /Users/.../skills or a folder
+    containing references/*.md or SKILL.md) or a Git repository URL.
+
+    README/router/index and similar non-skill Markdown files are skipped
+    automatically. Pass exclude to drop skills by author or keyword before
+    importing (for example exclude="花生十三"). Re-importing the same source
+    (or the same files) replaces its previous rows, so stale entries are
+    cleaned up instead of duplicated.
+
+    Args:
+        path: Local skills directory / Markdown file path, or Git repo URL.
+        module: Optional module override such as 资料分析 / 判断推理 / 申论.
+        source_name: Optional source label shown in 技能来源; defaults to the
+            directory or repository name. Reuse the previous source name to
+            replace that source's skills.
+        exclude: Optional author/skill keywords to filter out, comma-separated,
+            e.g. "花生十三" or "花生十三,README". Matches name, file name and summary.
+    """
+    from app.services.skill_packs import (
+        SkillPackError,
+        import_from_path,
+        import_from_repo,
+        sanitize_source_key,
+        source_key_from_repo,
+    )
+
+    target = str(path or "").strip().strip("\"'")
+    if not target:
+        return {
+            "status": "error",
+            "message": "请提供本机技能目录/文件路径或 Git 仓库地址。",
+        }
+    module = str(module or "").strip()
+    source_name = str(source_name or "").strip()
+    exclude_text = str(exclude or "").strip()
+    try:
+        async with SessionLocal() as db:
+            if target.startswith(("http://", "https://", "git://", "ssh://", "git@")):
+                key = sanitize_source_key(source_name, source_key_from_repo(target))
+                result = await import_from_repo(
+                    db,
+                    target,
+                    source_key=key,
+                    module=module,
+                    exclude=exclude_text,
+                )
+            else:
+                result = await import_from_path(
+                    db,
+                    target,
+                    source_key=source_name,
+                    module=module,
+                    exclude=exclude_text,
+                )
+    except SkillPackError as exc:
+        return {"status": "error", "message": str(exc)}
+    names = result.get("skills") or []
+    excluded_names = result.get("excluded_skills") or []
+    preview = "、".join(names[:5])
+    label = result.get("label") or result.get("source") or "本机路径"
+    message = f"已导入 {result.get('total', 0)} 个技能到来源「{label}」"
+    if preview:
+        message += f"：{preview}" + (" 等" if len(names) > 5 else "")
+    if result.get("excluded"):
+        excluded_preview = "、".join(excluded_names[:5])
+        message += f"；已按排除条件过滤 {result['excluded']} 个"
+        if excluded_preview:
+            message += f"（{excluded_preview}"
+            message += " 等）" if len(excluded_names) > 5 else "）"
+    message += "；重新导入会替换该来源原有技能"
+    return {
+        "status": "success",
+        "message": message,
+        "source": result.get("source", ""),
+        "label": label,
+        "total": result.get("total", 0),
+        "created": result.get("created", 0),
+        "kept": result.get("kept", 0),
+        "excluded": result.get("excluded", 0),
+        "excluded_skills": excluded_names,
+        "skills": names,
+    }
+
+
+async def list_skill_sources(
+    tool_context: ToolContext | None = None,
+) -> dict:
+    """List installed skill sources with counts, modules and last update time.
+
+    Use this to check existing sources before importing (to reuse the same
+    source_name) or before deleting a duplicate/unwanted source.
+    """
+    from app.services.skill_packs import list_sources
+
+    async with SessionLocal() as db:
+        sources = await list_sources(db)
+    return {
+        "status": "success",
+        "count": len(sources),
+        "sources": sources,
+        "message": (
+            f"当前共 {len(sources)} 个技能来源。"
+            if sources
+            else "技能地图里还没有来源。"
+        ),
+    }
+
+
+async def delete_skill(
+    skill_id_or_name: str,
+    tool_context: ToolContext | None = None,
+) -> dict:
+    """Delete one skill from the skill map by skill id or exact/partial name.
+
+    Use this when the student explicitly asks to delete/remove a specific
+    skill, e.g. cleaning up duplicates or non-skill entries. Call
+    find_skills first if unsure of the exact name or id.
+
+    Args:
+        skill_id_or_name: Skill id or name. Partial names are accepted only
+            when they match exactly one skill.
+    """
+    from app.services.skill_packs import SkillPackError, delete_skill_entry
+
+    try:
+        async with SessionLocal() as db:
+            deleted = await delete_skill_entry(db, skill_id_or_name)
+    except SkillPackError as exc:
+        return {"status": "error", "message": str(exc)}
+    return {
+        "status": "success",
+        "message": (
+            f"已删除技能「{deleted['name']}」"
+            f"（来源：{deleted['source'] or 'manual'}）。"
+        ),
+        "deleted": deleted,
+    }
+
+
+async def delete_skill_source(
+    source: str,
+    tool_context: ToolContext | None = None,
+) -> dict:
+    """Delete every skill belonging to one skill source.
+
+    Use this when the student explicitly asks to remove a whole imported
+    source (e.g. an unwanted author pack or an old duplicate import). Call
+    list_skill_sources first to confirm the source name/count, and report how
+    many skills were removed.
+
+    Args:
+        source: Source key or label shown by list_skill_sources, e.g. 公考大佬.
+    """
+    from app.services.skill_packs import SkillPackError
+    from app.services.skill_packs import delete_skill_source as remove_source
+
+    try:
+        async with SessionLocal() as db:
+            deleted = await remove_source(db, source)
+    except SkillPackError as exc:
+        return {"status": "error", "message": str(exc)}
+    return {
+        "status": "success",
+        "message": (
+            f"已删除来源「{deleted['label']}」下的全部 "
+            f"{deleted['deleted']} 个技能。"
+        ),
+        **deleted,
     }
 
 

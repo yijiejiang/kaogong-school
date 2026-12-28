@@ -150,15 +150,19 @@ def _normalize_skill_name(name: str) -> str:
 
 
 def _skill_origin(skill: Skill) -> str:
-    """自建技能包含手动新增和从自己的资料抽取；其余视为导入。"""
+    """自建=手动新增；抽取=从资料自动抽取；导入=从技能来源安装的技能包。"""
     source = (skill.source or "manual").strip().lower()
-    return "manual" if source in {"", "manual", "extraction"} else "imported"
+    if source in {"", "manual"}:
+        return "manual"
+    if source == "extraction":
+        return "extracted"
+    return "imported"
 
 
 def _source_label(skill: Skill) -> str:
-    from app.services.skill_packs import source_label
+    from app.services.skill_packs import skill_source_label
 
-    return source_label(skill.source or "manual")
+    return skill_source_label(skill.source or "manual", skill.source_ref or "")
 
 
 def _skill_out(skill: Skill) -> SkillOut:
@@ -804,7 +808,9 @@ async def skill_map(
             for skill in all_skills
         }
     )
-    if origin in {"manual", "imported"}:
+    if origin == "extraction":
+        origin = "extracted"
+    if origin in {"manual", "imported", "extracted"}:
         skills = [
             skill for skill in all_skills if _skill_origin(skill) == origin
         ]
@@ -994,6 +1000,9 @@ async def extract_material(
 
 class SkillPackImportRequest(BaseModel):
     repo: str = ""
+    path: str = ""
+    module: str = ""
+    exclude: str = ""
     use_builtin: bool = False
     source_key: str = ""
 
@@ -1041,29 +1050,44 @@ async def import_skill_pack(
     payload: SkillPackImportRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict:
-    """从内置包或 git 仓库导入技能。"""
+    """从内置包、Git 仓库或本机技能路径导入技能。"""
     from app.services.skill_packs import (
         SkillPackError,
+        import_from_path,
         import_from_repo,
         install_builtin_pack,
         sanitize_source_key,
         source_key_from_repo,
     )
 
+    exclude = payload.exclude.strip()
     try:
         if payload.use_builtin:
-            result = await install_builtin_pack(db)
+            result = await install_builtin_pack(db, exclude=exclude)
         elif payload.repo.strip():
             key = sanitize_source_key(
                 payload.source_key,
                 source_key_from_repo(payload.repo),
             )
             result = await import_from_repo(
-                db, payload.repo.strip(), source_key=key
+                db,
+                payload.repo.strip(),
+                source_key=key,
+                module=payload.module.strip(),
+                exclude=exclude,
+            )
+        elif payload.path.strip():
+            result = await import_from_path(
+                db,
+                payload.path.strip(),
+                source_key=payload.source_key,
+                module=payload.module.strip(),
+                exclude=exclude,
             )
         else:
             raise HTTPException(
-                status_code=400, detail="请提供仓库地址，或选择内置技能包。"
+                status_code=400,
+                detail="请提供仓库地址、本机技能路径，或选择内置技能包。",
             )
     except SkillPackError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

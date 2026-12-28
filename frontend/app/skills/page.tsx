@@ -75,7 +75,9 @@ export default function SkillMapPage() {
   const [loading, setLoading] = useState(true);
   const [subject, setSubject] = useState("");
   const [focus, setFocus] = useState<"all" | "weak" | "due">("all");
-  const [origin, setOrigin] = useState<"all" | "manual" | "imported">("all");
+  const [origin, setOrigin] = useState<
+    "all" | "manual" | "imported" | "extracted"
+  >("all");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [selected, setSelected] = useState<SkillMapItem | null>(null);
   const [detail, setDetail] = useState<SkillDetail | null>(null);
@@ -263,6 +265,7 @@ export default function SkillMapPage() {
                     [
                       ["all", "全部"],
                       ["manual", "自建"],
+                      ["extracted", "资料抽取"],
                       ["imported", "导入包"],
                     ] as const
                   ).map(([value, label]) => (
@@ -283,7 +286,7 @@ export default function SkillMapPage() {
                 </div>
               </div>
               <p className="mt-2 text-[10px] leading-5 text-[#a59d90]">
-                自建：手动新增，或从自己的资料里自动抽取。导入包：从「技能来源」安装的技能包，卡片右上角显示包名（如「花生十三体系」）。
+                自建：手动新增；资料抽取：从导入的资料自动抽取，卡片右上角显示来源资料名；导入包：从「技能来源」安装的技能包，卡片显示来源包名或从文件名解析出的作者。
               </p>
             </section>
 
@@ -438,6 +441,31 @@ function StackedBar({
   );
 }
 
+function skillOriginMeta(skill: SkillMapItem) {
+  if (skill.origin === "imported") {
+    return {
+      label: skill.source_label || "导入包",
+      badgeClass: "bg-[#e6edf5] text-[#3f5f7a]",
+      badgeMax: "max-w-[64px]",
+      namePad: "pr-[64px]",
+    };
+  }
+  if (skill.origin === "extracted") {
+    return {
+      label: skill.source_label || "资料抽取",
+      badgeClass: "bg-[#f4ead8] text-[#82622f]",
+      badgeMax: "max-w-[72px]",
+      namePad: "pr-[72px]",
+    };
+  }
+  return {
+    label: "自建",
+    badgeClass: "bg-[#e1efe8] text-[#2f5d50]",
+    badgeMax: "max-w-[58px]",
+    namePad: "pr-8",
+  };
+}
+
 function SkillChip({
   skill,
   onClick,
@@ -447,8 +475,8 @@ function SkillChip({
 }) {
   const meta = MASTERY_META[skill.mastery_status] ?? MASTERY_META.unpracticed;
   const score = skill.score;
-  const imported = skill.origin === "imported";
-  const sourceLabel = imported ? skill.source_label || "导入包" : "自建";
+  const originMeta = skillOriginMeta(skill);
+  const sourceLabel = originMeta.label;
   return (
     <button
       type="button"
@@ -463,10 +491,9 @@ function SkillChip({
     >
       <span
         className={cn(
-          "absolute right-1 top-1 max-w-[58px] truncate rounded px-1 py-px text-[8px] font-semibold leading-none",
-          imported
-            ? "bg-[#e6edf5] text-[#3f5f7a]"
-            : "bg-[#e1efe8] text-[#2f5d50]",
+          "absolute right-1 top-1 truncate rounded px-1 py-px text-[8px] font-semibold leading-none",
+          originMeta.badgeMax,
+          originMeta.badgeClass,
         )}
         title={sourceLabel}
       >
@@ -475,7 +502,7 @@ function SkillChip({
       <span
         className={cn(
           "line-clamp-2 text-[10px] font-medium leading-4",
-          imported ? "pr-[58px]" : "pr-8",
+          originMeta.namePad,
         )}
       >
         {skill.name}
@@ -508,7 +535,8 @@ function SkillDrawer({
   const meta = MASTERY_META[skill.mastery_status] ?? MASTERY_META.unpracticed;
   const data = detail?.skill;
   const imported = skill.origin === "imported";
-  const sourceLabel = imported ? skill.source_label || "导入包" : "自建";
+  const originMeta = skillOriginMeta(skill);
+  const sourceLabel = originMeta.label;
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(skill.name);
   const [summary, setSummary] = useState(skill.summary);
@@ -583,10 +611,8 @@ function SkillDrawer({
               </span>
               <span
                 className={cn(
-                  "max-w-[140px] truncate rounded-full px-2 py-0.5 text-[10px] font-medium",
-                  imported
-                    ? "bg-[#e6edf5] text-[#3f5f7a]"
-                    : "bg-[#e1efe8] text-[#2f5d50]",
+                  "max-w-[180px] truncate rounded-full px-2 py-0.5 text-[10px] font-medium",
+                  originMeta.badgeClass,
                 )}
                 title={sourceLabel}
               >
@@ -714,7 +740,9 @@ function SkillDrawer({
               确定删除「{skill.name}」？
               {imported
                 ? "重新导入该来源后，技能可能再次出现。"
-                : "删除后不可恢复。"}
+                : skill.origin === "extracted"
+                  ? "重新抽取该来源资料后，技能可能再次出现。"
+                  : "删除后不可恢复。"}
             </p>
             {actionError && <p className="mt-1">{actionError}</p>}
             <div className="mt-2 flex gap-2">
@@ -749,9 +777,9 @@ function SkillDrawer({
         ) : (
           <div className="mt-5 space-y-4 text-xs leading-6 text-[#5f5a4d]">
             {!editing && skill.summary && (
-              <p className="rounded-xl bg-white/80 px-3 py-2.5">
+              <div className="rounded-xl bg-white/80 px-3 py-2.5">
                 <MathText>{skill.summary}</MathText>
-              </p>
+              </div>
             )}
 
             <DrawerSection

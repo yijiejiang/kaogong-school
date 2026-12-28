@@ -2150,9 +2150,9 @@ function SearchHitDetailModal({ hit, onClose }: { hit: SearchHit; onClose: () =>
                           查看原页
                         </a>
                       </div>
-                      <p className="mt-1 whitespace-pre-wrap text-[11px] leading-5 text-[#5f5a4d]">
+                      <div className="mt-1 whitespace-pre-wrap text-[11px] leading-5 text-[#5f5a4d]">
                         <MathText>{adjacent.content}</MathText>
-                      </p>
+                      </div>
                     </div>
                   ))}
                 </div>

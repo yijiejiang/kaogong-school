@@ -31,6 +31,7 @@ from app.db.session import SessionLocal, init_db
 from app.exams.bank import seed_question_bank
 from app.exams.service import grading_recovery_loop, recover_grading_jobs
 from app.knowledge.seed import seed_knowledge_tree
+from app.rag.extraction import backfill_extracted_skill_sources
 from app.services.job_recovery import (
     background_job_recovery_loop,
     recover_background_jobs,
@@ -44,6 +45,17 @@ from app.services.study_jobs import study_job_loop
 logging.basicConfig(level=logging.INFO)
 
 logger = logging.getLogger(__name__)
+
+# 部分扫描题本 PDF 的 xref 表不完整，MuPDF 复制页面时会逐条向控制台打印
+# “cannot find object in xref” 并自动走修复路径；实际页面可正常读取。
+# 这类底层噪声关闭即可，真正的异常仍会以 Python 异常/HTTP 错误返回。
+try:
+    import pymupdf
+
+    pymupdf.TOOLS.mupdf_display_errors(False)
+    pymupdf.TOOLS.mupdf_display_warnings(False)
+except Exception as exc:  # noqa: BLE001 - 可选的提示降噪，不影响主流程
+    logger.debug("MuPDF console noise suppression unavailable: %s", exc)
 
 cfg = get_settings()
 
@@ -60,6 +72,8 @@ async def lifespan(app: FastAPI):
             logger.info("Recovered PDF page references for %d bank questions", restored)
         if pending := await audit_existing_contexts(db):
             logger.info("Flagged %d bank questions with missing context", pending)
+        if migrated := await backfill_extracted_skill_sources(db):
+            logger.info("Reclassified %d extracted skills with source", migrated)
     await recover_background_jobs()
     await recover_paper_jobs()
     await recover_grading_jobs()
